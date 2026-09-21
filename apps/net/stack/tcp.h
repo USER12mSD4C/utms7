@@ -2,7 +2,7 @@
 #ifndef NET_TCP_H
 #define NET_TCP_H
 
-#include "../include/types.h"
+#include "types.h"
 
 #define TCP_MSS 1460
 #define TCP_WINDOW 65535

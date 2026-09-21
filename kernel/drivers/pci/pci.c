@@ -1,12 +1,10 @@
 #include "pci.h"
 #include "../../../include/io.h"
-#include "../gpu/drm.h"
-#include "../gpu/i915.h"
+#include "../../../include/print.h"
+#include "../../../include/string.h"
 
 #define PCI_CONFIG_ADDR 0xCF8
 #define PCI_CONFIG_DATA 0xCFC
-
-extern int e1000_init(pci_dev_t* pci);
 
 u32 pci_read_config(u8 bus, u8 slot, u8 func, u8 offset) {
     u32 addr = 0x80000000 | (bus << 16) | (slot << 11) | (func << 8) | (offset & 0xFC);
@@ -93,22 +91,32 @@ int pci_init(void) {
     }
 
     print("PCI: initializing devices...\n");
+
+    extern char __pci_drivers_start[];
+    extern char __pci_drivers_end[];
+
+    pci_driver_t* drivers_start = (pci_driver_t*)(u64)__pci_drivers_start;
+    int driver_count = (int)(((u64)__pci_drivers_end - (u64)__pci_drivers_start) / sizeof(pci_driver_t));
+
     for (int i = 0; i < pci_device_count; i++) {
         pci_dev_t* d = &pci_devices[i];
 
-        if (d->vendor_id == 0x8086 && d->class_code == 0x03) {
-            print("  Found Intel GPU: 0x");
-            printhex(d->device_id);
-            print("\n");
-            i915_init(d);
-        }
+        for (int j = 0; j < driver_count; j++) {
+            pci_driver_t* drv = &drivers_start[j];
 
-        if (d->vendor_id == 0x8086 &&
-            (d->device_id == 0x100E || d->device_id == 0x1502 || d->device_id == 0x153A)) {
-            print("  Found Intel NIC: 0x");
-            printhex(d->device_id);
-            print("\n");
-            e1000_init(d);
+            if ((drv->vendor_id == PCI_ANY_ID || drv->vendor_id == d->vendor_id) &&
+                (drv->device_id == PCI_ANY_ID || drv->device_id == d->device_id) &&
+                (drv->class_code == PCI_ANY_CLASS || drv->class_code == d->class_code) &&
+                (drv->subclass == 0xFF || drv->subclass == d->subclass)) {
+                print("  Probe ");
+                print(drv->name);
+                print(" on ");
+                printhex(d->vendor_id);
+                print(":");
+                printhex(d->device_id);
+                print("\n");
+                drv->init(d);
+            }
         }
     }
 

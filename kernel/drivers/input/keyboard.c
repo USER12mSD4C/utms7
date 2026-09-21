@@ -1,9 +1,10 @@
-// drivers/keyboard.c
 #include "keyboard.h"
 #include "../../../include/io.h"
 #include "../../arch/x86_64/idt.h"
+#include "../../core/sched.h"
 
 extern void sched_yield(void);
+extern int sched_signal_current(int sig);
 
 #define KEYBOARD_DATA   0x60
 #define BUFFER_SIZE     128
@@ -13,6 +14,7 @@ static volatile int kbd_head = 0;
 static volatile int kbd_tail = 0;
 static volatile int kbd_shift = 0;
 static volatile int kbd_caps = 0;
+static volatile int kbd_ctrl = 0;
 
 static const u8 sc_ascii[] = {
     0, 0, '1','2','3','4','5','6','7','8','9','0','-','=', '\b',
@@ -29,6 +31,7 @@ static const u8 sc_ascii_shift[] = {
     0, '|','Z','X','C','V','B','N','M','<','>','?', 0,
     '*',0,' ',0
 };
+
 static volatile int kbd_e0 = 0;
 
 void keyboard_handler(void) {
@@ -43,6 +46,9 @@ void keyboard_handler(void) {
         kbd_shift = 0;
         return;
     }
+
+    if (sc == 0x1D) { kbd_ctrl = 1; return; }
+    if (sc == 0x9D) { kbd_ctrl = 0; return; }
 
     if (kbd_e0) {
         kbd_e0 = 0;
@@ -95,6 +101,11 @@ void keyboard_handler(void) {
             c += 32;
         }
 
+        if (kbd_ctrl && c == 'c') {
+            sched_signal_current(2);
+            return;
+        }
+
         if (c) {
             int next = (kbd_head + 1) % BUFFER_SIZE;
             if (next != kbd_tail) {
@@ -110,6 +121,7 @@ int keyboard_init(void) {
     kbd_tail = 0;
     kbd_shift = 0;
     kbd_caps = 0;
+    kbd_ctrl = 0;
 
     while (inb(0x64) & 0x02) { __asm__ volatile ("pause"); }
     outb(0x60, 0xF4);
@@ -140,4 +152,4 @@ u8 keyboard_getc(void) {
     return c;
 }
 
-int keyboard_get_modifiers(void) { return kbd_shift | (kbd_caps << 1); }
+int keyboard_get_modifiers(void) { return kbd_shift | (kbd_caps << 1) | (kbd_ctrl << 2); }

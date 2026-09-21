@@ -56,6 +56,9 @@
 #define SYS_getdents64      217
 #define SYS_clock_gettime   228
 #define SYS_exit_group      231
+#define SYS_arch_prctl      158
+#define SYS_futex           202
+#define SYS_set_tid_address 218
 #define SYS_openat          257
 
 #define uSYS_disk_list      300
@@ -65,7 +68,6 @@
 #define uSYS_disk_table     304
 #define uSYS_part_create    305
 #define uSYS_part_delete    306
-#define uSYS_gethostbyname  307
 #define uSYS_ps             308
 #define uSYS_gettime        309
 #define uSYS_clear          310
@@ -79,6 +81,7 @@
 #define uSYS_ioport_in      318
 #define uSYS_ioport_out     319
 #define uSYS_sleep          320
+
 
 typedef struct {
     u64 rax;

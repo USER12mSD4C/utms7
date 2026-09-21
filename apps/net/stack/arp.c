@@ -1,11 +1,10 @@
+#include "../../../lib/libc.h"
 // net/arp.c
 #include "arp.h"
 #include "net.h"
 #include "ethernet.h"
-#include "../include/string.h"
-#include "../include/endian.h"
-#include "../kernel/core/memory.h"
-#include "../kernel/drivers/gpu/drm.h"
+#include "string.h"
+#include "endian.h"
 
 #define ARP_CACHE_SIZE 16
 
@@ -94,15 +93,15 @@ void arp_handle_packet(u8 *packet, int len) {
     
     arp_pkt_t *arp = (arp_pkt_t*)packet;
     
-    print("ARP: ");
-    if (ntohs(arp->op) == ARP_OP_REQUEST) print("REQUEST ");
-    else print("REPLY ");
-    print("from ");
-    printnum((arp->spa >> 24) & 0xFF);
-    print("."); printnum((arp->spa >> 16) & 0xFF);
-    print("."); printnum((arp->spa >> 8) & 0xFF);
-    print("."); printnum(arp->spa & 0xFF);
-    print("\n");
+    printf("ARP: ");
+    if (ntohs(arp->op) == ARP_OP_REQUEST) printf("REQUEST ");
+    else printf("REPLY ");
+    printf("from ");
+    printf("%d", (arp->spa >> 24) & 0xFF);
+    printf("."); printf("%d", (arp->spa >> 16) & 0xFF);
+    printf("."); printf("%d", (arp->spa >> 8) & 0xFF);
+    printf("."); printf("%d", arp->spa & 0xFF);
+    printf("\n");
     
     if (ntohs(arp->op) == ARP_OP_REQUEST && arp->tpa == net_get_ip()) {
         arp_pkt_t reply;
@@ -117,7 +116,7 @@ void arp_handle_packet(u8 *packet, int len) {
         reply.tpa = arp->spa;
         
         net_eth_send(arp->sha, ETHERTYPE_ARP, (u8*)&reply, sizeof(arp_pkt_t));
-        print("ARP: sent reply\n");
+        printf("ARP: sent reply\n");
     }
     
     arp_cache_add(arp->spa, arp->sha);

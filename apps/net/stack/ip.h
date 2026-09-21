@@ -2,8 +2,8 @@
 #ifndef IP_H
 #define IP_H
 
-#include "../include/types.h"
-#include "../include/endian.h"
+#include "types.h"
+#include "endian.h"
 
 #define IP_PROTO_TCP 6
 #define IP_PROTO_UDP 17

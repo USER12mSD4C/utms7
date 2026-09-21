@@ -257,12 +257,6 @@ ssize_t send(int sockfd, const void *buf, size_t len, int flags) { return syscal
 ssize_t recv(int sockfd, void *buf, size_t len, int flags) { return syscall(SYS_recvfrom, sockfd, (long)buf, len, flags, 0, 0); }
 int close_socket(int sockfd) { return syscall(SYS_close, sockfd, 0, 0, 0, 0, 0); }
 
-unsigned int gethostbyname(const char *name) {
-    unsigned int ip;
-    long res = syscall(uSYS_gethostbyname, (long)name, (long)&ip, 0, 0, 0, 0);
-    return res == 0 ? ip : 0;
-}
-
 void clear_screen(void) { syscall(uSYS_clear, 0, 0, 0, 0, 0, 0); }
 void set_color(int fg, int bg) { syscall(uSYS_setcolor, fg, bg, 0, 0, 0, 0); }
 

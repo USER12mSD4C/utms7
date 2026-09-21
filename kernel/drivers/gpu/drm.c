@@ -364,6 +364,7 @@ int drm_init(void) {
     }
 
     drm_dev.initialized = 1;
+    drm_cursor_init();
     return 0;
 }
 
@@ -382,6 +383,16 @@ int drm_mode_set_crtc(u32 crtc_id,
     drm_dev.crtc.y       = y;
     drm_dev.crtc.mode    = *mode;
     drm_dev.crtc.enabled = 1;
+    if (i915_present()) {
+        u64 fb_handle = (fb == &drm_dev.primary_fb) ? 1 : 2;
+        for (int i = 0; i < DRM_MAX_USER_FBS; i++) {
+            if (&user_fb_pool[i] == fb) {
+                fb_handle = i + 2;
+                break;
+            }
+        }
+        i915_modeset(fb_handle, mode->hdisplay, mode->vdisplay, fb->pitch);
+    }
     return 0;
 }
 
@@ -1076,6 +1087,119 @@ u64 drm_mmap_fb(u64 offset, u64 size) {
         }
     }
     return 0;
+}
+
+drm_cursor_t drm_cursor;
+
+static u32 default_cursor[16 * 16] = {
+    0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000,
+    0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF
+};
+
+void drm_cursor_init(void) {
+    drm_cursor.visible = 0;
+    drm_cursor.x = 0;
+    drm_cursor.y = 0;
+    drm_cursor.width = 16;
+    drm_cursor.height = 16;
+    drm_cursor.image_data = default_cursor;
+}
+
+void drm_cursor_set_image(u32* image, u32 width, u32 height) {
+    if (image && width <= 32 && height <= 32) {
+        drm_cursor.image_data = image;
+        drm_cursor.width = width;
+        drm_cursor.height = height;
+    }
+}
+
+void drm_cursor_hide(void) {
+    if (!drm_cursor.visible || !drm_dev.initialized) return;
+
+    drm_framebuffer_t* fb = drm_dev.crtc.fb;
+    u32 wpl = fb->pitch / 4;
+    volatile u32* base = (volatile u32*)fb->vaddr;
+
+    for (int dy = 0; dy < drm_cursor.saved_height; dy++) {
+        for (int dx = 0; dx < drm_cursor.saved_width; dx++) {
+            int px = drm_cursor.saved_x + dx;
+            int py = drm_cursor.saved_y + dy;
+            if (px < (int)fb->width && py < (int)fb->height) {
+                base[py * wpl + px] = drm_cursor.saved_bg[dy * drm_cursor.saved_width + dx];
+            }
+        }
+    }
+
+    drm_cursor.visible = 0;
+}
+
+void drm_cursor_show(u32 x, u32 y) {
+    if (!drm_dev.initialized) return;
+
+    if (drm_cursor.visible) {
+        drm_cursor_hide();
+    }
+
+    drm_framebuffer_t* fb = drm_dev.crtc.fb;
+    u32 wpl = fb->pitch / 4;
+    volatile u32* base = (volatile u32*)fb->vaddr;
+
+    drm_cursor.x = x;
+    drm_cursor.y = y;
+    drm_cursor.saved_x = x;
+    drm_cursor.saved_y = y;
+    drm_cursor.saved_width = drm_cursor.width;
+    drm_cursor.saved_height = drm_cursor.height;
+
+    if (drm_cursor.saved_x + drm_cursor.saved_width > (int)fb->width) {
+        drm_cursor.saved_width = fb->width - drm_cursor.saved_x;
+    }
+    if (drm_cursor.saved_y + drm_cursor.saved_height > (int)fb->height) {
+        drm_cursor.saved_height = fb->height - drm_cursor.saved_y;
+    }
+
+    for (int dy = 0; dy < drm_cursor.saved_height; dy++) {
+        for (int dx = 0; dx < drm_cursor.saved_width; dx++) {
+            int px = drm_cursor.saved_x + dx;
+            int py = drm_cursor.saved_y + dy;
+            if (px < (int)fb->width && py < (int)fb->height) {
+                drm_cursor.saved_bg[dy * drm_cursor.width + dx] = base[py * wpl + px];
+            }
+        }
+    }
+
+    for (int dy = 0; dy < drm_cursor.saved_height; dy++) {
+        for (int dx = 0; dx < drm_cursor.saved_width; dx++) {
+            int px = drm_cursor.saved_x + dx;
+            int py = drm_cursor.saved_y + dy;
+            if (px < (int)fb->width && py < (int)fb->height) {
+                u32 pixel = drm_cursor.image_data[dy * drm_cursor.width + dx];
+                if (pixel != 0xFF000000) {
+                    base[py * wpl + px] = pixel;
+                }
+            }
+        }
+    }
+
+    drm_cursor.visible = 1;
+}
+
+void drm_cursor_move(u32 x, u32 y) {
+    drm_cursor_show(x, y);
 }
 
 void drm_parse_multiboot(u64 mb_info) {

@@ -2,7 +2,7 @@
 #ifndef ARP_H
 #define ARP_H
 
-#include "../include/types.h"
+#include "types.h"
 
 #define ARP_HTYPE_ETHER 1
 #define ARP_PTYPE_IP 0x0800

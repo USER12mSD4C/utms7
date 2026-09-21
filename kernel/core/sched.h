@@ -52,8 +52,15 @@ typedef struct process {
     u64 user_rsp;
     u32 irq_mask;
     u32 irq_pending;
+    u32 pgid;
+    u8 sig_disp[32];
+    int pending_signal;
+    u32 terminal_pgid;
     char chroot_path[256];
     u8 fpu_context[512] __attribute__((aligned(16)));
+    u64 fs_base;
+    u64 gs_base;
+    int* clear_child_tid;
 } process_t;
 
 struct interrupt_frame {
@@ -62,6 +69,9 @@ struct interrupt_frame {
     u64 error_code, vector, rip, cs, rflags, rsp, ss;
 };
 
+void sched_set_fg_pgid(u32 pgid);
+u32 sched_get_fg_pgid(void);
+int sched_signal_fg(int sig);
 int sched_init(void);
 int sched_create_kthread(const char* name, void (*entry)(void*), void* arg);
 int sched_create_process(const char* name, u8* elf_data, u32 elf_size);
@@ -87,4 +97,16 @@ void sched_block_on(void* channel);
 void sched_wakeup(void* channel);
 int sched_fork(void* frame);
 void sched_wake_irq(int irq);
+int sched_clone(u64 user_rip, u64 user_rsp);
+int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child_tidptr, u64 tls, u64 parent_rip);
+extern volatile int sched_need_resched;
+u64 sched_do_switch(struct interrupt_frame* frame);
+void sched_block_on(void* channel);
+void sched_wakeup(void* channel);
+void sched_wake_one(void* channel);
+int sched_fork(void* frame);
+int sched_signal_current(int sig);
+void sched_set_terminal_pgid(u32 pgid);
+u32 sched_get_terminal_pgid(void);
+void sched_set_process_pgid(int pid, u32 pgid);
 #endif

@@ -1,10 +1,12 @@
-// net/net.h
 #ifndef NET_H
 #define NET_H
 
-#include "../include/types.h"
+#include <stdint.h>
+#include <stddef.h>
+#include "types.h"
 
-int net_init(void);
+int net_init(const char *dev_path);
+int net_get_fd(void);
 void net_handle_packet(u8 *packet, int len);
 void net_eth_send(u8 *dst_mac, u16 type, u8 *data, int len);
 u8* net_get_mac(void);

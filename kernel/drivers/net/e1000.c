@@ -1,11 +1,11 @@
-// файл: net/e1000.c (исправление предупреждений)
 #include "e1000.h"
-#include "../include/io.h"
-#include "../include/string.h"
-#include "../kernel/core/memory.h"
-#include "../kernel/arch/x86_64/paging.h"
-#include "../kernel/drivers/pci/pci.h"
-#include "../kernel/drivers/gpu/drm.h"
+#include "netdev.h"
+#include "../../../include/io.h"
+#include "../../../include/string.h"
+#include "../../core/memory.h"
+#include "../../arch/x86_64/paging.h"
+#include "../pci/pci.h"
+#include "../gpu/drm.h"
 
 #define E1000_VENDOR 0x8086
 
@@ -74,6 +74,7 @@ typedef struct {
     int rx_cur;
     int tx_cur;
     int attached;
+    net_device_t netdev;
 } e1000_softc_t;
 
 static e1000_softc_t *sc = NULL;
@@ -109,18 +110,13 @@ static void e1000_read_mac(void) {
 
     if (sc->mac[0] == 0 && sc->mac[1] == 0 && sc->mac[2] == 0 &&
         sc->mac[3] == 0 && sc->mac[4] == 0 && sc->mac[5] == 0) {
-        sc->mac[0] = 0x52;
-        sc->mac[1] = 0x54;
-        sc->mac[2] = 0x00;
-        sc->mac[3] = 0x12;
-        sc->mac[4] = 0x34;
-        sc->mac[5] = 0x56;
+        sc->mac[0] = 0x52; sc->mac[1] = 0x54; sc->mac[2] = 0x00;
+        sc->mac[3] = 0x12; sc->mac[4] = 0x34; sc->mac[5] = 0x56;
     }
 }
 
 static int e1000_map_mmio(void) {
     u64 phys = sc->mmio_base;
-    // Мапим 2MB huge page для MMIO
     for (u64 offset = 0; offset < MMIO_SIZE; offset += 0x200000) {
         if (paging_map(phys + offset, phys + offset,
                        PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE) != 0) {
@@ -128,6 +124,45 @@ static int e1000_map_mmio(void) {
         }
     }
     return 0;
+}
+
+static int e1000_netdev_send(net_device_t *dev, const u8 *data, u16 len) {
+    if (!sc || !sc->attached || len == 0 || len > TX_BUFFER_SIZE) return -1;
+
+    int idx = sc->tx_cur;
+    int timeout = 100000;
+    while ((sc->tx_desc[idx].status & 0x01) && timeout-- > 0) {
+        __asm__ volatile ("pause");
+    }
+    if (timeout <= 0) return -1;
+
+    memcpy(sc->tx_buf[idx], data, len);
+    sc->tx_desc[idx].length = len;
+    sc->tx_desc[idx].cso = 0;
+    sc->tx_desc[idx].status = 0;
+    sc->tx_desc[idx].css = 0;
+    sc->tx_desc[idx].special = 0;
+
+    sc->tx_cur = (sc->tx_cur + 1) % TX_DESC_COUNT;
+    e1000_write32(E1000_TDT, sc->tx_cur);
+    return len;
+}
+
+static int e1000_netdev_recv(net_device_t *dev, u8 *buffer, u16 max_len) {
+    if (!sc || !sc->attached) return 0;
+
+    int idx = sc->rx_cur;
+    if (!(sc->rx_desc[idx].status & 0x01)) return 0;
+
+    u16 len = sc->rx_desc[idx].length;
+    if (len > max_len) len = max_len;
+    memcpy(buffer, sc->rx_buf[idx], len);
+
+    sc->rx_desc[idx].status = 0;
+    sc->rx_cur = (sc->rx_cur + 1) % RX_DESC_COUNT;
+    e1000_write32(E1000_RDT, sc->rx_cur);
+
+    return len;
 }
 
 int e1000_init(pci_dev_t *pci) {
@@ -144,15 +179,11 @@ int e1000_init(pci_dev_t *pci) {
     sc->tx_cur = 0;
     sc->attached = 0;
 
-    print("  E1000: MMIO base=0x");
-    printhex(sc->mmio_base);
-    print("\n");
+    print("  E1000: MMIO base=0x"); printhex(sc->mmio_base); print("\n");
 
     if (e1000_map_mmio() != 0) {
         print("  E1000: MMIO mapping failed\n");
-        kfree(sc);
-        sc = NULL;
-        return -1;
+        kfree(sc); sc = NULL; return -1;
     }
 
     u32 cmd = pci_read_config(pci->bus, pci->slot, pci->func, 0x04);
@@ -166,18 +197,13 @@ int e1000_init(pci_dev_t *pci) {
     }
     if (timeout <= 0) {
         print("  E1000: reset timeout\n");
-        kfree(sc);
-        sc = NULL;
-        return -1;
+        kfree(sc); sc = NULL; return -1;
     }
 
     e1000_read_mac();
 
     print("  E1000: MAC ");
-    for (int i = 0; i < 6; i++) {
-        printhex(sc->mac[i]);
-        if (i < 5) print(":");
-    }
+    for (int i = 0; i < 6; i++) { printhex(sc->mac[i]); if (i < 5) print(":"); }
     print("\n");
 
     sc->rx_desc = kmalloc(sizeof(e1000_rx_desc_t) * RX_DESC_COUNT);
@@ -221,6 +247,19 @@ int e1000_init(pci_dev_t *pci) {
     e1000_write32(E1000_ICR, 0xFFFFFFFF);
     e1000_write32(E1000_CTRL, e1000_read32(E1000_CTRL) | E1000_CTRL_SLU);
 
+    strcpy(sc->netdev.name, "eth0");
+    memcpy(sc->netdev.mac, sc->mac, 6);
+    sc->netdev.mtu = 1500;
+    sc->netdev.priv = sc;
+    sc->netdev.send = e1000_netdev_send;
+    sc->netdev.recv = e1000_netdev_recv;
+    sc->netdev.flags = NETDEV_FLAG_UP | NETDEV_FLAG_RUNNING;
+
+    if (netdev_register(&sc->netdev) != 0) {
+        print("  E1000: failed to register netdev\n");
+        goto fail;
+    }
+
     sc->attached = 1;
     print("  E1000: OK\n");
     return 0;
@@ -236,50 +275,17 @@ fail:
 }
 
 void e1000_send(u8 *data, u16 len) {
-    if (!sc || !sc->attached || len == 0 || len > TX_BUFFER_SIZE) return;
-
-    int idx = sc->tx_cur;
-    int timeout = 100000;
-    while ((sc->tx_desc[idx].status & 0x01) && timeout-- > 0) {
-        __asm__ volatile ("pause");
-    }
-    if (timeout <= 0) return;
-
-    memcpy(sc->tx_buf[idx], data, len);
-    sc->tx_desc[idx].length = len;
-    sc->tx_desc[idx].cso = 0;
-    sc->tx_desc[idx].status = 0;
-    sc->tx_desc[idx].css = 0;
-    sc->tx_desc[idx].special = 0;
-
-    sc->tx_cur = (sc->tx_cur + 1) % TX_DESC_COUNT;
-    e1000_write32(E1000_TDT, sc->tx_cur);
+    if (sc) e1000_netdev_send(&sc->netdev, data, len);
 }
 
 int e1000_recv(u8 *buffer, u16 max_len) {
-    if (!sc || !sc->attached) return 0;
-
-    int idx = sc->rx_cur;
-    if (!(sc->rx_desc[idx].status & 0x01)) return 0;
-
-    u16 len = sc->rx_desc[idx].length;
-    if (len > max_len) len = max_len;
-    memcpy(buffer, sc->rx_buf[idx], len);
-
-    sc->rx_desc[idx].status = 0;
-    sc->rx_cur = (sc->rx_cur + 1) % RX_DESC_COUNT;
-    e1000_write32(E1000_RDT, sc->rx_cur);
-
-    return len;
+    if (!sc) return 0;
+    return e1000_netdev_recv(&sc->netdev, buffer, max_len);
 }
 
 void e1000_get_mac(u8 *mac) {
-    if (sc && sc->attached) {
-        memcpy(mac, sc->mac, 6);
-    } else {
-        mac[0] = 0x52; mac[1] = 0x54; mac[2] = 0x00;
-        mac[3] = 0x12; mac[4] = 0x34; mac[5] = 0x56;
-    }
+    if (sc && sc->attached) memcpy(mac, sc->mac, 6);
+    else { mac[0]=0x52; mac[1]=0x54; mac[2]=0x00; mac[3]=0x12; mac[4]=0x34; mac[5]=0x56; }
 }
 
 void e1000_handle_irq(void) {
@@ -289,8 +295,7 @@ void e1000_handle_irq(void) {
         u8 packet[1514];
         int len = e1000_recv(packet, 1514);
         if (len > 0) {
-            extern void net_handle_packet(u8*, int);
-            net_handle_packet(packet, len);
+            netdev_receive(&sc->netdev, packet, len);
         }
     }
 }
@@ -298,3 +303,7 @@ void e1000_handle_irq(void) {
 int e1000_present(void) {
     return (sc && sc->attached);
 }
+
+PCI_DRIVER(e1000, 0x8086, 0x100E, 0x02, e1000_init);
+PCI_DRIVER(e1000_1502, 0x8086, 0x1502, 0x02, e1000_init);
+PCI_DRIVER(e1000_153A, 0x8086, 0x153A, 0x02, e1000_init);

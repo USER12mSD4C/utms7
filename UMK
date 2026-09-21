@@ -59,6 +59,11 @@ $(B)/kernel/drivers/pci/%.o: kernel/drivers/pci/%.c
 	$(CC) $(KCFLAGS) -c -o $@ $<
 eoc
 
+$(B)/kernel/drivers/net/%.o: kernel/drivers/net/%.c
+	mkdir -p $(B)/kernel/drivers/net
+	$(CC) $(KCFLAGS) -c -o $@ $<
+eoc
+
 $(B)/kernel/fs/%.o: kernel/fs/%.c
 	mkdir -p $(B)/kernel/fs
 	$(CC) $(KCFLAGS) -c -o $@ $<
@@ -96,14 +101,24 @@ $(B)/adders/%.o: adders/%.c
 	$(CC) $(KCFLAGS) -c -o $@ $<
 eoc
 
-$(B)/net/%.o: net/%.c
-	mkdir -p $(B)/net
-	$(CC) $(KCFLAGS) -c -o $@ $<
-eoc
-
 $(B)/linux_compat/%.o: linux_compat/%.c
 	mkdir -p $(B)/linux_compat
 	$(CC) $(KCFLAGS) -Ilinux_compat -Ilinux_compat/uapi -c -o $@ $<
+eoc
+
+$(B)/apps/net/stack/%.o: apps/net/stack/%.c
+	mkdir -p $(B)/apps/net/stack
+	$(CC) $(UCFLAGS) -c -o $@ $<
+eoc
+
+$(B)/apps/net/netd.o: apps/net/netd.c
+	mkdir -p $(B)/apps/net
+	$(CC) $(UCFLAGS) -c -o $@ $<
+eoc
+
+$(B)/apps/net/ping.o: apps/net/ping.c
+	mkdir -p $(B)/apps/net
+	$(CC) $(UCFLAGS) -c -o $@ $<
 eoc
 
 # Object groups
@@ -121,13 +136,13 @@ PCI = $(B)/kernel/drivers/pci/pci.o
 
 FS = $(B)/kernel/fs/ufs.o $(B)/kernel/fs/fat.o $(B)/kernel/fs/fat32.o $(B)/kernel/fs/ext4.o $(B)/kernel/fs/procfs.o $(B)/kernel/fs/devfs.o
 
-NET = $(B)/net/arp.o $(B)/net/ip.o $(B)/net/icmp.o $(B)/net/tcp.o $(B)/net/udp.o $(B)/net/dhcp.o $(B)/net/dns.o $(B)/net/http.o $(B)/net/net.o $(B)/net/e1000.o $(B)/net/rtl8139.o $(B)/net/netconfig.o
+NET = $(B)/kernel/drivers/net/netdev.o $(B)/kernel/drivers/net/e1000.o $(B)/kernel/drivers/net/rtl8139.o
 
 LCMP = $(B)/linux_compat/pci.o $(B)/linux_compat/interrupt.o $(B)/linux_compat/dma.o $(B)/linux_compat/virtio_gpu.o
 
 ADD = $(B)/adders/ski.o
 
-LIBC = $(B)/lib/string.o $(B)/lib/ctype.o $(B)/lib/stdlib.o $(B)/lib/stdio.o $(B)/lib/errno.o $(B)/lib/libc.o
+LIBC = $(B)/lib/string.o $(B)/lib/ctype.o $(B)/lib/stdlib.o $(B)/lib/stdio.o $(B)/lib/errno.o $(B)/lib/libc.o $(B)/lib/pthread.o
 CRT = $(B)/lib/crt0.o $(LIBC)
 LIB = $(B)/lib/font.o $(B)/lib/zlib.o $(LIBC)
 
@@ -175,8 +190,18 @@ $(B)/bin/cc.bin: $(B)/apps/cc/main.o $(B)/apps/cc/lexer.o $(B)/apps/cc/parser.o 
 	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/cc/main.o $(B)/apps/cc/lexer.o $(B)/apps/cc/parser.o $(B)/apps/cc/ast.o $(B)/apps/cc/codegen.o $(B)/apps/cc/elf.o
 eoc
 
+$(B)/bin/netd.bin: $(B)/apps/net/netd.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(B)/apps/net/stack/dhcp.o $(B)/apps/net/stack/dns.o $(B)/apps/net/stack/http.o $(B)/apps/net/stack/netconfig.o $(CRT)
+	mkdir -p $(B)/bin
+	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/net/netd.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(B)/apps/net/stack/dhcp.o $(B)/apps/net/stack/dns.o $(B)/apps/net/stack/http.o $(B)/apps/net/stack/netconfig.o
+eoc
+
+$(B)/bin/ping.bin: $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(CRT)
+	mkdir -p $(B)/bin
+	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o
+eoc
+
 # All binaries
-BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/rm.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/rmdir.bin $(B)/bin/hex.bin $(B)/bin/editor.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/cc.bin
+BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/rm.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/rmdir.bin $(B)/bin/hex.bin $(B)/bin/editor.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/cc.bin $(B)/bin/netd.bin $(B)/bin/ping.bin
 
 # Modules
 kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o
@@ -212,6 +237,8 @@ iso: $(B)/kernel.bin $(BINS) kom
 	cp $(B)/bin/hex.bin iso/modules/hex.bin
 	cp $(B)/bin/editor.bin iso/modules/editor.bin
 	cp $(B)/bin/chroot.bin iso/modules/chroot.bin
+	cp $(B)/bin/netd.bin iso/modules/netd.bin
+	cp $(B)/bin/ping.bin iso/modules/ping.bin
 	sh -c 'for f in modules/*.ko; do if [ -f "$$f" ]; then cp "$$f" iso/modules/; fi; done'
 	sh -c 'echo "set timeout=0" > iso/boot/grub/grub.cfg'
 	sh -c 'echo "set default=0" >> iso/boot/grub/grub.cfg'
@@ -236,6 +263,8 @@ iso: $(B)/kernel.bin $(BINS) kom
 	sh -c 'echo "    module2 /modules/hex.bin hex" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/editor.bin editor" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/chroot.bin chroot" >> iso/boot/grub/grub.cfg'
+	sh -c 'echo "    module2 /modules/netd.bin netd" >> iso/boot/grub/grub.cfg'
+	sh -c 'echo "    module2 /modules/ping.bin ping" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    boot" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "}" >> iso/boot/grub/grub.cfg'
 	grub-mkrescue -o utms.iso iso/

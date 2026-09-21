@@ -226,7 +226,6 @@ int connect(int sockfd, unsigned int ip, unsigned short port);
 ssize_t send(int sockfd, const void *buf, size_t len, int flags);
 ssize_t recv(int sockfd, void *buf, size_t len, int flags);
 int close_socket(int sockfd);
-unsigned int gethostbyname(const char *name);
 
 void clear_screen(void);
 void set_color(int fg, int bg);

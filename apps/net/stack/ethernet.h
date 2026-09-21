@@ -2,7 +2,7 @@
 #ifndef NET_ETHERNET_H
 #define NET_ETHERNET_H
 
-#include "../include/types.h"
+#include "types.h"
 
 #define ETH_ALEN 6
 #define ETHERTYPE_IP  0x0800

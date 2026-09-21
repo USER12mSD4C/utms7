@@ -5,6 +5,7 @@
 #include "../../../include/io.h"
 #include "../../../include/string.h"
 #include "drm.h"
+#include "../pci/pci.h"
 
 #define INTEL_VENDOR 0x8086
 #define I915_MMIO_SIZE 0x400000
@@ -173,3 +174,34 @@ int i915_init(pci_dev_t* dev) {
     sc.initialized = 1;
     return 0;
 }
+
+int i915_modeset(u64 fb_handle, u32 width, u32 height, u32 pitch) {
+    if (!sc.initialized) return -1;
+
+    void* fb_virt = NULL;
+    for (int i = 0; i < MAX_GEM_OBJECTS; i++) {
+        if (gem_objects[i].used && gem_objects[i].handle == fb_handle) {
+            fb_virt = gem_objects[i].virt_addr;
+            break;
+        }
+    }
+    if (!fb_virt) return -1;
+
+    i915_write32(DSPACNTR, 0x18000000);
+    i915_write32(DSPASTRIDE, pitch);
+    i915_write32(PIPEASRC, ((width - 1) << 16) | (height - 1));
+    i915_write32(DSPASURF, (u32)(u64)fb_virt);
+
+    u32 pp_status;
+    int timeout = 100000;
+    do {
+        pp_status = i915_read32(PCH_PP_STATUS);
+        timeout--;
+    } while ((pp_status & 0x80000000) && timeout > 0);
+
+    if (timeout <= 0) return -1;
+
+    return 0;
+}
+
+PCI_DRIVER(i915, 0x8086, PCI_ANY_ID, 0x03, i915_init);

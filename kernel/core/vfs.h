@@ -51,6 +51,7 @@ struct vfs_node {
     void* fs_data;
     int refcount;
     vfs_block_ops_t* block_ops;
+    u64 dir_offset;
 };
 
 struct vfs_fs_ops {

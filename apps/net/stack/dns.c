@@ -1,10 +1,9 @@
+#include "../../../lib/libc.h"
 // net/dns.c
 #include "dns.h"
 #include "udp.h"
-#include "../include/string.h"
-#include "../include/endian.h"
-#include "../kernel/core/memory.h"
-#include "../kernel/drivers/gpu/drm.h"
+#include "string.h"
+#include "endian.h"
 
 #define DNS_PORT 53
 #define DNS_TYPE_A 1

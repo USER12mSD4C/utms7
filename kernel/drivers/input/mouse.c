@@ -1,4 +1,5 @@
 #include "mouse.h"
+#include "../gpu/drm.h"
 #include "../../../include/io.h"
 
 static mouse_state_t mouse_state;
@@ -39,7 +40,7 @@ int mouse_init(u32 width, u32 height, int is_graphic) {
     graphics_mode = is_graphic;
     current_width = width;
     current_height = height;
-    
+
     if (graphics_mode) {
         mouse_state.x = width / 2;
         mouse_state.y = height / 2;
@@ -47,39 +48,39 @@ int mouse_init(u32 width, u32 height, int is_graphic) {
         mouse_state.x = (width * 8) / 2;
         mouse_state.y = (height * 16) / 2;
     }
-    
+
     mouse_state.buttons = 0;
     mouse_state.x_delta = 0;
     mouse_state.y_delta = 0;
     mouse_state.z_delta = 0;
     mouse_state.width = width;
     mouse_state.height = height;
-    
+
     outb(0x64, 0xA8);
     for (int i = 0; i < 1000; i++) asm volatile ("pause");
-    
+
     outb(0x64, 0x20);
     u8 status = inb(0x60);
     status |= 0x02;
     outb(0x64, 0x60);
     outb(0x60, status);
-    
+
     mouse_write(0xFF);
     u8 response = mouse_read();
     if (response != 0xFA) {
         mouse_present = 0;
         return -1;
     }
-    
+
     mouse_read();
-    
+
     mouse_write(0xF4);
     response = mouse_read();
     if (response != 0xFA) {
         mouse_present = 0;
         return -1;
     }
-    
+
     mouse_present = 1;
     return 0;
 }
@@ -90,16 +91,16 @@ void mouse_handler_c(void) {
         outb(0xA0, 0x20);
         return;
     }
-    
+
     u8 status = inb(0x64);
     if (!(status & 0x20) || !(status & 1)) {
         outb(0x20, 0x20);
         outb(0xA0, 0x20);
         return;
     }
-    
+
     u8 data = inb(0x60);
-    
+
     switch(mouse_cycle) {
         case 0:
             if (!(data & 0x08)) {
@@ -109,30 +110,30 @@ void mouse_handler_c(void) {
             mouse_byte[0] = data;
             mouse_cycle = 1;
             break;
-            
+
         case 1:
             mouse_byte[1] = data;
             mouse_cycle = 2;
             break;
-            
+
         case 2:
             mouse_byte[2] = data;
             mouse_cycle = 0;
-            
+
             mouse_state.buttons = mouse_byte[0] & 0x07;
-            
+
             i16 x_move = mouse_byte[1];
             i16 y_move = mouse_byte[2];
-            
+
             if (mouse_byte[0] & 0x10) x_move = x_move - 256;
             if (mouse_byte[0] & 0x20) y_move = y_move - 256;
-            
+
             mouse_state.x_delta = x_move;
             mouse_state.y_delta = -y_move;
-            
+
             i32 new_x = mouse_state.x + mouse_state.x_delta;
             i32 new_y = mouse_state.y + mouse_state.y_delta;
-            
+
             if (graphics_mode) {
                 if (new_x < 0) new_x = 0;
                 if (new_x >= (i32)current_width) new_x = current_width - 1;
@@ -144,13 +145,19 @@ void mouse_handler_c(void) {
                 if (new_y < 0) new_y = 0;
                 if (new_y >= (i32)(current_height * 16)) new_y = (current_height * 16) - 1;
             }
-            
+
             mouse_state.x = new_x;
             mouse_state.y = new_y;
-            
+
+            if (drm_dev.initialized) {
+                u32 mouse_x = graphics_mode ? mouse_state.x : (mouse_state.x / 8);
+                u32 mouse_y = graphics_mode ? mouse_state.y : (mouse_state.y / 16);
+                drm_cursor_move(mouse_x, mouse_y);
+            }
+
             break;
     }
-    
+
     outb(0x20, 0x20);
     outb(0xA0, 0x20);
 }

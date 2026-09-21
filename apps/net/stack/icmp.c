@@ -1,9 +1,9 @@
+#include "../../../lib/libc.h"
 // net/icmp.c
 #include "ip.h"
 #include "net.h"
-#include "../include/string.h"
-#include "../include/endian.h"
-#include "../kernel/core/memory.h"
+#include "string.h"
+#include "endian.h"
 
 static u16 icmp_id = 0x1234;
 static u16 icmp_seq = 0;

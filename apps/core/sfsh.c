@@ -482,6 +482,8 @@ static int run_external(int argc, char **argv, int in_fd, int out_fd) {
     int pid = fork();
 
     if (pid == 0) {
+        syscall(321, getpid(), getpid(), 0, 0, 0, 0);
+
         if (in_fd != 0) {
             dup2(in_fd, 0);
             close(in_fd);
@@ -514,19 +516,23 @@ static int run_external(int argc, char **argv, int in_fd, int out_fd) {
         }
 
         set_color(COL_ERR, 0);
-        out("sh: command not found: ");
+        out("sh: ");
         out(argv[0]);
-        out("\n");
+        out(": command not found\n");
         set_color(COL_RESET, 0);
         _exit(127);
     }
 
     if (pid > 0) {
+        syscall(322, pid, 0, 0, 0, 0, 0);
+
         if (in_fd != 0) close(in_fd);
         if (out_fd != 1) close(out_fd);
 
         int status;
         waitpid(pid, &status, 0);
+
+        syscall(322, getpid(), 0, 0, 0, 0, 0);
         return status;
     }
 
@@ -599,6 +605,76 @@ static int collect_heredoc(const char *delim, const char *path) {
     return 0;
 }
 
+static char history[10][MAX_LINE];
+static int history_count = 0;
+static int history_pos = 0;
+
+static void history_add(const char *line) {
+    if (history_count < 10) {
+        strcpy(history[history_count++], line);
+    } else {
+        for (int i = 0; i < 9; i++) {
+            strcpy(history[i], history[i + 1]);
+        }
+        strcpy(history[9], line);
+    }
+    history_pos = history_count;
+}
+
+static void insert_char(char *line, int *pos, int *len, char c) {
+    if (*len >= MAX_LINE - 1) return;
+    for (int i = *len; i > *pos; i--) {
+        line[i] = line[i - 1];
+    }
+    line[*pos] = c;
+    (*pos)++;
+    (*len)++;
+    line[*len] = '\0';
+
+    for (int i = *pos - 1; i < *len; i++) {
+        write(1, &line[i], 1);
+    }
+
+    for (int i = 0; i < *len - *pos; i++) {
+        write(1, "\b", 1);
+    }
+}
+
+static void delete_char(char *line, int *pos, int *len) {
+    if (*pos >= *len) return;
+    for (int i = *pos; i < *len - 1; i++) {
+        line[i] = line[i + 1];
+    }
+    (*len)--;
+    line[*len] = '\0';
+
+    write(1, "\b", 1);
+    for (int i = *pos; i < *len; i++) {
+        write(1, &line[i], 1);
+    }
+    write(1, " ", 1);
+
+    for (int i = 0; i <= *len - *pos; i++) {
+        write(1, "\b", 1);
+    }
+}
+
+static void move_cursor_left(char *line, int *pos, int len) {
+    if (*pos > 0) {
+        (*pos)--;
+        write(1, "\b", 1);
+    }
+    (void)len;
+    (void)line;
+}
+
+static void move_cursor_right(char *line, int *pos, int len) {
+    if (*pos < len) {
+        write(1, &line[*pos], 1);
+        (*pos)++;
+    }
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -613,6 +689,8 @@ int main(int argc, char **argv) {
         print_prompt();
 
         int pos = 0;
+        int len = 0;
+        int escape_state = 0;
         char c;
 
         line[0] = '\0';
@@ -620,29 +698,84 @@ int main(int argc, char **argv) {
         while (1) {
             if (read(0, &c, 1) <= 0) continue;
 
+            if (escape_state == 1) {
+                if (c == '[') {
+                    escape_state = 2;
+                    continue;
+                }
+                escape_state = 0;
+            } else if (escape_state == 2) {
+                escape_state = 0;
+                if (c == 'A') {
+                    if (history_pos > 0) {
+                        history_pos--;
+                        for (int i = 0; i < pos; i++) write(1, "\b", 1);
+                        for (int i = 0; i < len; i++) write(1, " ", 1);
+                        for (int i = 0; i < len; i++) write(1, "\b", 1);
+
+                        strcpy(line, history[history_pos]);
+                        len = strlen(line);
+                        pos = len;
+                        write(1, line, len);
+                    }
+                } else if (c == 'B') {
+                    if (history_pos < history_count - 1) {
+                        history_pos++;
+                        for (int i = 0; i < pos; i++) write(1, "\b", 1);
+                        for (int i = 0; i < len; i++) write(1, " ", 1);
+                        for (int i = 0; i < len; i++) write(1, "\b", 1);
+
+                        strcpy(line, history[history_pos]);
+                        len = strlen(line);
+                        pos = len;
+                        write(1, line, len);
+                    } else if (history_pos == history_count - 1) {
+                        history_pos++;
+                        for (int i = 0; i < pos; i++) write(1, "\b", 1);
+                        for (int i = 0; i < len; i++) write(1, " ", 1);
+                        for (int i = 0; i < len; i++) write(1, "\b", 1);
+
+                        line[0] = '\0';
+                        len = 0;
+                        pos = 0;
+                    }
+                } else if (c == 'C') {
+                    move_cursor_right(line, &pos, len);
+                } else if (c == 'D') {
+                    move_cursor_left(line, &pos, len);
+                }
+                continue;
+            }
+
+            if (c == 0x1B) {
+                escape_state = 1;
+                continue;
+            }
+
             if (c == '\b' || c == 0x7F) {
                 if (pos > 0) {
                     pos--;
-                    write(1, "\b \b", 3);
+                    delete_char(line, &pos, &len);
                 }
                 continue;
             }
 
             if (c == '\n' || c == '\r') {
-                line[pos] = '\0';
+                line[len] = '\0';
                 write(1, "\n", 1);
                 break;
             }
 
             if (c >= 32 && c <= 126) {
-                if (pos < MAX_LINE - 1) {
-                    line[pos++] = c;
-                    write(1, &c, 1);
+                if (len < MAX_LINE - 1) {
+                    insert_char(line, &pos, &len, c);
                 }
             }
         }
 
-        if (pos == 0) continue;
+        if (len == 0) continue;
+
+        history_add(line);
 
         char *tokens[MAX_TOKENS];
         int targc = 0;

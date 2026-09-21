@@ -1,10 +1,10 @@
+#include "../../../lib/libc.h"
 // net/http.c
 #include "http.h"
 #include "tcp.h"
 #include "dns.h"
 #include "net.h"
-#include "../kernel/core/memory.h"
-#include "../include/string.h"
+#include "string.h"
 
 typedef struct {
     char host[256];
@@ -72,7 +72,7 @@ int http_get(const char *url_str, u8 **response, u32 *resp_len) {
         return -1;
     }
     
-    u8 *buf = kmalloc(65536);
+    u8 *buf = malloc(65536);
     if (!buf) {
         tcp_close(sock);
         return -1;

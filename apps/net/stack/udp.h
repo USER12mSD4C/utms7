@@ -2,7 +2,7 @@
 #ifndef UDP_H
 #define UDP_H
 
-#include "../include/types.h"
+#include "types.h"
 
 typedef struct {
     u16 src_port;

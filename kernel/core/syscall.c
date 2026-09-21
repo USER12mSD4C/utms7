@@ -7,10 +7,6 @@
 #include "../drivers/input/keyboard.h"
 #include "../drivers/storage/disk.h"
 #include "../../include/udisk.h"
-#include "../../net/tcp.h"
-#include "../../net/udp.h"
-#include "../../net/dns.h"
-#include "../../net/net.h"
 #include "memory.h"
 #include "../arch/x86_64/paging.h"
 #include "elf.h"
@@ -86,7 +82,9 @@ struct linux_dirent64 {
 
 static int is_user_pointer(void* ptr) {
     u64 addr = (u64)ptr;
-    return (addr >= 0x40000000 && addr < 0x0000004000000000ULL);
+    if (addr < 0x40000000) return 0;
+    if (addr >= 0x0000004000000000ULL) return 0;
+    return 1;
 }
 
 static char fs_current_dir[256] = "/";
@@ -104,7 +102,17 @@ const char* fs_get_current_dir(void) {
 
 static int copy_from_user(void* dest, const void* src, u64 size) {
     process_t *p = sched_current();
-    if (!p || !is_user_pointer((void*)src)) return -1;
+    if (!p) return -1;
+
+    u64 src_addr = (u64)src;
+    u64 end_addr = src_addr + size;
+
+    if (src_addr < 0x40000000) return -1;
+    if (end_addr < src_addr) return -1;
+    if (src_addr >= 0x0000004000000000ULL) return -1;
+    if (end_addr >= 0x0000004000000000ULL) return -1;
+    if (src_addr >= p->user_rsp) return -1;
+    if (end_addr > p->user_rsp) return -1;
 
     u64 old_cr3;
     __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
@@ -123,7 +131,11 @@ static int copy_from_user(void* dest, const void* src, u64 size) {
 
 static int copy_string_from_user(char* dest, const char* src, u64 max_size) {
     process_t *p = sched_current();
-    if (!p || !is_user_pointer((void*)src)) return -1;
+    if (!p) return -1;
+
+    u64 src_addr = (u64)src;
+    if (src_addr < 0x40000000) return -1;
+    if (src_addr >= 0x0000004000000000ULL) return -1;
 
     u64 old_cr3;
     __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
@@ -133,6 +145,13 @@ static int copy_string_from_user(char* dest, const char* src, u64 max_size) {
 
     u64 i = 0;
     while (i < max_size - 1) {
+        u64 check_addr = src_addr + i;
+        if (check_addr >= 0x0000004000000000ULL) {
+            if (old_cr3 != p->cr3) {
+                __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
+            }
+            return -1;
+        }
         dest[i] = src[i];
         if (dest[i] == '\0') {
             if (old_cr3 != p->cr3) {
@@ -152,7 +171,17 @@ static int copy_string_from_user(char* dest, const char* src, u64 max_size) {
 
 static int copy_to_user(void* dest, const void* src, u64 size) {
     process_t *p = sched_current();
-    if (!p || !is_user_pointer(dest)) return -1;
+    if (!p) return -1;
+
+    u64 dest_addr = (u64)dest;
+    u64 end_addr = dest_addr + size;
+
+    if (dest_addr < 0x40000000) return -1;
+    if (end_addr < dest_addr) return -1;
+    if (dest_addr >= 0x0000004000000000ULL) return -1;
+    if (end_addr >= 0x0000004000000000ULL) return -1;
+    if (dest_addr >= p->user_rsp) return -1;
+    if (end_addr > p->user_rsp) return -1;
 
     u64 old_cr3;
     __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
@@ -242,11 +271,26 @@ static long sys_write(trap_frame_t* frame, long fd, long buf, long count, long a
     return res;
 }
 
+static void signal_check(process_t *p) {
+    if (!p || !p->pending_signal) return;
+    int sig = p->pending_signal;
+    p->pending_signal = 0;
+    if (sig < 32 && p->sig_disp[sig] == 1) return;
+    sched_exit(128 + sig);
+}
+
 static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
     if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (!is_user_pointer((void*)buf)) return -1;
+
+    if (p->pending_signal) {
+        int sig = p->pending_signal;
+        p->pending_signal = 0;
+        sched_exit(128 + sig);
+    }
+
     if (fd == 0 && p->fds[0].data.vnode == NULL) {
         long read_count = 0;
         u8 *user_buf = (u8*)buf;
@@ -304,11 +348,6 @@ static long sys_open(trap_frame_t* frame, long path, long flags, long mode, long
         if (!p->fds[i].used) { fd = i; break; }
     }
     if (fd == -1) return -1;
-    if (strncmp(path_buf, "/dev/dri/card0", 14) == 0) {
-        p->fds[fd].used = 1;
-        p->fds[fd].type = 1;
-        return fd;
-    }
     vfs_node_t* node = vfs_open(path_buf, (int)flags, (int)mode);
     if (!node) return -1;
     p->fds[fd].used = 1;
@@ -382,6 +421,20 @@ static long sys_getppid(trap_frame_t* frame, long a1, long a2, long a3, long a4,
     return sched_get_ppid();
 }
 
+static long sys_setpgid(trap_frame_t* frame, long pid, long pgid, long a3, long a4, long a5, long a6) {
+    (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
+    extern void sched_set_process_pgid(int, u32);
+    sched_set_process_pgid((int)pid, (u32)pgid);
+    return 0;
+}
+
+static long sys_set_terminal_pgid(trap_frame_t* frame, long pid, long a2, long a3, long a4, long a5, long a6) {
+    (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    extern void sched_set_terminal_pgid(u32);
+    sched_set_terminal_pgid((u32)pid);
+    return 0;
+}
+
 static long sys_sleep(trap_frame_t* frame, long ms, long a2, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     sched_sleep(ms);
@@ -398,6 +451,8 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
     (void)frame; (void)addr; (void)prot; (void)flags;
     process_t *p = sched_current();
     if (!p) return -1;
+
+    if (size == 0) return -1;
 
     u64 pages = (size + 4095) / 4096;
     u64 virt = p->heap_end;
@@ -424,14 +479,22 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
 
     u64* pml4 = (u64*)p->cr3;
     for (u64 i = 0; i < pages; i++) {
-        u64 phys = (u64)kmalloc(4096);
-        if (!phys) return -1;
+        u64 phys = (u64)pmm_alloc_page();
+        if (!phys) {
+            for (u64 j = 0; j < i; j++) {
+                paging_unmap_for_process(pml4, virt + j * 4096);
+            }
+            return -1;
+        }
 
         u64 p_flags = PAGE_PRESENT | PAGE_USER;
         if (prot & 2) p_flags |= PAGE_WRITABLE;
 
         if (paging_map_for_process(pml4, phys, virt + i * 4096, p_flags) != 0) {
-            kfree((void*)phys);
+            pmm_free_page((void*)phys);
+            for (u64 j = 0; j < i; j++) {
+                paging_unmap_for_process(pml4, virt + j * 4096);
+            }
             return -1;
         }
 
@@ -701,7 +764,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     p->cr3 = (u64)new_pml4;
     __asm__ volatile("mov %0, %%cr3" : : "r"(new_pml4) : "memory");
     p->user_rip = entry;
-    p->user_rsp = rsp;
+    p->user_rsp = user_stack_top;
     p->heap_start = (max_vaddr + 4095) & ~4095ULL;
     p->heap_end = p->heap_start;
 
@@ -1098,9 +1161,8 @@ static long sys_partition_umount(trap_frame_t* frame, long a1, long a2, long a3,
 }
 
 static long sys_socket(trap_frame_t* frame, long domain, long type, long protocol, long a4, long a5, long a6) {
-    (void)frame; (void)protocol; (void)a4; (void)a5; (void)a6;
+    (void)frame; (void)type; (void)protocol; (void)a4; (void)a5; (void)a6;
     if (domain == 1) return unix_socket_create();
-    if (domain == 2) return tcp_socket();
     return -1;
 }
 
@@ -1108,19 +1170,10 @@ static long sys_connect(trap_frame_t* frame, long fd, long addr, long addrlen, l
     (void)frame; (void)addrlen; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
     if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
-
-    u16 family;
-    if (copy_from_user(&family, (void*)addr, 2) != 0) return -1;
-
     if (p->fds[fd].type == FD_TYPE_UNIX) {
         struct { u16 fam; char path[108]; } un;
         if (copy_from_user(&un, (void*)addr, sizeof(un)) != 0) return -1;
         return unix_connect(fd, un.path);
-    }
-    if (p->fds[fd].type == FD_TYPE_TCP || family == 2) {
-        struct { u16 fam; u16 port; u32 ip; } in;
-        if (copy_from_user(&in, (void*)addr, sizeof(in)) != 0) return -1;
-        return tcp_connect(fd, in.ip, in.port);
     }
     return -1;
 }
@@ -1130,20 +1183,11 @@ static long sys_send(trap_frame_t* frame, long fd, long buf, long len, long flag
     process_t *p = sched_current();
     if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (!is_user_pointer((void*)buf)) return -1;
-
     if (p->fds[fd].type == FD_TYPE_UNIX) {
         u8 *data = kmalloc(len);
         if (!data) return -1;
         if (copy_from_user(data, (void*)buf, len) != 0) { kfree(data); return -1; }
         int res = unix_send(fd, data, len);
-        kfree(data);
-        return res;
-    }
-    if (p->fds[fd].type == FD_TYPE_TCP) {
-        u8 *data = kmalloc(len);
-        if (!data) return -1;
-        if (copy_from_user(data, (void*)buf, len) != 0) { kfree(data); return -1; }
-        int res = tcp_send(fd, data, len);
         kfree(data);
         return res;
     }
@@ -1155,7 +1199,6 @@ static long sys_recv(trap_frame_t* frame, long fd, long buf, long len, long flag
     process_t *p = sched_current();
     if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (!is_user_pointer((void*)buf)) return -1;
-
     if (p->fds[fd].type == FD_TYPE_UNIX) {
         u8 *data = kmalloc(len);
         if (!data) return -1;
@@ -1166,36 +1209,7 @@ static long sys_recv(trap_frame_t* frame, long fd, long buf, long len, long flag
         kfree(data);
         return res;
     }
-    if (p->fds[fd].type == FD_TYPE_TCP) {
-        u8 *data = kmalloc(len);
-        if (!data) return -1;
-        int res = tcp_recv(fd, data, len);
-        if (res > 0) {
-            if (copy_to_user((void*)buf, data, res) != 0) { kfree(data); return -1; }
-        }
-        kfree(data);
-        return res;
-    }
     return -1;
-}
-
-static long sys_gethostbyname(trap_frame_t* frame, long name, long ip, long a3, long a4, long a5, long a6) {
-    (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
-    if (!is_user_pointer((void*)name) || !is_user_pointer((void*)ip)) return -1;
-
-    char name_buf[256];
-    if (copy_string_from_user(name_buf, (const char*)name, 255) != 0) return -1;
-
-    u32 ip_addr = dns_lookup(name_buf, net_get_dns());
-    if (ip_addr == 0) return -1;
-
-    if (copy_to_user((void*)ip, &ip_addr, 4) != 0) return -1;
-    return 0;
-}
-
-static long sys_getip(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {
-    (void)frame; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    return net_get_ip();
 }
 
 static long sys_meminfo(trap_frame_t* frame, long total, long used, long free, long a4, long a5, long a6) {
@@ -1297,9 +1311,91 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
     return -1;
 }
 
-static long sys_clone(trap_frame_t* frame, long rip, long rsp, long a3, long a4, long a5, long a6) {
+#define CLONE_VM            0x00000100
+#define CLONE_FS            0x00000200
+#define CLONE_FILES         0x00000400
+#define CLONE_SIGHAND       0x00000800
+#define CLONE_THREAD        0x00010000
+#define CLONE_SYSVSEM       0x00040000
+#define CLONE_SETTLS        0x00080000
+#define CLONE_PARENT_SETTID 0x00100000
+#define CLONE_CHILD_CLEARTID 0x00200000
+
+static long sys_clone(trap_frame_t* frame, long flags, long child_stack, long parent_tidptr, long child_tidptr, long tls, long a6) {
+    (void)frame; (void)a6;
+    return sched_create_thread((u64)flags, (u64)child_stack, (u64)parent_tidptr, (u64)child_tidptr, (u64)tls, frame->rcx);
+}
+
+#define ARCH_SET_GS 0x1001
+#define ARCH_SET_FS 0x1002
+#define ARCH_GET_FS 0x1003
+#define ARCH_GET_GS 0x1004
+
+static long sys_arch_prctl(trap_frame_t* frame, long code, long addr, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
-    return sched_clone((u64)rip, (u64)rsp);
+    process_t *p = sched_current();
+    if (!p) return -1;
+
+    if (code == 0x1001) {
+        p->gs_base = (u64)addr;
+        u32 low = (u32)addr;
+        u32 high = (u32)((u64)addr >> 32);
+        __asm__ volatile("wrmsr" : : "c"(0xC0000102), "a"(low), "d"(high));
+        return 0;
+    }
+    if (code == 0x1002) {
+        p->fs_base = (u64)addr;
+        u32 low = (u32)addr;
+        u32 high = (u32)((u64)addr >> 32);
+        __asm__ volatile("wrmsr" : : "c"(0xC0000100), "a"(low), "d"(high));
+        return 0;
+    }
+    if (code == 0x1003) {
+        if (!is_user_pointer((void*)addr)) return -1;
+        if (copy_to_user((void*)addr, &p->fs_base, sizeof(u64)) != 0) return -1;
+        return 0;
+    }
+    if (code == 0x1004) {
+        if (!is_user_pointer((void*)addr)) return -1;
+        if (copy_to_user((void*)addr, &p->gs_base, sizeof(u64)) != 0) return -1;
+        return 0;
+    }
+    return -1;
+}
+
+#define FUTEX_WAIT 0
+#define FUTEX_WAKE 1
+
+static long sys_futex(trap_frame_t* frame, long uaddr, long op, long val, long timeout, long uaddr2, long val3) {
+    (void)frame; (void)timeout; (void)uaddr2; (void)val3;
+    if (!is_user_pointer((void*)uaddr)) return -1;
+
+    int op_cmd = op & 0x7F;
+    if (op_cmd == 0) {
+        int cur_val;
+        if (copy_from_user(&cur_val, (void*)uaddr, sizeof(int)) != 0) return -1;
+        if (cur_val == (int)val) {
+            sched_block_on((void*)uaddr);
+        }
+        return 0;
+    }
+    if (op_cmd == 1) {
+        if (val == 1) {
+            sched_wake_one((void*)uaddr);
+        } else {
+            sched_wakeup((void*)uaddr);
+        }
+        return 0;
+    }
+    return -1;
+}
+
+static long sys_set_tid_address(trap_frame_t* frame, long tidptr, long a2, long a3, long a4, long a5, long a6) {
+    (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    process_t *p = sched_current();
+    if (!p) return -1;
+    p->clear_child_tid = (int*)tidptr;
+    return p->pid;
 }
 
 static long sys_fork(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {
@@ -1336,6 +1432,70 @@ static long sys_dup2(trap_frame_t* frame, long oldfd, long newfd, long a3, long 
     p->fds[newfd] = p->fds[oldfd];
     p->fds[newfd].used = 1;
     return newfd;
+}
+
+static long sys_openat(trap_frame_t* frame, long dirfd, long path, long flags, long mode, long a5, long a6) {
+    (void)frame; (void)dirfd; (void)a5; (void)a6;
+    return sys_open(frame, path, flags, mode, 0, 0, 0);
+}
+
+static long sys_newfstatat(trap_frame_t* frame, long dirfd, long path, long statbuf, long flags, long a5, long a6) {
+    (void)frame; (void)dirfd; (void)flags; (void)a5; (void)a6;
+    return sys_stat(frame, path, statbuf, 0, 0, 0, 0);
+}
+
+static long sys_readv(trap_frame_t* frame, long fd, long iov, long iovcnt, long a4, long a5, long a6) {
+    (void)frame; (void)a4; (void)a5; (void)a6;
+    if (iovcnt <= 0 || iovcnt > 1024) return -1;
+    if (!is_user_pointer((void*)iov)) return -1;
+
+    struct { u64 base; u64 len; } *user_iov = (void*)iov;
+    long total = 0;
+
+    for (int i = 0; i < iovcnt; i++) {
+        struct { u64 base; u64 len; } ent;
+        if (copy_from_user(&ent, &user_iov[i], sizeof(ent)) != 0) return -1;
+        if (ent.len == 0) continue;
+
+        long ret = sys_read(frame, fd, ent.base, ent.len, 0, 0, 0);
+        if (ret < 0) return ret;
+        total += ret;
+        if ((u64)ret < ent.len) break;
+    }
+
+    return total;
+}
+
+static long sys_writev(trap_frame_t* frame, long fd, long iov, long iovcnt, long a4, long a5, long a6) {
+    (void)frame; (void)a4; (void)a5; (void)a6;
+    if (iovcnt <= 0 || iovcnt > 1024) return -1;
+    if (!is_user_pointer((void*)iov)) return -1;
+
+    struct { u64 base; u64 len; } *user_iov = (void*)iov;
+    long total = 0;
+
+    for (int i = 0; i < iovcnt; i++) {
+        struct { u64 base; u64 len; } ent;
+        if (copy_from_user(&ent, &user_iov[i], sizeof(ent)) != 0) return -1;
+        if (ent.len == 0) continue;
+
+        long ret = sys_write(frame, fd, ent.base, ent.len, 0, 0, 0);
+        if (ret < 0) return ret;
+        total += ret;
+        if ((u64)ret < ent.len) break;
+    }
+
+    return total;
+}
+
+static long sys_pipe2(trap_frame_t* frame, long pipefd, long flags, long a3, long a4, long a5, long a6) {
+    (void)frame; (void)flags; (void)a3; (void)a4; (void)a5; (void)a6;
+    return -1;
+}
+
+static long sys_dup3(trap_frame_t* frame, long oldfd, long newfd, long flags, long a4, long a5, long a6) {
+    (void)frame; (void)flags; (void)a4; (void)a5; (void)a6;
+    return sys_dup2(frame, oldfd, newfd, 0, 0, 0, 0);
 }
 
 static long sys_clear(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {
@@ -1604,6 +1764,9 @@ int syscall_init(void) {
     syscall_table[SYS_bind] = sys_bind;
     syscall_table[SYS_listen] = sys_listen;
     syscall_table[SYS_clone] = sys_clone;
+    syscall_table[SYS_arch_prctl] = sys_arch_prctl;
+    syscall_table[SYS_futex] = sys_futex;
+    syscall_table[SYS_set_tid_address] = sys_set_tid_address;
     syscall_table[SYS_fork] = sys_fork;
     syscall_table[SYS_execve] = sys_exec;
     syscall_table[SYS_exit] = sys_exit;
@@ -1625,9 +1788,17 @@ int syscall_init(void) {
     syscall_table[SYS_geteuid] = sys_getpid;
     syscall_table[SYS_getegid] = sys_getpid;
     syscall_table[SYS_gettid] = sys_getpid;
+    syscall_table[321] = sys_setpgid;
+    syscall_table[322] = sys_set_terminal_pgid;
     syscall_table[SYS_getdents64] = sys_getdents64;
     syscall_table[SYS_clock_gettime] = sys_gettime;
     syscall_table[SYS_sched_yield] = sys_yield;
+    syscall_table[257] = sys_openat;
+    syscall_table[262] = sys_newfstatat;
+    syscall_table[19] = sys_readv;
+    syscall_table[20] = sys_writev;
+    syscall_table[293] = sys_pipe2;
+    syscall_table[292] = sys_dup3;
 
     syscall_table[uSYS_disk_list] = sys_disk_list;
     syscall_table[uSYS_part_mount] = sys_partition_mount;
@@ -1636,7 +1807,6 @@ int syscall_init(void) {
     syscall_table[uSYS_disk_table] = sys_disk_table;
     syscall_table[uSYS_part_create] = sys_partition_create;
     syscall_table[uSYS_part_delete] = sys_partition_delete;
-    syscall_table[uSYS_gethostbyname] = sys_gethostbyname;
     syscall_table[uSYS_ps] = sys_ps;
     syscall_table[uSYS_gettime] = sys_gettime;
     syscall_table[uSYS_clear] = sys_clear;

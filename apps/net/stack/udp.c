@@ -1,11 +1,10 @@
+#include "../../../lib/libc.h"
 // net/udp.c
 #include "udp.h"
 #include "ip.h"
 #include "net.h"
-#include "../include/string.h"
-#include "../include/endian.h"
-#include "../kernel/core/memory.h"
-#include "../kernel/drivers/gpu/drm.h"
+#include "string.h"
+#include "endian.h"
 
 #define UDP_MAX_PORTS 16
 #define UDP_BUFFER_SIZE 8192
@@ -34,12 +33,12 @@ static u16 udp_checksum(ip_hdr_t *ip, udp_hdr_t *udp, int len) {
 
 void udp_init(void) {
     for (int i = 0; i < UDP_MAX_PORTS; i++) socks[i].used = 0;
-    print("UDP initialized\n");
+    printf("UDP initialized\n");
 }
 
 int udp_send(u32 dst, u16 srcp, u16 dstp, u8 *data, int len) {
     int ulen = sizeof(udp_hdr_t) + len;
-    u8 *pkt = kmalloc(ulen);
+    u8 *pkt = malloc(ulen);
     if (!pkt) return -1;
     udp_hdr_t *udp = (udp_hdr_t*)pkt;
     udp->src_port = htons(srcp);
@@ -53,7 +52,7 @@ int udp_send(u32 dst, u16 srcp, u16 dstp, u8 *data, int len) {
     ip.protocol = IP_PROTO_UDP;
     udp->checksum = udp_checksum(&ip, udp, ulen);
     int res = ip_send_packet(dst, IP_PROTO_UDP, pkt, ulen);
-    kfree(pkt);
+    free(pkt);
     return res;
 }
 
@@ -64,7 +63,7 @@ int udp_bind(u16 port) {
             socks[i].port = port;
             socks[i].len = 0;
             socks[i].cap = UDP_BUFFER_SIZE;
-            socks[i].buf = kmalloc(socks[i].cap);
+            socks[i].buf = malloc(socks[i].cap);
             return i;
         }
     }
@@ -84,9 +83,9 @@ void udp_handle_packet(u8 *pkt, int len, u32 src, u32 dst) {
     for (int i = 0; i < UDP_MAX_PORTS; i++) {
         if (socks[i].used && socks[i].port == dstp) {
             if (dlen > socks[i].cap) {
-                u8 *new = kmalloc(dlen);
+                u8 *new = malloc(dlen);
                 if (!new) return;
-                if (socks[i].buf) kfree(socks[i].buf);
+                if (socks[i].buf) free(socks[i].buf);
                 socks[i].buf = new;
                 socks[i].cap = dlen;
             }

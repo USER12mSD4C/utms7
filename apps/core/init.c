@@ -10,6 +10,14 @@ int main(void) {
     set_color(0x07, 0x00);
 
     while (1) {
+        printf("[INIT]: Starting net daemon...");
+        int netd_pid = fork();
+        if (netd_pid == 0) {
+            char *netd_argv[] = { "/bin/netd", NULL };
+            execve("/bin/netd", netd_argv, NULL);
+            _exit(-1);
+        }
+        printf("OK\n");
         printf("[INIT]: Spawning userspace shell...");
         int pid = fork();
         if (pid == 0) {

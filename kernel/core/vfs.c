@@ -45,6 +45,7 @@ vfs_node_t* vfs_create_node(const char* name, u32 type) {
     strncpy(n->name, name, VFS_MAX_NAME - 1);
     n->type = type;
     n->refcount = 1;
+    n->dir_offset = 0;
     return n;
 }
 

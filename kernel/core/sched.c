@@ -35,6 +35,7 @@ static process_t *ready_queue_tail = NULL;
 static process_t *sleep_queue = NULL;
 static u32 next_pid = 1;
 static u32 process_count = 0;
+static u32 terminal_pgid = 1;
 volatile int sched_need_resched = 0;
 static volatile int sched_locked = 0;
 static volatile int sched_initialized = 0;
@@ -149,6 +150,12 @@ u64 sched_do_switch(struct interrupt_frame *frame) {
         save_fpu(prev->fpu_context);
     }
     restore_fpu(next->fpu_context);
+
+    if (prev->fs_base != next->fs_base) {
+        u32 low = (u32)next->fs_base;
+        u32 high = (u32)(next->fs_base >> 32);
+        __asm__ volatile("wrmsr" : : "c"(0xC0000100), "a"(low), "d"(high));
+    }
 
     tss_set_rsp0(next->kstack + KERNEL_STACK_SIZE);
 
@@ -364,6 +371,7 @@ int sched_create_kthread(const char* name, void (*entry)(void*), void* arg) {
         return -1;
     }
 
+    p->pending_signal = 0;
     p->pid = alloc_pid();
     p->ppid = current ? current->pid : 0;
     strncpy(p->name, name, 31);
@@ -455,6 +463,22 @@ void sched_sleep(u32 ms) {
 
 void sched_exit(int code) {
     if (!current || !sched_initialized) return;
+
+    if (current->clear_child_tid) {
+        u64 addr = (u64)current->clear_child_tid;
+        if (addr >= 0x40000000 && addr < 0x0000004000000000ULL) {
+            u64 old_cr3;
+            __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
+            if (old_cr3 != current->cr3) {
+                __asm__ volatile("mov %0, %%cr3" : : "r"(current->cr3) : "memory");
+            }
+            *(int*)addr = 0;
+            if (old_cr3 != current->cr3) {
+                __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
+            }
+            sched_wakeup((void*)addr);
+        }
+    }
 
     __asm__ volatile ("cli");
     current->state = PROC_ZOMBIE;
@@ -621,6 +645,8 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
 
     memcpy(child->fpu_context, parent->fpu_context, 512);
 
+    child->fs_base = parent->fs_base;
+
     child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
     if (!child->kstack) {
         if (child->cr3 != (u64)0x1000) free_address_space((u64*)child->cr3);
@@ -691,6 +717,7 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
         return -1;
     }
 
+    p->pending_signal = 0;
     p->pid = alloc_pid();
     p->ppid = current ? current->pid : 0;
     strncpy(p->name, name, 31);
@@ -772,14 +799,22 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
     *(u64*)(rsp + 24) = 0;
 
     u64* auxv = (u64*)(rsp + 32);
-    auxv[0] = 6;
-    auxv[1] = 4096;
-    auxv[2] = 25;
-    auxv[3] = at_random_ptr;
-    auxv[4] = 9;
-    auxv[5] = entry;
-    auxv[6] = 0;
-    auxv[7] = 0;
+    auxv[0] = 3;
+    auxv[1] = rsp + 8;
+    auxv[2] = 4;
+    auxv[3] = sizeof(u64) * 2;
+    auxv[4] = 5;
+    auxv[5] = 1;
+    auxv[6] = 6;
+    auxv[7] = 4096;
+    auxv[8] = 25;
+    auxv[9] = at_random_ptr;
+    auxv[10] = 9;
+    auxv[11] = entry;
+    auxv[12] = 17;
+    auxv[13] = 100;
+    auxv[14] = 0;
+    auxv[15] = 0;
 
     __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
 
@@ -985,7 +1020,7 @@ int sched_fork(void *frame_ptr) {
     child_frame->ss = 0x23;
 
     child->user_rip = child_frame->rip;
-    child->user_rsp = child_frame->rsp;
+    child->user_rsp = parent->user_rsp;
 
     if (child->cr3 != (u64)0x1000) {
         u64 guard_phys = (u64)pmm_alloc_page();
@@ -1000,6 +1035,133 @@ int sched_fork(void *frame_ptr) {
 
     __asm__ volatile ("sti");
 
+    return child->pid;
+}
+
+void sched_wake_one(void *channel) {
+    if (!sched_initialized) return;
+    __asm__ volatile ("cli");
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        if (processes[i].state == PROC_BLOCKED && processes[i].waiting_for == (struct process *)channel) {
+            processes[i].state = PROC_READY;
+            processes[i].waiting_for = NULL;
+            enqueue_ready(&processes[i]);
+            sched_need_resched = 1;
+            break;
+        }
+    }
+    __asm__ volatile ("sti");
+}
+
+int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child_tidptr, u64 tls, u64 parent_rip) {
+    if (!sched_initialized) return -1;
+
+    __asm__ volatile ("cli");
+
+    process_t *parent = current;
+    if (!parent) {
+        __asm__ volatile ("sti");
+        return -1;
+    }
+
+    process_t *child = NULL;
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        if (processes[i].state == PROC_UNUSED) {
+            child = &processes[i];
+            memset(child, 0, sizeof(process_t));
+            break;
+        }
+    }
+
+    if (!child) {
+        __asm__ volatile ("sti");
+        return -1;
+    }
+
+    child->pid = alloc_pid();
+    child->ppid = parent->pid;
+    strncpy(child->name, parent->name, 27);
+    child->name[27] = '\0';
+    strcpy(child->chroot_path, parent->chroot_path);
+    child->state = PROC_READY;
+    child->ticks_left = TIME_SLICE_MS / (1000 / PIT_TARGET_HZ);
+
+    int clone_vm = (flags & 0x00000100);
+    int clone_files = (flags & 0x00000400);
+    int clone_settls = (flags & 0x00080000);
+    int clone_child_cleartid = (flags & 0x00200000);
+    int clone_parent_settid = (flags & 0x00100000);
+
+    if (clone_vm) {
+        child->cr3 = parent->cr3;
+    } else {
+        u64* cas = copy_address_space((u64*)parent->cr3);
+        if (!cas) {
+            child->state = PROC_UNUSED;
+            __asm__ volatile ("sti");
+            return -1;
+        }
+        child->cr3 = (u64)cas;
+    }
+
+    child->heap_start = parent->heap_start;
+    child->heap_end = parent->heap_end;
+    child->user_rip = parent_rip;
+    child->user_rsp = child_stack ? child_stack : parent->user_rsp;
+
+    if (clone_files) {
+        for (int i = 0; i < 32; i++) {
+            child->fds[i] = parent->fds[i];
+            if (child->fds[i].used && child->fds[i].type == 0 && child->fds[i].data.vnode) {
+                child->fds[i].data.vnode->refcount++;
+            }
+        }
+    } else {
+        for (int i = 0; i < 32; i++) child->fds[i].used = 0;
+    }
+
+    memcpy(child->fpu_context, parent->fpu_context, 512);
+
+    child->fs_base = parent->fs_base;
+    if (clone_settls) {
+        child->fs_base = tls;
+    }
+
+    if (clone_parent_settid && parent_tidptr && clone_vm) {
+        *(int*)parent_tidptr = child->pid;
+    }
+
+    if (clone_child_cleartid) {
+        child->clear_child_tid = (int*)child_tidptr;
+    }
+
+    child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
+    if (!child->kstack) {
+        if (!clone_vm && child->cr3 != (u64)0x1000) free_address_space((u64*)child->cr3);
+        child->state = PROC_UNUSED;
+        __asm__ volatile ("sti");
+        return -1;
+    }
+
+    u64 stack_top = child->kstack + KERNEL_STACK_SIZE;
+    child->kstack_top = stack_top - sizeof(struct interrupt_frame);
+
+    struct interrupt_frame *frame = (struct interrupt_frame *)child->kstack_top;
+    memset(frame, 0, sizeof(*frame));
+
+    frame->error_code = 0;
+    frame->vector = 128;
+    frame->rip = child->user_rip;
+    frame->cs = 0x2B;
+    frame->rflags = 0x202;
+    frame->rsp = child->user_rsp;
+    frame->ss = 0x23;
+    frame->rax = 0;
+
+    enqueue_ready(child);
+    process_count++;
+
+    __asm__ volatile ("sti");
     return child->pid;
 }
 
@@ -1019,4 +1181,45 @@ const char* sched_get_chroot(void) {
     if (!current) return "/";
     if (current->chroot_path[0] == '\0') return "/";
     return current->chroot_path;
+}
+
+int sched_signal_current(int sig) {
+    return sched_signal_fg(sig);
+}
+
+static u32 fg_pgid = 1;
+
+void sched_set_fg_pgid(u32 pgid) { fg_pgid = pgid; }
+u32 sched_get_fg_pgid(void) { return fg_pgid; }
+
+int sched_signal_fg(int sig) {
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        if (processes[i].state != PROC_UNUSED && processes[i].terminal_pgid == terminal_pgid) {
+            processes[i].pending_signal = sig;
+            if (processes[i].state == PROC_BLOCKED) {
+                processes[i].state = PROC_READY;
+                processes[i].waiting_for = NULL;
+                enqueue_ready(&processes[i]);
+                sched_need_resched = 1;
+            }
+        }
+    }
+    return 0;
+}
+
+void sched_set_terminal_pgid(u32 pgid) {
+    terminal_pgid = pgid;
+}
+
+u32 sched_get_terminal_pgid(void) {
+    return terminal_pgid;
+}
+
+void sched_set_process_pgid(int pid, u32 pgid) {
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        if (processes[i].pid == pid && processes[i].state != PROC_UNUSED) {
+            processes[i].terminal_pgid = pgid;
+            return;
+        }
+    }
 }

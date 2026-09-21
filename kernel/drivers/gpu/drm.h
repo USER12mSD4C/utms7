@@ -60,6 +60,28 @@ typedef struct drm_device {
     u32 text_bg;
 } drm_device_t;
 
+typedef struct {
+    int visible;
+    u32 x;
+    u32 y;
+    u32 width;
+    u32 height;
+    u32* image_data;
+    u32 saved_bg[16 * 16];
+    int saved_x;
+    int saved_y;
+    int saved_width;
+    int saved_height;
+} drm_cursor_t;
+
+extern drm_cursor_t drm_cursor;
+
+void drm_cursor_init(void);
+void drm_cursor_set_image(u32* image, u32 width, u32 height);
+void drm_cursor_show(u32 x, u32 y);
+void drm_cursor_hide(void);
+void drm_cursor_move(u32 x, u32 y);
+
 extern drm_device_t drm_dev;
 
 void drm_set_framebuffer(u64 addr, u32 width, u32 height, u32 pitch, u32 bpp);

@@ -11,7 +11,6 @@
 #include "../kernel/core/sched.h"
 #include "../kernel/core/kmod.h"
 #include "../kernel/drivers/pci/pci.h"
-#include "../net/net.h"
 #include "../kernel/drivers/input/keyboard.h"
 #include "../include/udisk.h"
 

@@ -29,6 +29,12 @@ SECTIONS
         *(.data.*)
     }
 
+    .pci_drivers : ALIGN(8) SUBALIGN(8) {
+        __pci_drivers_start = .;
+        *(.pci_drivers)
+        __pci_drivers_end = .;
+    }
+
     .fs_init : ALIGN(8) {
         __start_fs_init = .;
         *(.fs_init)

@@ -2,7 +2,7 @@
 #ifndef ICMP_H
 #define ICMP_H
 
-#include "../include/types.h"
+#include "types.h"
 
 void icmp_handle_packet(u8 *packet, int len, u32 src_ip, u32 dst_ip);
 int icmp_ping(u32 dst_ip, int timeout_ms);
