@@ -4,12 +4,13 @@
 #include "../../fs/devfs.h"
 #include "../../core/memory.h"
 
-static u8 netdev_state[16*72];
-u64 netdev_state_ptr(void){ return (u64)netdev_state; }
+extern u64 netdev_state_ptr(void);
 
 static net_device_t *netdev_list_head = NULL;
 static int netdev_count_legacy = 0;
 
+extern i32 nd_register(u64 name, u64 dev);
+extern u64 nd_get(u64 name);
 int netdev_register(net_device_t *dev) {
     if (!dev) return -1;
     if (netdev_find(dev->name)) return -1;
@@ -20,6 +21,7 @@ int netdev_register(net_device_t *dev) {
     }
     dev->rx_packets=0; dev->tx_packets=0; dev->rx_bytes=0; dev->tx_bytes=0; dev->rx_errors=0; dev->tx_errors=0; dev->rx_head=0; dev->rx_tail=0;
     dev->next = netdev_list_head; netdev_list_head = dev; netdev_count_legacy++;
+    nd_register((u64)dev->name, (u64)dev);
     char devpath[32]; snprintf(devpath,sizeof(devpath),"/dev/net/%s",dev->name); devfs_register_netdev(devpath, dev);
     return 0;
 }
