@@ -20,4 +20,5 @@ void net_set_dns(u32 dns);
 u32 net_get_dns(void);
 int net_is_ready(void);
 
+int netdev_get_mac(const char *dev_path, u8 *mac);
 #endif

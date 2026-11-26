@@ -6,6 +6,7 @@
 #include "../../arch/x86_64/paging.h"
 #include "../pci/pci.h"
 #include "../gpu/drm.h"
+#include "../../arch/x86_64/idt.h"
 
 #define E1000_VENDOR 0x8086
 
@@ -36,6 +37,7 @@
 #define E1000_CTRL_SLU     0x40000000
 #define E1000_RCTL_EN      0x00000002
 #define E1000_RCTL_BAM     0x00008000
+#define E1000_RCTL_BSIZE_2048 0x00000000
 #define E1000_RCTL_SECRC   0x04000000
 #define E1000_TCTL_EN      0x00000002
 #define E1000_TCTL_PSP     0x00000008
@@ -117,6 +119,7 @@ static void e1000_read_mac(void) {
 
 static int e1000_map_mmio(void) {
     u64 phys = sc->mmio_base;
+    mmio_register(phys, MMIO_SIZE);
     for (u64 offset = 0; offset < MMIO_SIZE; offset += 0x200000) {
         if (paging_map(phys + offset, phys + offset,
                        PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE) != 0) {
@@ -148,20 +151,24 @@ static int e1000_netdev_send(net_device_t *dev, const u8 *data, u16 len) {
     return len;
 }
 
+static int e1000_rx_dbg = 0;
 static int e1000_netdev_recv(net_device_t *dev, u8 *buffer, u16 max_len) {
     if (!sc || !sc->attached) return 0;
 
     int idx = sc->rx_cur;
-    if (!(sc->rx_desc[idx].status & 0x01)) return 0;
+    if (!(sc->rx_desc[idx].status & 0x01)) {
+        return 0;
+    }
 
     u16 len = sc->rx_desc[idx].length;
     if (len > max_len) len = max_len;
     memcpy(buffer, sc->rx_buf[idx], len);
 
     sc->rx_desc[idx].status = 0;
-    sc->rx_cur = (sc->rx_cur + 1) % RX_DESC_COUNT;
-    e1000_write32(E1000_RDT, sc->rx_cur);
+    e1000_write32(E1000_RDT, idx);
+    sc->rx_cur = (idx + 1) % RX_DESC_COUNT;
 
+    if (e1000_rx_dbg < 5) { print("e1000_rx len="); printhex(len); print("\n"); e1000_rx_dbg++; }
     return len;
 }
 
@@ -206,6 +213,13 @@ int e1000_init(pci_dev_t *pci) {
     for (int i = 0; i < 6; i++) { printhex(sc->mac[i]); if (i < 5) print(":"); }
     print("\n");
 
+    {
+        u32 ral = (u32)sc->mac[0] | ((u32)sc->mac[1] << 8) | ((u32)sc->mac[2] << 16) | ((u32)sc->mac[3] << 24);
+        u32 rah = (u32)sc->mac[4] | ((u32)sc->mac[5] << 8) | (1u << 31);
+        e1000_write32(E1000_RA, ral);
+        e1000_write32(E1000_RA + 4, rah);
+    }
+
     sc->rx_desc = kmalloc(sizeof(e1000_rx_desc_t) * RX_DESC_COUNT);
     sc->tx_desc = kmalloc(sizeof(e1000_tx_desc_t) * TX_DESC_COUNT);
     if (!sc->rx_desc || !sc->tx_desc) goto fail;
@@ -239,8 +253,8 @@ int e1000_init(pci_dev_t *pci) {
     e1000_write32(E1000_TDH, 0);
     e1000_write32(E1000_TDT, 0);
 
-    e1000_write32(E1000_RCTL, E1000_RCTL_EN | E1000_RCTL_BAM | E1000_RCTL_SECRC);
-    e1000_write32(E1000_TCTL, E1000_TCTL_EN | E1000_TCTL_PSP);
+    e1000_write32(E1000_RCTL, E1000_RCTL_EN | E1000_RCTL_BAM | E1000_RCTL_BSIZE_2048 | E1000_RCTL_SECRC);
+    e1000_write32(E1000_TCTL, E1000_TCTL_EN | E1000_TCTL_PSP | (0x0F << 4) | (0x40 << 12));
     e1000_write32(E1000_TIPG, 0x0060200A);
 
     e1000_write32(E1000_IMS, 0x1F6DC);
@@ -258,6 +272,15 @@ int e1000_init(pci_dev_t *pci) {
     if (netdev_register(&sc->netdev) != 0) {
         print("  E1000: failed to register netdev\n");
         goto fail;
+    }
+
+    {
+        u8 irq_line = pci_read_config(pci->bus, pci->slot, pci->func, 0x3C) & 0xFF;
+        if (irq_line < 16) {
+            idt_register_irq(irq_line, e1000_handle_irq);
+            irq_unmask(irq_line);
+            print("  E1000: IRQ "); printhex(irq_line); print("\n");
+        }
     }
 
     sc->attached = 1;
@@ -291,11 +314,12 @@ void e1000_get_mac(u8 *mac) {
 void e1000_handle_irq(void) {
     if (!sc || !sc->attached) return;
     u32 icr = e1000_read32(E1000_ICR);
-    if (icr & 0x01) {
-        u8 packet[1514];
-        int len = e1000_recv(packet, 1514);
-        if (len > 0) {
-            netdev_receive(&sc->netdev, packet, len);
+    if (icr & (0x80 | 0x40 | 0x04 | 0x01)) {
+        for (int i = 0; i < 64; i++) {
+            u8 packet[2048];
+            int len = e1000_recv(packet, sizeof(packet));
+            if (len <= 0) break;
+            netdev_receive(&sc->netdev, packet, (u16)len);
         }
     }
 }

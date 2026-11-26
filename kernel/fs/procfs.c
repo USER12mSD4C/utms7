@@ -1,6 +1,7 @@
 #include "../core/vfs.h"
 #include "../core/memory.h"
 #include "../core/sched.h"
+#include "../core/zram.h"
 #include "../../include/string.h"
 #include "../../include/fs_auto.h"
 
@@ -10,9 +11,11 @@ extern u32 get_ticks(void);
 #define PROC_MEMINFO     2
 #define PROC_CPUINFO     3
 #define PROC_VERSION     4
+#define PROC_ZRAMINFO    7
 #define PROC_PID_DIR     100
 #define PROC_PID_CMDLINE 101
 #define PROC_PID_STATUS  102
+#define PROC_I915_DIAG   200
 
 static vfs_fs_ops_t procfs_ops;
 
@@ -51,6 +54,49 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
         }
         case PROC_VERSION: {
             len = snprintf(tmp, sizeof(tmp), "UTMS7 0.2 x86_64\n");
+            break;
+        }
+        case PROC_ZRAMINFO: {
+            zram_stats_t zs;
+            zram_get_stats(&zs);
+            len = snprintf(tmp, sizeof(tmp),
+                "enabled: %d\nslots_used: %lu\nslots_max: %lu\norig_bytes: %lu\nstored_bytes: %lu\ncompress_ops: %lu\ndecompress_ops: %lu\nreclaim_pages: %lu\nfault_pages: %lu\nraw_pages: %lu\nfail_alloc: %lu\n",
+                zram_enabled(), (unsigned long)zs.slots_used, (unsigned long)zs.slots_max,
+                (unsigned long)zs.orig_bytes, (unsigned long)zs.stored_bytes,
+                (unsigned long)zs.compress_ops, (unsigned long)zs.decompress_ops,
+                (unsigned long)zs.reclaim_pages, (unsigned long)zs.fault_pages,
+                (unsigned long)zs.raw_pages, (unsigned long)zs.fail_alloc);
+            break;
+        }
+        case PROC_I915_DIAG: {
+            extern int drm_get_diag(char *out, int max);
+            extern int i915_get_diag(char *out, int max);
+            extern int amdgpu_get_diag(char *out, int max);
+            extern int nouveau_get_diag(char *out, int max);
+            len = 0;
+            int n = drm_get_diag(tmp + len, (int)sizeof(tmp) - len);
+            if (n > 0) len += n;
+            n = i915_get_diag(tmp + len, (int)sizeof(tmp) - len);
+            if (n > 0) len += n;
+            n = amdgpu_get_diag(tmp + len, (int)sizeof(tmp) - len);
+            if (n > 0) len += n;
+            n = nouveau_get_diag(tmp + len, (int)sizeof(tmp) - len);
+            if (n > 0) len += n;
+            break;
+        }
+        case 5: /* mounts */ {
+            extern void vfs_list_mounts(char* buf, int max);
+            if (len == 0) { /* fallback */
+                len = snprintf(tmp, sizeof(tmp), "ramfs / ramfs rw 0 0\n");
+            }
+            break;
+        }
+        case 6: { /* self/maps */ 
+            process_t* p=sched_current();
+            if (p) len = snprintf(tmp, sizeof(tmp), "00400000-%08lx r-xp 00000000 00:00 0 %s\n%08lx-%08lx rw-p 00000000 00:00 0 [heap]\n7ffffffde000-7ffffffff000 rw-p 00000000 00:00 0 [stack]\n",
+                (unsigned long)(p->heap_start?p->heap_start:0x401000), p->name[0]?p->name:"/init",
+                (unsigned long)p->heap_start, (unsigned long)p->heap_end);
+            else len = snprintf(tmp, sizeof(tmp), "00400000-00401000 r-xp 00000000 00:00 0 /init\n");
             break;
         }
         case PROC_PID_CMDLINE: {
@@ -145,6 +191,24 @@ static int procfs_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
         *out = n;
         return 0;
     }
+    if (strcmp(name, "zraminfo") == 0) {
+        vfs_node_t* n = procfs_make_file("zraminfo", PROC_ZRAMINFO, dir);
+        if (!n) return -1;
+        *out = n;
+        return 0;
+    }
+    if (strcmp(name, "mounts") == 0) {
+        vfs_node_t* n = procfs_make_file("mounts", 5, dir);
+        if (!n) return -1;
+        *out = n;
+        return 0;
+    }
+    if (strcmp(name, "i915_diag") == 0) {
+        vfs_node_t* n = procfs_make_file("i915_diag", PROC_I915_DIAG, dir);
+        if (!n) return -1;
+        *out = n;
+        return 0;
+    }
 
     u32 pid = 0;
     int is_num = 1;
@@ -211,6 +275,13 @@ static int procfs_pid_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out
         *out = n;
         return 0;
     }
+    if (strcmp(name, "maps") == 0) {
+        vfs_node_t* n = procfs_make_file("maps", 6, dir);
+        if (!n) return -1;
+        n->private = (void*)(u64)pid;
+        *out = n;
+        return 0;
+    }
 
     return -1;
 }
@@ -252,6 +323,12 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
             entries[n].size = 0;
             n++;
         }
+        if (n < max) {
+            strncpy(entries[n].name, "maps", VFS_MAX_NAME - 1);
+            entries[n].type = VFS_FILE;
+            entries[n].size = 0;
+            n++;
+        }
         *count = n;
         return 0;
     }
@@ -260,6 +337,8 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
     if (n < max) { strncpy(entries[n].name, "meminfo", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "cpuinfo", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "version", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+    if (n < max) { strncpy(entries[n].name, "zraminfo", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+    if (n < max) { strncpy(entries[n].name, "mounts", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
 
     process_t* procs[MAX_PROCESSES];
     int pcount = sched_get_processes(procs, MAX_PROCESSES);

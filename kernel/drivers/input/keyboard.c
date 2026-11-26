@@ -153,3 +153,12 @@ u8 keyboard_getc(void) {
 }
 
 int keyboard_get_modifiers(void) { return kbd_shift | (kbd_caps << 1) | (kbd_ctrl << 2); }
+
+void keyboard_inject_char(u8 c) {
+    if (!c) return;
+    int next = (kbd_head + 1) % BUFFER_SIZE;
+    if (next != kbd_tail) {
+        kbd_buffer[kbd_head] = c;
+        kbd_head = next;
+    }
+}

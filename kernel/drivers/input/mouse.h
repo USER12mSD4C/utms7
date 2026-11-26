@@ -29,5 +29,7 @@ int mouse_get_x(void);
 int mouse_get_y(void);
 int mouse_get_dx(void);
 int mouse_get_dy(void);
+int mouse_init_boot(void);
+void mouse_inject_usb(i16 dx, i16 dy, u8 buttons);
 
 #endif

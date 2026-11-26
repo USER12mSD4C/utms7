@@ -26,7 +26,7 @@ static u64 raw_load(u8* data, u32 size, u64* pml4, u64* out_max_vaddr) {
         u64 phys = (u64)pmm_alloc_page();
         if (!phys) return 0;
         if (paging_map_for_process(pml4, phys, RAW_LOAD_BASE + i * 4096,
-                                   PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER) != 0) {
+                                   PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_ZRAMABLE) != 0) {
             pmm_free_page((void*)phys);
             return 0;
         }

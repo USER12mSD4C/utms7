@@ -178,16 +178,36 @@ static int ufs_write_inode(struct inode *inode, struct writeback_control *wbc) {
 }
 
 static void ufs_evict_inode(struct inode *inode) {
+    struct super_block *sb = inode->i_sb;
+    struct ufs_sb_info *sbi = sb->s_fs_info;
+    struct ufs_inode_info *ui = UFS_I(inode);
+
     truncate_inode_pages_final(&inode->i_data);
     clear_inode(inode);
     if (!inode->i_nlink) {
-        struct ufs_inode_info *ui = UFS_I(inode);
         for (int i = 0; i < 8; i++) {
             for (u32 j = 0; j < ui->disk_inode.extents[i].len; j++) {
-                ufs_free_block(inode->i_sb, ui->disk_inode.extents[i].start + j);
+                ufs_free_block(sb, ui->disk_inode.extents[i].start + j);
             }
+            ui->disk_inode.extents[i].start = 0;
+            ui->disk_inode.extents[i].len = 0;
         }
-        ufs_free_block(inode->i_sb, ui->ino);
+        /* Clear inode slot on disk (inode table is not block-allocated). */
+        mutex_lock(&sbi->s_lock);
+        {
+            u32 block = sbi->sb.inode_table_start + (ui->ino - 1) / sbi->inodes_per_block;
+            u32 off = ((ui->ino - 1) % sbi->inodes_per_block) * sizeof(ufs_inode_t);
+            struct buffer_head *bh = sb_bread(sb, block);
+            if (bh) {
+                memset(bh->b_data + off, 0, sizeof(ufs_inode_t));
+                mark_buffer_dirty(bh);
+                sync_dirty_buffer(bh);
+                brelse(bh);
+            }
+            sbi->sb.free_inodes++;
+            ufs_write_superblock(sb);
+        }
+        mutex_unlock(&sbi->s_lock);
     }
 }
 
@@ -313,35 +333,71 @@ static int ufs_read_folio(struct file *file, struct folio *folio) {
     return 0;
 }
 
+static int ufs_ensure_block(struct inode *inode, u32 page_idx, u32 *out_phys) {
+    struct super_block *sb = inode->i_sb;
+    struct ufs_inode_info *ui = UFS_I(inode);
+    u32 logical = page_idx;
+    u32 total = 0;
+
+    for (int i = 0; i < 8; i++) {
+        u32 len = ui->disk_inode.extents[i].len;
+        if (len == 0) break;
+        if (logical < len) {
+            *out_phys = ui->disk_inode.extents[i].start + logical;
+            return 0;
+        }
+        logical -= len;
+        total += len;
+    }
+
+    /* Only support appending next logical block (no sparse holes). */
+    if (page_idx != total) return -EINVAL;
+
+    /* Try to extend last extent contiguously. */
+    for (int i = 7; i >= 0; i--) {
+        if (ui->disk_inode.extents[i].len == 0) continue;
+        u32 want = ui->disk_inode.extents[i].start + ui->disk_inode.extents[i].len;
+        u32 b = ufs_alloc_block(sb);
+        if (b == 0) return -ENOSPC;
+        if (b == want) {
+            ui->disk_inode.extents[i].len++;
+        } else {
+            int slot = -1;
+            for (int j = 0; j < 8; j++) {
+                if (ui->disk_inode.extents[j].len == 0) { slot = j; break; }
+            }
+            if (slot < 0) { ufs_free_block(sb, b); return -EFBIG; }
+            ui->disk_inode.extents[slot].start = b;
+            ui->disk_inode.extents[slot].len = 1;
+        }
+        ui->disk_inode.blocks++;
+        ufs_write_inode(inode, NULL);
+        *out_phys = b;
+        return 0;
+    }
+
+    /* No extents yet. */
+    {
+        u32 b = ufs_alloc_block(sb);
+        if (b == 0) return -ENOSPC;
+        ui->disk_inode.extents[0].start = b;
+        ui->disk_inode.extents[0].len = 1;
+        ui->disk_inode.blocks++;
+        ufs_write_inode(inode, NULL);
+        *out_phys = b;
+        return 0;
+    }
+}
+
 static int ufs_write_begin(const struct kiocb *iocb, struct address_space *mapping,
                            loff_t pos, unsigned len,
                            struct folio **foliop, void **fsdata) {
-    struct super_block *sb = mapping->host->i_sb;
-    struct ufs_inode_info *ui = UFS_I(mapping->host);
+    struct inode *inode = mapping->host;
+    struct super_block *sb = inode->i_sb;
     u32 page_idx = pos >> PAGE_SHIFT;
     u32 phys_block = 0;
-
-    for (int i = 0; i < 8; i++) {
-        if (ui->disk_inode.extents[i].len == 0) break;
-        if (page_idx < ui->disk_inode.extents[i].len) {
-            phys_block = ui->disk_inode.extents[i].start + page_idx;
-            break;
-        }
-        page_idx -= ui->disk_inode.extents[i].len;
-    }
-
-    if (phys_block == 0) {
-        phys_block = ufs_alloc_block(sb);
-        if (phys_block == 0) return -ENOSPC;
-        for (int i = 0; i < 8; i++) {
-            if (ui->disk_inode.extents[i].len == 0) {
-                ui->disk_inode.extents[i].start = phys_block;
-                ui->disk_inode.extents[i].len = 1;
-                break;
-            }
-        }
-        ufs_write_inode(mapping->host, NULL);
-    }
+    int err = ufs_ensure_block(inode, page_idx, &phys_block);
+    if (err) return err;
 
     struct folio *folio = __filemap_get_folio(mapping, pos >> PAGE_SHIFT, FGP_WRITEBEGIN, mapping_gfp_mask(mapping));
     if (IS_ERR(folio)) return PTR_ERR(folio);
@@ -456,10 +512,13 @@ static int ufs_add_entry(struct inode *dir, const char *name, u32 ino, u8 type) 
 
     struct buffer_head *bh = sb_getblk(sb, nb);
     if (!bh) { ufs_free_block(sb, nb); return -EIO; }
+    lock_buffer(bh);
     memset(bh->b_data, 0, UFS_BLOCK_SIZE);
     ufs_dirent_t *ents = (ufs_dirent_t *)bh->b_data;
     ents[0] = new_ent;
+    set_buffer_uptodate(bh);
     mark_buffer_dirty(bh);
+    unlock_buffer(bh);
     sync_dirty_buffer(bh);
     brelse(bh);
 
@@ -469,7 +528,13 @@ static int ufs_add_entry(struct inode *dir, const char *name, u32 ino, u8 type) 
             dir_ui->disk_inode.extents[i].len = 1;
             break;
         }
+        if (i < 7 && dir_ui->disk_inode.extents[i + 1].len == 0 &&
+            dir_ui->disk_inode.extents[i].start + dir_ui->disk_inode.extents[i].len == nb) {
+            dir_ui->disk_inode.extents[i].len++;
+            break;
+        }
     }
+    dir_ui->disk_inode.blocks++;
     dir->i_size = (total_blocks + 1) * UFS_BLOCK_SIZE;
     ufs_write_inode(dir, NULL);
     return 0;

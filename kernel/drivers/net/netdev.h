@@ -43,6 +43,8 @@ typedef struct net_device {
 #define NETDEV_FLAG_RUNNING     (1 << 1)
 #define NETDEV_FLAG_PROMISC     (1 << 2)
 
+#define NETDEV_IOCTL_GET_MAC 0x4E01
+
 int netdev_register(net_device_t *dev);
 int netdev_unregister(net_device_t *dev);
 net_device_t *netdev_find(const char *name);

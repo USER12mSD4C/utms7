@@ -12,13 +12,9 @@ header_start:
     dd header_end - header_start
     dd 0x100000000 - (0xe85250d6 + 0 + (header_end - header_start))
 
-    align 8
-    dw 5
-    dw 0
-    dd 20
-    dd 1024
-    dd 768
-    dd 32
+    ; No framebuffer request: GRUB keeps its text console and cannot fail in
+    ; firmware/GOP mode setting before kernel entry.  UTMS uses its own
+    ; drm_scratch buffer and native i915 modeset, so the handoff is optional.
 
     align 8
     dw 6
@@ -44,6 +40,13 @@ multiboot_info:
 section .text
 _start:
     cli
+    ; Ultra-early marker: prove the multiboot handoff reached the kernel entry
+    ; before any paging or C runtime is set up.  Four bright-yellow letters.
+    mov word [0xB8000], 0x0F55
+    mov word [0xB8002], 0x0F54
+    mov word [0xB8004], 0x0F4D
+    mov word [0xB8006], 0x0F53
+
     mov esi, ebx
 
     mov ecx, __bss_end

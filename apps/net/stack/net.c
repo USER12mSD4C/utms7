@@ -16,6 +16,14 @@ static u32 our_dns = 0;
 static int network_ready = 0;
 static int net_fd = -1;
 
+int netdev_get_mac(const char *dev_path, u8 *mac) {
+    int fd = open(dev_path, O_RDWR);
+    if (fd < 0) return -1;
+    int ret = ioctl(fd, 0x4E01, mac);
+    close(fd);
+    return ret;
+}
+
 int net_init(const char *dev_path) {
     net_fd = open(dev_path, O_RDWR);
     if (net_fd < 0) {
@@ -23,8 +31,10 @@ int net_init(const char *dev_path) {
         return -1;
     }
 
-    our_mac[0] = 0x52; our_mac[1] = 0x54; our_mac[2] = 0x00;
-    our_mac[3] = 0x12; our_mac[4] = 0x34; our_mac[5] = 0x56;
+    if (ioctl(net_fd, 0x4E01, our_mac) != 0) {
+        our_mac[0] = 0x52; our_mac[1] = 0x54; our_mac[2] = 0x00;
+        our_mac[3] = 0x12; our_mac[4] = 0x34; our_mac[5] = 0x56;
+    }
 
     network_ready = 1;
     arp_cache_init();

@@ -11,10 +11,11 @@
 #define PROC_BLOCKED    4
 #define PROC_ZOMBIE     5
 
-#define FD_TYPE_FILE 0
-#define FD_TYPE_DRM  1
-#define FD_TYPE_TCP  2
-#define FD_TYPE_UNIX 3
+#define FD_TYPE_FILE  0
+#define FD_TYPE_DRM   1
+#define FD_TYPE_TCP   2
+#define FD_TYPE_UNIX  3
+#define FD_TYPE_KCHAN 4
 
 #define TIME_SLICE_MS   10
 #define MAX_PROCESSES       64
@@ -26,7 +27,6 @@ typedef struct {
     union {
         vfs_node_t* vnode;
         void* unix_sock;
-        void* tcp_sock;
     } data;
     u64 pos;
     int flags;
@@ -42,6 +42,10 @@ typedef struct process {
     u64 cr3;
     u32 ticks_left;
     u32 sleep_until;
+    /* Wand scheduler policy inputs (C-owned; never passed to Wand as a struct). */
+    u64 vruntime;
+    u32 wait_ticks;
+    u32 static_prio;
     int exit_code;
     struct process* waiting_for;
     struct process* next;
@@ -61,12 +65,35 @@ typedef struct process {
     u64 fs_base;
     u64 gs_base;
     int* clear_child_tid;
+    /* Linux compatibility state for glibc */
+    u64 robust_list;          /* set_robust_list pointer */
+    u64 sig_handlers[64];     /* rt_sigaction handlers (0 = default) */
+    u64 sig_mask;             /* rt_sigprocmask current mask */
 } process_t;
 
 struct interrupt_frame {
-    u64 rax, rbx, rcx, rdx, rsi, rdi, rbp;
-    u64 r8, r9, r10, r11, r12, r13, r14, r15;
-    u64 error_code, vector, rip, cs, rflags, rsp, ss;
+    u64 rax;
+    u64 rbx;
+    u64 rcx;
+    u64 rdx;
+    u64 rsi;
+    u64 rdi;
+    u64 rbp;
+    u64 r8;
+    u64 r9;
+    u64 r10;
+    u64 r11;
+    u64 r12;
+    u64 r13;
+    u64 r14;
+    u64 r15;
+    u64 vector;
+    u64 error_code;
+    u64 rip;
+    u64 cs;
+    u64 rflags;
+    u64 rsp;
+    u64 ss;
 };
 
 void sched_set_fg_pgid(u32 pgid);
@@ -95,6 +122,7 @@ extern volatile int sched_need_resched;
 u64 sched_do_switch(struct interrupt_frame* frame);
 void sched_block_on(void* channel);
 void sched_wakeup(void* channel);
+void sched_wakeup_irq(void* channel);
 int sched_fork(void* frame);
 void sched_wake_irq(int irq);
 int sched_clone(u64 user_rip, u64 user_rsp);
@@ -109,4 +137,9 @@ int sched_signal_current(int sig);
 void sched_set_terminal_pgid(u32 pgid);
 u32 sched_get_terminal_pgid(void);
 void sched_set_process_pgid(int pid, u32 pgid);
+int sched_set_priority(int pid, u32 prio);
+void sched_irq_register(int irq);
+int sched_irq_pending(int irq);
+void sched_irq_ack(int irq);
+u64 sched_current_cr3(void);
 #endif

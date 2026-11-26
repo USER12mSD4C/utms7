@@ -45,13 +45,32 @@ typedef struct drm_connector {
     u32 mode_count;
     drm_display_mode_t modes[8];
     drm_crtc_t* crtc;
+    u32 x, y; /* suggested position for multi-monitor layout */
+    u32 mm_width, mm_height;
 } drm_connector_t;
+
+#define DRM_MAX_CONNECTORS 5
+#define DRM_MAX_CRTCS 5
+#define DRM_MAX_ENCODERS 5
+
+typedef struct drm_encoder {
+    u32 id;
+    u32 crtc_id;
+    u32 possible_crtcs;
+    u32 possible_clones;
+} drm_encoder_t;
 
 typedef struct drm_device {
     int initialized;
     drm_framebuffer_t primary_fb;
-    drm_crtc_t crtc;
-    drm_connector_t connector;
+    u32 crtc_count;
+    u32 connector_count;
+    u32 encoder_count;
+    drm_crtc_t crtcs[DRM_MAX_CRTCS];
+    drm_connector_t connectors[DRM_MAX_CONNECTORS];
+    drm_encoder_t encoders[DRM_MAX_ENCODERS];
+    drm_crtc_t crtc; /* legacy alias for primary */
+    drm_connector_t connector; /* legacy alias for primary */
     u32 text_cols;
     u32 text_rows;
     u32 cursor_x;
@@ -67,7 +86,7 @@ typedef struct {
     u32 width;
     u32 height;
     u32* image_data;
-    u32 saved_bg[16 * 16];
+    u32 saved_bg[32 * 32];
     int saved_x;
     int saved_y;
     int saved_width;
@@ -86,13 +105,14 @@ extern drm_device_t drm_dev;
 
 void drm_set_framebuffer(u64 addr, u32 width, u32 height, u32 pitch, u32 bpp);
 int  drm_init(void);
+int  drm_late_init(void);
 
 int  drm_mode_set_crtc(u32 crtc_id,
                        drm_framebuffer_t* fb,
                        u32 x, u32 y,
                        const drm_display_mode_t* mode);
 
-drm_framebuffer_t* drm_framebuffer_create(u64 paddr, u32 width,
+drm_framebuffer_t* drm_framebuffer_create(u64 paddr, void* vaddr, u32 width,
                                           u32 height, u32 pitch, u32 bpp);
 
 void drm_framebuffer_destroy(drm_framebuffer_t* fb);
@@ -318,6 +338,32 @@ struct drm_mode_get_plane_res {
     u32 count_planes;
 };
 
+struct drm_mode_crtc_page_flip {
+    u32 crtc_id;
+    u32 fb_id;
+    u32 flags;
+    u32 reserved;
+    u64 user_data;
+};
+
+struct drm_wait_vblank_request {
+    u32 type;
+    u32 sequence;
+    u64 signal;
+};
+
+struct drm_wait_vblank_reply {
+    u32 type;
+    u32 sequence;
+    i64 tval_sec;
+    i64 tval_usec;
+};
+
+union drm_wait_vblank {
+    struct drm_wait_vblank_request request;
+    struct drm_wait_vblank_reply reply;
+};
+
 struct drm_mode_create_dumb {
     u32 height;
     u32 width;
@@ -350,6 +396,19 @@ struct drm_gem_mmap {
     u64 offset;
 };
 
+struct drm_auth { u32 magic; };
+struct drm_set_client_cap { u64 capability; u64 value; };
+struct drm_prime_handle { u32 handle; u32 flags; i32 fd; };
+struct drm_mode_fb_dirty_cmd { u32 fb_id; u32 flags; u32 color; u32 num_clips; u64 clips_ptr; };
+struct drm_mode_obj_get_properties { u64 props_ptr; u64 prop_values_ptr; u32 count_props; u32 obj_id; u32 obj_type; };
+struct drm_mode_obj_set_property { u64 value; u32 prop_id; u32 obj_id; u32 obj_type; };
+struct drm_mode_get_property { u64 values_ptr; u64 enum_blob_ptr; u32 prop_id; u32 flags; char name[32]; u32 count_values; u32 count_enum_blobs; };
+struct drm_mode_get_blob { u32 blob_id; u32 length; u64 data; };
+struct drm_mode_create_blob { u64 data; u32 length; u32 blob_id; };
+struct drm_mode_destroy_blob { u32 blob_id; };
+struct drm_mode_cursor { u32 flags; u32 crtc_id; u32 x; u32 y; u32 width; u32 height; u32 handle; };
+struct drm_mode_cursor2 { u32 flags; u32 crtc_id; u32 x; u32 y; u32 width; u32 height; u32 handle; i32 hot_x; i32 hot_y; };
+
 #define DRM_FORMAT_XRGB8888             0x34325258
 #define DRM_FORMAT_ARGB8888             0x34325241
 #define DRM_FORMAT_RGB888               0x34324752
@@ -358,11 +417,16 @@ struct drm_gem_mmap {
 #define DRM_IOCTL_GEM_MMAP              DRM_IOWR(0x11, struct drm_gem_mmap)
 #define DRM_IOCTL_VERSION               DRM_IOWR(0x00, struct drm_version)
 #define DRM_IOCTL_GET_UNIQUE            DRM_IOWR(0x01, struct drm_version)
-#define DRM_IOCTL_GET_MAGIC             DRM_IOR (0x02, struct drm_version)
+#define DRM_IOCTL_GET_MAGIC             DRM_IOR (0x02, struct drm_auth)
+#define DRM_IOCTL_IRQ_BUSID             DRM_IOWR(0x03, struct drm_version)
+#define DRM_IOCTL_AUTH_MAGIC            DRM_IOW (0x11, struct drm_auth)
+#define DRM_IOCTL_SET_CLIENT_CAP        DRM_IOW (0x0d, struct drm_set_client_cap)
 #define DRM_IOCTL_GET_CAP               DRM_IOWR(0x0c, struct drm_get_cap)
 #define DRM_IOCTL_GEM_CLOSE             DRM_IOW (0x09, struct drm_gem_close)
 #define DRM_IOCTL_GEM_FLINK             DRM_IOWR(0x0a, struct drm_gem_flink)
 #define DRM_IOCTL_GEM_OPEN              DRM_IOWR(0x0b, struct drm_gem_open)
+#define DRM_IOCTL_PRIME_HANDLE_TO_FD    DRM_IOWR(0x2d, struct drm_prime_handle)
+#define DRM_IOCTL_PRIME_FD_TO_HANDLE    DRM_IOWR(0x2e, struct drm_prime_handle)
 #define DRM_IOCTL_MODE_GETRESOURCES     DRM_IOWR(0xa0, struct drm_mode_card_res)
 #define DRM_IOCTL_MODE_GETCRTC          DRM_IOWR(0xa1, struct drm_mode_crtc)
 #define DRM_IOCTL_MODE_SETCRTC          DRM_IOWR(0xa2, struct drm_mode_crtc)
@@ -374,11 +438,25 @@ struct drm_gem_mmap {
 #define DRM_IOCTL_MODE_ADDFB            DRM_IOWR(0xae, struct drm_mode_fb_cmd)
 #define DRM_IOCTL_MODE_RMFB             DRM_IOWR(0xaf, unsigned int)
 #define DRM_IOCTL_MODE_ADDFB2           DRM_IOWR(0xb8, struct drm_mode_fb_cmd2)
+#define DRM_IOCTL_MODE_GETFB2           DRM_IOWR(0xce, struct drm_mode_fb_cmd2)
+#define DRM_IOCTL_MODE_DIRTYFB          DRM_IOWR(0xb1, struct drm_mode_fb_dirty_cmd)
 #define DRM_IOCTL_MODE_CREATE_DUMB      DRM_IOWR(0xb2, struct drm_mode_create_dumb)
 #define DRM_IOCTL_MODE_MAP_DUMB         DRM_IOWR(0xb3, struct drm_mode_map_dumb)
 #define DRM_IOCTL_MODE_DESTROY_DUMB     DRM_IOWR(0xb4, struct drm_mode_destroy_dumb)
+#define DRM_IOCTL_MODE_PAGE_FLIP        DRM_IOWR(0xb0, struct drm_mode_crtc_page_flip)
+#define DRM_IOCTL_WAIT_VBLANK           DRM_IOWR(0x3a, union drm_wait_vblank)
+#define DRM_IOCTL_MODE_OBJ_GETPROPERTIES DRM_IOWR(0xb9, struct drm_mode_obj_get_properties)
+#define DRM_IOCTL_MODE_OBJ_SETPROPERTY   DRM_IOWR(0xba, struct drm_mode_obj_set_property)
+#define DRM_IOCTL_MODE_GETPROPERTY      DRM_IOWR(0xaa, struct drm_mode_get_property)
+#define DRM_IOCTL_MODE_GETPROPBLOB      DRM_IOWR(0xac, struct drm_mode_get_blob)
+#define DRM_IOCTL_MODE_CREATEPROPBLOB   DRM_IOWR(0xbd, struct drm_mode_create_blob)
+#define DRM_IOCTL_MODE_DESTROYPROPBLOB  DRM_IOWR(0xbe, struct drm_mode_destroy_blob)
+#define DRM_IOCTL_MODE_CURSOR           DRM_IOWR(0xa3, struct drm_mode_cursor)
+#define DRM_IOCTL_MODE_CURSOR2          DRM_IOWR(0xa4, struct drm_mode_cursor2)
+#define DRM_IOCTL_SET_MASTER            0x641e
+#define DRM_IOCTL_DROP_MASTER           0x641f
 
-void drm_parse_multiboot(u64 mb_info);
+void drm_set_boot_framebuffer(void);
 int drm_ioctl(unsigned int cmd, unsigned long arg);
 
 void drm_switch_fb(u64 paddr, void* vaddr, u32 w, u32 h, u32 pitch);
@@ -391,5 +469,7 @@ extern u32 drm_dirty_x1;
 extern u32 drm_dirty_y1;
 
 void drm_flush_sync(void);
+void drm_flush_if_dirty(void);
+int drm_get_diag(char *out, int max);
 
 #endif

@@ -1,3 +1,5 @@
+#include "../../../include/config.h"
+#ifdef CONFIG_I915
 #include "i915.h"
 #include "../../core/memory.h"
 #include "../../arch/x86_64/paging.h"
@@ -8,7 +10,9 @@
 #include "../pci/pci.h"
 
 #define INTEL_VENDOR 0x8086
-#define I915_MMIO_SIZE 0x400000
+#define I915_MMIO_SIZE          0x400000u /* Gen6 GTTMMADR: 2MB MMIO + 2MB GGTT aperture window */
+#define I915_MMIO_MAP_SIZE      0x200000u /* Stage 0/1: map MMIO only, read-only */
+#define I915_GGTT_APERTURE_SIZE 0x200000u
 
 #define PCH_PP_STATUS    0xC7200
 #define PCH_PP_CONTROL   0xC7204
@@ -19,17 +23,71 @@
 #define DSPACNTR         0x70180
 #define GTT_SIZE         (4 * 1024 * 1024)
 #define STOLEN_MEM_SIZE  (32 * 1024 * 1024)
+#ifndef PAGE_PWT
+#define PAGE_PWT 0x08
+#endif
+#ifndef PAGE_PCD
+#define PAGE_PCD 0x10
+#endif
 
 typedef struct {
+    u32 pipeconf;
+    u32 pipesrc;
+    u32 dspcntr;
+    u32 dspstride;
+    u32 dspsurf;
+    u32 dsplinoff;
+    u32 dsptileoff;
+    u32 dpll_a;
+    u32 dpll_b;
+    u32 fpa0;
+    u32 fpa1;
+    u32 fpb0;
+    u32 fpb1;
+    u32 fdi_tx_ctl_a;
+    u32 fdi_rx_ctl_a;
+    u32 pch_lvds;
+    u32 pp_status;
+    u32 pp_control;
+    u32 pch_trans_conf_a;
+    u32 pch_dpll_a;
+    u32 pch_dpll_b;
+    u32 pch_dpll_sel;
+    u32 pfit_control;
+    u32 blc_pwm_cpu_ctl;
+    u32 blc_pwm_pch_ctl1;
+    u32 blc_pwm_pch_ctl2;
+} i915_display_snapshot_t;
+
+typedef struct {
+    pci_dev_t* pci;
+    u16 vendor_id;
+    u16 device_id;
+    u8 revision;
+    u8 bus;
+    u8 slot;
+    u8 func;
+    u16 subsystem_vendor;
+    u16 subsystem_device;
+    u32 bar0_raw;
+    u32 bar2_raw;
     u32 mmio_phys;
+    u64 bar0_size;
+    u64 bar2_size;
     void* mmio_virt;
     u32 gtt_phys;
     void* gtt_virt;
     u64 stolen_base;
     u64 stolen_size;
     u64 stolen_cursor;
+    int detected;
+    int mmio_mapped;
+    int mmio_readonly;
+    int programming_enabled;
     int initialized;
-    pci_dev_t* pci;
+    int snapshot_valid;
+    u32 pci_command;
+    i915_display_snapshot_t snap;
 } i915_softc_t;
 
 typedef struct {
@@ -46,11 +104,22 @@ static i915_softc_t sc;
 static u64 next_handle = 1;
 
 static inline u32 i915_read32(u32 reg) {
+    if (!sc.mmio_mapped || !sc.mmio_virt) return 0;
     return *(volatile u32*)((u64)sc.mmio_virt + reg);
 }
 
 static inline void i915_write32(u32 reg, u32 val) {
+    /* Stage 0/1 safety: no MMIO writes unless programming explicitly enabled. */
+    if (!sc.programming_enabled || !sc.mmio_mapped || !sc.mmio_virt) return;
     *(volatile u32*)((u64)sc.mmio_virt + reg) = val;
+}
+
+int i915_mmio_readonly_enabled(void) {
+#ifdef CONFIG_I915_MMIO_READONLY
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 static void i915_read_stolen_info(void) {
@@ -63,18 +132,31 @@ static void i915_read_stolen_info(void) {
 }
 
 static void i915_setup_gtt(void) {
-    u32 gtt_base = pci_read_config(sc.pci->bus, sc.pci->slot, sc.pci->func, 0x2C);
-    sc.gtt_phys = gtt_base & 0xFFF00000;
-    for (u64 off = 0; off < GTT_SIZE; off += 0x200000) {
-        if (paging_map(sc.gtt_phys + off, sc.gtt_phys + off,
-                       PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE) != 0) {
-            for (u64 k = 0; k < 0x200000; k += 4096) {
-                paging_map(sc.gtt_phys + off + k, sc.gtt_phys + off + k,
-                           PAGE_PRESENT | PAGE_WRITABLE);
-            }
-        }
+    /* Gen6/SNB: GTTMMADR is BAR0 (4MB). MMIO is first 2MB, GGTT is last 2MB. */
+    sc.gtt_phys = sc.mmio_phys + 0x200000;
+    for (u64 off = 0; off < GTT_SIZE / 2; off += 0x1000) {
+        paging_map(sc.gtt_phys + off, sc.gtt_phys + off,
+                   PAGE_PRESENT | PAGE_WRITABLE | PAGE_PWT | PAGE_PCD);
     }
     sc.gtt_virt = (void*)(u64)sc.gtt_phys;
+}
+
+static u32 i915_gtt_bind(u64 phys, u64 size, u32 gtt_offset) {
+    if (!sc.gtt_virt) return 0xFFFFFFFFu;
+    u64 pages = (size + 0xFFF) >> 12;
+    u32 start = gtt_offset >> 12;
+    volatile u32* gtt = (volatile u32*)sc.gtt_virt;
+    for (u64 i = 0; i < pages; i++) {
+        u64 paddr = (phys + (i << 12)) & ~0xFFFULL;
+        /* Gen6 PTE: GEN6_PTE_ADDR_ENCODE | valid | GEN6_PTE_CACHE_LLC */
+        u32 pte = ((u32)paddr & 0xFFFFF000u) | 0x1u | (2u << 1);
+        pte |= (u32)(((paddr >> 28) & 0xff0u));
+        gtt[start + (u32)i] = pte;
+    }
+    /* Readback barrier */
+    (void)gtt[start];
+    __asm__ volatile("mfence" ::: "memory");
+    return gtt_offset;
 }
 
 u64 i915_gem_create(u32 size) {
@@ -136,72 +218,246 @@ void* i915_gem_map(u64 handle) {
 }
 
 int i915_present(void) {
+    /* "present" means programming-capable/initialized. Stage 0/1 never programs. */
     return sc.initialized;
+}
+
+static u64 i915_bar_size_readonly(u32 bar_raw) {
+    /* Read-only plausibility only: do not probe BAR size via PCI config writes.
+     * Gen6 GTTMMADR (BAR0) is typically 4MB; BAR2 GTT aperture varies. */
+    (void)bar_raw;
+    return 0;
+}
+
+static void i915_record_pci_state(pci_dev_t* dev) {
+    sc.pci = dev;
+    sc.detected = 1;
+    sc.vendor_id = dev->vendor_id;
+    sc.device_id = dev->device_id;
+    sc.revision = (u8)(pci_read_config(dev->bus, dev->slot, dev->func, 0x08) & 0xFFu);
+    sc.bus = dev->bus;
+    sc.slot = dev->slot;
+    sc.func = dev->func;
+    sc.bar0_raw = dev->bar[0];
+    sc.bar2_raw = dev->bar[2];
+    sc.mmio_phys = dev->bar[0] & 0xFFFFFFF0u;
+    sc.bar0_size = I915_MMIO_SIZE; /* Gen6 assumption; not probed destructively */
+    sc.bar2_size = i915_bar_size_readonly(dev->bar[2]);
+    sc.subsystem_vendor = (u16)(pci_read_config(dev->bus, dev->slot, dev->func, 0x2C) & 0xFFFFu);
+    sc.subsystem_device = (u16)((pci_read_config(dev->bus, dev->slot, dev->func, 0x2C) >> 16) & 0xFFFFu);
+    sc.pci_command = pci_read_config(dev->bus, dev->slot, dev->func, 0x04) & 0xFFFFu;
+}
+
+static int i915_mmio_map_readonly(void) {
+#ifdef CONFIG_I915_MMIO_READONLY
+    if (!sc.detected || sc.mmio_mapped || !sc.mmio_phys) return sc.mmio_mapped ? 0 : -1;
+    if ((sc.bar0_raw & 0x1u) != 0) {
+        print("  i915: BAR0 is I/O space, refusing MMIO map\n");
+        return -1;
+    }
+    /* Gen6 assumption: 4MB GTTMMADR, map first 2MB MMIO window read-only. */
+    if (sc.bar0_size < I915_MMIO_MAP_SIZE) {
+        print("  i915: BAR0 size implausible for Gen6 MMIO map\n");
+        return -1;
+    }
+    for (u64 off = 0; off < I915_MMIO_MAP_SIZE; off += 0x1000) {
+        /* Read-only mapping: no PAGE_WRITABLE. Uncached for MMIO. */
+        if (paging_map(sc.mmio_phys + off, sc.mmio_phys + off,
+                       PAGE_PRESENT | PAGE_PWT | PAGE_PCD) != 0) {
+            print("  i915: MMIO paging_map failed\n");
+            sc.mmio_virt = NULL;
+            sc.mmio_mapped = 0;
+            return -1;
+        }
+    }
+    sc.mmio_virt = (void*)(u64)sc.mmio_phys;
+    sc.mmio_mapped = 1;
+    sc.mmio_readonly = 1;
+    sc.programming_enabled = 0;
+    sc.initialized = 0;
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+static void i915_snapshot_display_state(void) {
+    if (!sc.mmio_mapped) return;
+    /* Read-only snapshot of active Gen6 display state. Avoid write-to-clear regs
+     * (IIR/ISR/PIPESTAT etc.) and avoid registers with side effects. */
+    sc.snap.pipeconf = i915_read32(PIPEACONF);
+    sc.snap.pipesrc = i915_read32(PIPEASRC);
+    sc.snap.dspcntr = i915_read32(DSPACNTR);
+    sc.snap.dspstride = i915_read32(DSPASTRIDE);
+    sc.snap.dspsurf = i915_read32(DSPASURF);
+    sc.snap.dsplinoff = i915_read32(0x70184);   /* DSPALINOFF */
+    sc.snap.dsptileoff = i915_read32(0x701A4);  /* DSPATILEOFF */
+    sc.snap.dpll_a = i915_read32(0x06014);      /* DPLL_A */
+    sc.snap.dpll_b = i915_read32(0x06018);      /* DPLL_B */
+    sc.snap.fpa0 = i915_read32(0x06040);
+    sc.snap.fpa1 = i915_read32(0x06044);
+    sc.snap.fpb0 = i915_read32(0x06048);
+    sc.snap.fpb1 = i915_read32(0x0604C);
+    sc.snap.fdi_tx_ctl_a = i915_read32(0x60100); /* FDI_TX_CTL_A */
+    sc.snap.fdi_rx_ctl_a = i915_read32(0xF000C); /* FDI_RX_CTL_A */
+    sc.snap.pch_lvds = i915_read32(0xE1180);     /* PCH_LVDS */
+    sc.snap.pp_status = i915_read32(PCH_PP_STATUS);
+    sc.snap.pp_control = i915_read32(PCH_PP_CONTROL);
+    sc.snap.pch_trans_conf_a = i915_read32(0xF0008); /* TRANSACONF */
+    sc.snap.pch_dpll_a = i915_read32(0xC6014);
+    sc.snap.pch_dpll_b = i915_read32(0xC6018);
+    sc.snap.pch_dpll_sel = i915_read32(0xC7000);
+    sc.snap.pfit_control = i915_read32(0x68080); /* PF_CTL_A */
+    sc.snap.blc_pwm_cpu_ctl = i915_read32(0x48254);
+    sc.snap.blc_pwm_pch_ctl1 = i915_read32(0xC8250);
+    sc.snap.blc_pwm_pch_ctl2 = i915_read32(0xC8254);
+    sc.snapshot_valid = 1;
 }
 
 int i915_init(pci_dev_t* dev) {
     if (!dev || dev->vendor_id != INTEL_VENDOR) return -1;
     if (dev->class_code != 0x03) return -1;
-    sc.pci = dev;
-    sc.mmio_phys = dev->bar[0] & 0xFFFFFFF0;
-    if (sc.mmio_phys == 0) return -1;
-    for (u64 off = 0; off < I915_MMIO_SIZE; off += 0x200000) {
-        if (paging_map(sc.mmio_phys + off, sc.mmio_phys + off,
-                       PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE) != 0) {
-            for (u64 k = 0; k < 0x200000; k += 4096) {
-                paging_map(sc.mmio_phys + off + k, sc.mmio_phys + off + k,
-                           PAGE_PRESENT | PAGE_WRITABLE);
-            }
-        }
-    }
-    sc.mmio_virt = (void*)(u64)sc.mmio_phys;
-    u32 cmd = pci_read_config(dev->bus, dev->slot, dev->func, 0x04);
-    cmd |= 0x07;
-    pci_write_config(dev->bus, dev->slot, dev->func, 0x04, cmd);
-    i915_read_stolen_info();
-    i915_setup_gtt();
-    print("  i915: MMIO 0x");
+
+    memset(&sc, 0, sizeof(sc));
+    i915_record_pci_state(dev);
+
+    print("  i915: detected Gen6-safe probe");
+    print(" dev=");
+    printhex(sc.device_id);
+    print(" rev=");
+    printhex(sc.revision);
+    print(" bar0=");
     printhex(sc.mmio_phys);
-    print(", Stolen ");
-    printnum(sc.stolen_size / (1024 * 1024));
-    print("MB, Device 0x");
-    printhex(dev->device_id);
+    print(" cmd=");
+    printhex(sc.pci_command);
     print("\n");
-    for (int i = 0; i < MAX_GEM_OBJECTS; i++) gem_objects[i].used = 0;
-    u32 pp_ctl = i915_read32(PCH_PP_CONTROL);
-    pp_ctl |= 0x01;
-    i915_write32(PCH_PP_CONTROL, pp_ctl);
-    sc.initialized = 1;
+    print("  i915: BAR0 size assumed 4MB (2MB MMIO+2MB GGTT), read-only plausibility only\n");
+
+    /* Default path: no MMIO mapping, no GTT, no display programming. */
+#ifdef CONFIG_I915_MMIO_READONLY
+    if (i915_mmio_map_readonly() == 0) {
+        i915_snapshot_display_state();
+        print("  i915: MMIO mapped read-only, snapshot captured, programming disabled\n");
+    } else {
+        print("  i915: MMIO readonly map unavailable, staying in safe probe mode\n");
+    }
+#else
+    print("  i915: safe probe, no MMIO/GGTT programming (CONFIG_I915_MMIO_READONLY off)\n");
+#endif
+    sc.initialized = 0;
+    sc.programming_enabled = 0;
     return 0;
 }
 
-int i915_modeset(u64 fb_handle, u32 width, u32 height, u32 pitch) {
-    if (!sc.initialized) return -1;
+static u32 i915_pipe_hactive(void) {
+    u32 src = sc.snapshot_valid ? sc.snap.pipesrc : i915_read32(PIPEASRC);
+    return (src >> 16) + 1;
+}
 
-    void* fb_virt = NULL;
-    for (int i = 0; i < MAX_GEM_OBJECTS; i++) {
-        if (gem_objects[i].used && gem_objects[i].handle == fb_handle) {
-            fb_virt = gem_objects[i].virt_addr;
-            break;
-        }
-    }
-    if (!fb_virt) return -1;
+static u32 i915_pipe_vactive(void) {
+    u32 src = sc.snapshot_valid ? sc.snap.pipesrc : i915_read32(PIPEASRC);
+    return (src & 0xFFFF) + 1;
+}
 
-    i915_write32(DSPACNTR, 0x18000000);
-    i915_write32(DSPASTRIDE, pitch);
-    i915_write32(PIPEASRC, ((width - 1) << 16) | (height - 1));
-    i915_write32(DSPASURF, (u32)(u64)fb_virt);
-
-    u32 pp_status;
-    int timeout = 100000;
-    do {
-        pp_status = i915_read32(PCH_PP_STATUS);
-        timeout--;
-    } while ((pp_status & 0x80000000) && timeout > 0);
-
-    if (timeout <= 0) return -1;
-
+int i915_bios_pipe_size(u32* out_width, u32* out_height) {
+    if (!sc.mmio_mapped) return -1;
+    if (out_width) *out_width = i915_pipe_hactive();
+    if (out_height) *out_height = i915_pipe_vactive();
     return 0;
+}
+
+int i915_bios_fb_enable(u64 fb_phys, u64 fb_size, u32 pitch, u32 bpp,
+                        u32* out_width, u32* out_height, u32* out_stride) {
+    (void)bpp;
+    (void)fb_phys; (void)fb_size;
+    /* Read-only stage: never reprogram plane/GGTT. Require MMIO snapshot/map. */
+    if (!sc.mmio_mapped) return -1;
+    u32 hactive = i915_pipe_hactive();
+    u32 vactive = i915_pipe_vactive();
+    u32 w = hactive ? hactive : 1024;
+    u32 h = vactive ? vactive : 768;
+    if (w < 320 || w > 4096) w = 1024;
+    if (h < 200 || h > 4096) h = 768;
+    u32 stride = pitch ? pitch : ((w * 4 + 63) & ~63u);
+    u32 cur_stride = sc.snapshot_valid ? sc.snap.dspstride : i915_read32(DSPASTRIDE);
+    if (cur_stride >= (w * 4) && cur_stride <= 16384) stride = cur_stride;
+    if (out_width) *out_width = w;
+    if (out_height) *out_height = h;
+    if (out_stride) *out_stride = stride;
+    return 0;
+}
+
+int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
+                 u32 bpp, u32 pitch) {
+    (void)fb_phys; (void)fb_size; (void)mode; (void)bpp; (void)pitch;
+    /* Stage 0/1 safety: no MMIO/GGTT programming on Gen6 by default. */
+    if (!sc.programming_enabled) return -1;
+    return -1;
+}
+
+u64 i915_gem_phys(u64 handle) {
+    for (int i = 0; i < MAX_GEM_OBJECTS; i++) {
+        if (gem_objects[i].used && gem_objects[i].handle == handle)
+            return gem_objects[i].phys_addr;
+    }
+    return 0;
+}
+
+int i915_get_diag(char *out, int max) {
+    if (!out || max <= 0) return -1;
+    if (!sc.detected) return snprintf(out, (u32)max, "i915: not detected\n");
+
+    int n = snprintf(out, (u32)max,
+        "i915: det=%d prog=%d mmio_map=%d ro=%d init=%d dev=%x:%x rev=%x ss=%x:%x\n"
+        "i915: bar0=%x bar2=%x mmio_phys=%x bar0_size=%llx cmd=%x mem=%d\n",
+        sc.detected, sc.programming_enabled, sc.mmio_mapped, sc.mmio_readonly, sc.initialized,
+        sc.vendor_id, sc.device_id, sc.revision, sc.subsystem_vendor, sc.subsystem_device,
+        sc.bar0_raw, sc.bar2_raw, sc.mmio_phys,
+        (unsigned long long)sc.bar0_size, sc.pci_command,
+        (sc.pci_command & 0x2) ? 1 : 0);
+    if (n < 0 || n >= max) return n;
+
+    if (!sc.mmio_mapped || !sc.snapshot_valid) {
+        int m = snprintf(out + n, (u32)(max - n),
+            "i915: snapshot unavailable (CONFIG_I915_MMIO_READONLY=%d)\n",
+            i915_mmio_readonly_enabled());
+        if (m > 0) n += m;
+        return n;
+    }
+
+    int m = snprintf(out + n, (u32)(max - n),
+        "i915: pipesrc=%x active=%ux%u pipeconf=%x dspcntr=%x dspstride=%u dspsurf=%x linoff=%x tileoff=%x\n"
+        "i915: dpll_a=%x dpll_b=%x fpa0=%x fpa1=%x fpb0=%x fpb1=%x\n"
+        "i915: fdi_tx_a=%x fdi_rx_a=%x transa=%x pch_dpll_a=%x pch_dpll_b=%x pch_dpll_sel=%x\n"
+        "i915: pch_lvds=%x pp_ctl=%x pp_stat=%x pfit=%x blc_cpu=%x blc_pch1=%x blc_pch2=%x\n",
+        sc.snap.pipesrc, (sc.snap.pipesrc >> 16) + 1, (sc.snap.pipesrc & 0xFFFF) + 1,
+        sc.snap.pipeconf, sc.snap.dspcntr, sc.snap.dspstride, sc.snap.dspsurf,
+        sc.snap.dsplinoff, sc.snap.dsptileoff,
+        sc.snap.dpll_a, sc.snap.dpll_b, sc.snap.fpa0, sc.snap.fpa1, sc.snap.fpb0, sc.snap.fpb1,
+        sc.snap.fdi_tx_ctl_a, sc.snap.fdi_rx_ctl_a, sc.snap.pch_trans_conf_a,
+        sc.snap.pch_dpll_a, sc.snap.pch_dpll_b, sc.snap.pch_dpll_sel,
+        sc.snap.pch_lvds, sc.snap.pp_control, sc.snap.pp_status,
+        sc.snap.pfit_control, sc.snap.blc_pwm_cpu_ctl, sc.snap.blc_pwm_pch_ctl1, sc.snap.blc_pwm_pch_ctl2);
+    if (m > 0) n += m;
+    return n;
 }
 
 PCI_DRIVER(i915, 0x8086, PCI_ANY_ID, 0x03, i915_init);
+
+
+#else
+#include "../../../include/types.h"
+#include "drm.h"
+#include "../pci/pci.h"
+int i915_present(void){return 0;}
+int i915_mmio_readonly_enabled(void){return 0;}
+int i915_get_diag(char*out,int max){(void)out;(void)max;return 0;}
+int i915_bios_pipe_size(u32*w,u32*h){if(w)*w=1024;if(h)*h=768;return 0;}
+int i915_bios_fb_enable(u64 a,u64 b,u32 c,u32 d,u32*w,u32*h,u32*s){(void)a;(void)b;(void)c;(void)d;if(w)*w=1024;if(h)*h=768;if(s)*s=4096;return -1;}
+int i915_modeset(u64 a,u64 b,const drm_display_mode_t*m,u32 c,u32 d){(void)a;(void)b;(void)m;(void)c;(void)d;return -1;}
+u64 i915_gem_create(u32 s){(void)s;return 0;}
+void i915_gem_destroy(u64 h){(void)h;}
+void* i915_gem_map(u64 h){(void)h;return 0;}
+u64 i915_gem_phys(u64 h){(void)h;return 0;}
+int i915_init(void* d){(void)d;return -1;}
+#endif

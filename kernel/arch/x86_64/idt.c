@@ -8,6 +8,7 @@
 #include "../../drivers/gpu/drm.h"
 #include "../../core/memory.h"
 #include "paging.h"
+extern process_t* sched_current(void);
 
 #define IDT_ENTRIES 256
 #define IDT_INTERRUPT_GATE 0x8E
@@ -93,6 +94,9 @@ void irq_unmask(int irq) {
     u16 port = (irq < 8) ? 0x21 : 0xA1;
     u8  value = inb(port) & ~(1 << (irq & 7));
     outb(port, value);
+    if (irq >= 8) {
+        outb(0x21, inb(0x21) & ~0x04);
+    }
 }
 
 void irq_mask(int irq) {
@@ -104,7 +108,22 @@ void irq_mask(int irq) {
 void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 rsp) {
     __asm__ volatile ("cli");
 
+    if (num == 14) {
+        extern int paging_zram_fault(u64* pml4, u64 fault_addr);
+        process_t* cp = sched_current();
+        if (cp && cp->cr3) {
+            if (paging_zram_fault((u64*)cp->cr3, cr2) == 0) return;
+        }
+    }
+
     if ((cs & 3) == 0 || sched_get_pid() <= 1) {
+        print("FAULT v="); printnum(num);
+        print(" err="); printhex((u64)error_code);
+        print(" cr2="); printhex(cr2);
+        print(" rip="); printhex(rip);
+        print(" rsp="); printhex(rsp);
+        print(" cs="); printhex(cs);
+        print("\n");
         panic_exception(num, (u64)error_code, cr2, rip, cs, rsp);
         return;
     }
@@ -124,7 +143,34 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
     print(" rsp=");
     printhex(rsp);
     print("\n");
+    /* dump saved regs from stack: isr pushes error,num, then pushes r15..rax, then calls handler(error,num,cr2,rip,cs,rsp) */
 
+
+    if ((cs&3)==3) {
+        process_t* cp=sched_current();
+        u64 cr3; __asm__ volatile("mov %%cr3,%0":"=r"(cr3));
+        print(" cr3="); printhex(cr3);
+        if (cp) { print(" pcr3="); printhex(cp->cr3); }
+        print("\n");
+        u64 pcr3 = cp ? cp->cr3 : cr3;
+        u64 old; __asm__ volatile("mov %%cr3,%0":"=r"(old));
+        if (old != pcr3) __asm__ volatile("mov %0,%%cr3"::"r"(pcr3):"memory");
+        u64 va=rip; u64* pml4=(u64*)(pcr3&~0xFFFULL);
+        u64 i4=(va>>39)&0x1FF,i3=(va>>30)&0x1FF,i2=(va>>21)&0x1FF,i1=(va>>12)&0x1FF;
+        print(" pte=");
+        if (pml4[i4]&1) {
+            u64* pdpt=(u64*)(pml4[i4]&~0xFFFULL);
+            if (pdpt[i3]&1) {
+                u64* pd=(u64*)(pdpt[i3]&~0xFFFULL);
+                if (pd[i2]&1 && !(pd[i2]&0x80)) { u64* pt=(u64*)(pd[i2]&~0xFFFULL); printhex(pt[i1]); }
+                else printhex(pd[i2]);
+            }
+        }
+        print("\n ripb=");
+        u8* rb=(u8*)rip; for(int i=0;i<16;i++){ printhex(rb[i]); print(" "); }
+        print("\n");
+        if (old != pcr3) __asm__ volatile("mov %0,%%cr3"::"r"(old):"memory");
+    }
     print_setcolor(0x07, 0);
 
     sched_exit(-1);
@@ -136,18 +182,18 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
 
 static void irq0_handler_c(void) {}
 
-static void irq1_handler_c(void) { inb(0x60); }
+static void irq1_handler_c(void) {}
 static void irq2_handler_c(void) {}
 static void irq3_handler_c(void) {}
 static void irq4_handler_c(void) {}
 static void irq5_handler_c(void) {}
 static void irq6_handler_c(void) {}
 static void irq7_handler_c(void) {}
-static void irq8_handler_c(void) {}
+static void irq8_handler_c(void) { inb(0x70); inb(0x71); }
 static void irq9_handler_c(void) {}
 static void irq10_handler_c(void) {}
 static void irq11_handler_c(void) {}
-static void irq12_handler_c(void) {}
+static void irq12_handler_c(void) { inb(0x60); }
 static void irq13_handler_c(void) {}
 static void irq14_handler_c(void) {}
 static void irq15_handler_c(void) {}
@@ -238,7 +284,10 @@ int idt_init(void) {
     idt_register_irq(15, irq15_handler_c);
 
     irq_unmask(0); // таймер
-    irq_unmask(1); // клавиатура
+    /*
+     * IRQ1 is enabled by keyboard_init() once the real handler owns port 0x60.
+     * Enabling it here lets early keystrokes and command ACKs be stolen.
+     */
 
     return 0;
 }

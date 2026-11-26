@@ -1,0 +1,337 @@
+#include "../../../include/config.h"
+#ifdef CONFIG_AMDGPU
+/*
+ * AMDGPU skeleton (Polaris10/RX570 first).
+ * Wand owns identification/decision tables; C is a thin, guarded shim.
+ * Default: safe PCI identity + read-only MMIO snapshot. No modeset.
+ * Risky paths (firmware/GMC/rings) compile only behind explicit config guards.
+ */
+#include "amdgpu.h"
+#include "amdgpu_detect.h"
+#include "amdgpu_regs.h"
+#include "../../core/memory.h"
+#include "../../arch/x86_64/paging.h"
+#include "../../../include/print.h"
+#include "../../../include/string.h"
+
+#ifndef PAGE_PCD
+#define PAGE_PCD 0x10
+#endif
+#ifndef PAGE_PWT
+#define PAGE_PWT 0x08
+#endif
+
+static amdgpu_device_t g_adev;
+
+static u32 amdgpu_mmio_read32(const amdgpu_device_t *adev, u32 reg) {
+    if (!adev || !adev->mmio || reg + 4 > adev->mmio_size) return 0;
+    return *(volatile u32 *)(adev->mmio + reg);
+}
+
+static void amdgpu_mmio_map(u64 phys, u64 size) {
+    u64 p = phys & ~0xFFFULL;
+    u64 end = (phys + size + 0xFFFULL) & ~0xFFFULL;
+    for (u64 a = p; a < end; a += 0x1000) {
+        paging_map(a, a, PAGE_PRESENT | PAGE_WRITABLE | PAGE_PWT | PAGE_PCD);
+    }
+}
+
+static u64 amdgpu_pci_bar_addr(pci_dev_t *pci, int bar) {
+    u32 lo = pci->bar[bar] & 0xFFFFFFF0u;
+    u64 addr = lo;
+    if (pci->bar[bar] & 0x4) {
+        addr |= ((u64)pci->bar[bar + 1] << 32);
+    }
+    return addr;
+}
+
+static u64 amdgpu_pci_bar_size(pci_dev_t *pci, int bar) {
+    /* Probe BAR size: write all-ones, read back, restore. Standard PCI mechanism.
+     * This is a PCI config-space probe, not a GPU MMIO register write. */
+    u8 bus = pci->bus, slot = pci->slot, func = pci->func;
+    u8 off = (u8)(0x10 + bar * 4);
+    u32 orig = pci_read_config(bus, slot, func, off);
+    pci_write_config(bus, slot, func, off, 0xFFFFFFFFu);
+    u32 sized = pci_read_config(bus, slot, func, off);
+    pci_write_config(bus, slot, func, off, orig);
+    if ((orig & 0x1) != 0) {
+        u32 mask = sized & 0xFFFFFFFCu;
+        if (mask == 0) return 0;
+        return (u64)(~mask + 1u);
+    }
+    u32 mask = sized & 0xFFFFFFF0u;
+    if (mask == 0) return 0;
+    u64 size = (u64)(~mask + 1u);
+    if ((orig & 0x4) != 0 && bar < 5) {
+        u8 off_hi = (u8)(off + 4);
+        u32 orig_hi = pci_read_config(bus, slot, func, off_hi);
+        pci_write_config(bus, slot, func, off_hi, 0xFFFFFFFFu);
+        u32 sized_hi = pci_read_config(bus, slot, func, off_hi);
+        pci_write_config(bus, slot, func, off_hi, orig_hi);
+        u64 mask64 = ((u64)sized_hi << 32) | mask;
+        size = (~mask64 + 1ULL);
+    }
+    return size;
+}
+
+static void amdgpu_capture_bars(amdgpu_device_t *adev, pci_dev_t *pci) {
+    for (int i = 0; i < 6; i++) {
+        u32 raw = pci->bar[i];
+        adev->bars[i] = raw;
+        adev->bar_is_io[i] = (raw & 0x1u) ? 1u : 0u;
+        adev->bar_is_64[i] = (!adev->bar_is_io[i] && (raw & 0x4u)) ? 1u : 0u;
+        adev->bar_is_prefetch[i] = (!adev->bar_is_io[i] && (raw & 0x8u)) ? 1u : 0u;
+        if (adev->bar_is_io[i]) {
+            adev->bar_phys[i] = (u64)(raw & 0xFFFFFFFCu);
+            adev->bar_size[i] = amdgpu_pci_bar_size(pci, i);
+        } else if (adev->bar_is_64[i]) {
+            adev->bar_phys[i] = amdgpu_pci_bar_addr(pci, i);
+            adev->bar_size[i] = amdgpu_pci_bar_size(pci, i);
+        } else {
+            adev->bar_phys[i] = (u64)(raw & 0xFFFFFFF0u);
+            adev->bar_size[i] = amdgpu_pci_bar_size(pci, i);
+        }
+    }
+}
+
+static const char *amdgpu_asic_name(u32 kind) {
+    if (kind == 10) return "Polaris10";
+    if (kind == 11) return "Polaris11";
+    if (kind == 12) return "Polaris12";
+    return "unknown";
+}
+
+int amdgpu_present(void) { return g_adev.attached != 0; }
+const amdgpu_device_t *amdgpu_get_device(void) { return g_adev.attached ? &g_adev : NULL; }
+
+void amdgpu_dump_info(void) {
+    if (!g_adev.attached) { print("amdgpu: not attached\n"); return; }
+    print("amdgpu: did=0x"); printhex(g_adev.did);
+    print(" asic="); print(amdgpu_asic_name(g_adev.asic_kind));
+    print(" mmio=0x"); printhex(g_adev.mmio_phys);
+    print(" fb=0x"); printhex(g_adev.fb_phys);
+    print(" reg0=0x"); printhex(g_adev.reg0);
+    print("\n");
+}
+
+int amdgpu_get_diag(char *out, int max) {
+    if (!out || max <= 0) return -1;
+    if (!g_adev.attached) return snprintf(out, (u32)max, "amdgpu: not attached\n");
+    int n = snprintf(out, (u32)max,
+        "amdgpu: attached did=%x rid=%x ssid=%08x asic=%s rx570=%llu\n"
+        "amdgpu: bdf=%02x:%02x.%x pci_cmd=%x mmio=%llx+%llx fb=%llx+%llx\n"
+        "amdgpu: reg0=%x reg4=%x grbm=%x grbm2=%x mc_ramcfg=%x memsize_mb=%u\n"
+        "amdgpu: mc_seq_misc0=%x mc_fb_loc=%x mc_fb_off=%x\n"
+        "amdgpu: features=0x%x fw=%u rings=%u gmc=%u vram=%llu\n",
+        g_adev.did, g_adev.rid, g_adev.pci_ssid, amdgpu_asic_name(g_adev.asic_kind),
+        (unsigned long long)amdgpu_is_rx570(g_adev.did),
+        g_adev.pci ? g_adev.pci->bus : 0,
+        g_adev.pci ? g_adev.pci->slot : 0,
+        g_adev.pci ? g_adev.pci->func : 0,
+        g_adev.pci_cmd,
+        (unsigned long long)g_adev.mmio_phys,
+        (unsigned long long)g_adev.mmio_size,
+        (unsigned long long)g_adev.fb_phys,
+        (unsigned long long)g_adev.fb_size,
+        g_adev.reg0, g_adev.reg4, g_adev.grbm_status, g_adev.grbm_status2,
+        g_adev.mc_arb_ramcfg, g_adev.config_memsize_mb,
+        g_adev.mc_seq_misc0, g_adev.mc_vm_fb_location, g_adev.mc_vm_fb_offset,
+        g_adev.features, g_adev.ucode_count, g_adev.ring_count,
+        g_adev.gmc.initialized,
+        (unsigned long long)g_adev.gmc.vram_size);
+    if (n < 0) return n;
+    int total = n;
+#ifdef CONFIG_AMDGPU_DIAG
+    if (total < max) {
+        int m = snprintf(out + total, (u32)(max - total),
+            "amdgpu: diag probe=%d fw=%d gmc=%d gem_vram=%d sdma=%d compute=%d\n",
+#ifdef CONFIG_AMDGPU_PROBE
+            1,
+#else
+            0,
+#endif
+#ifdef CONFIG_AMDGPU_FIRMWARE
+            1,
+#else
+            0,
+#endif
+#ifdef CONFIG_AMDGPU_GMC
+            1,
+#else
+            0,
+#endif
+#ifdef CONFIG_AMDGPU_GEM_VRAM
+            1,
+#else
+            0,
+#endif
+#ifdef CONFIG_AMDGPU_SDMA
+            1,
+#else
+            0,
+#endif
+#ifdef CONFIG_AMDGPU_COMPUTE
+            1
+#else
+            0
+#endif
+        );
+        if (m > 0) total += m;
+    }
+    for (u32 i = 0; i < g_adev.ucode_count && total < max; i++) {
+        const amdgpu_ucode_t *u = &g_adev.ucode[i];
+        int m = snprintf(out + total, (u32)(max - total),
+            "amdgpu: ucode[%u] %s req=%u loaded=%u valid=%u size=%llu ver=%u\n",
+            i, u->name[0] ? u->name : "?", u->required, u->loaded, u->valid,
+            (unsigned long long)u->size, u->ucode_version);
+        if (m > 0) total += m;
+    }
+#endif
+    return total;
+}
+
+static void amdgpu_fill_firmware_manifest(amdgpu_device_t *adev) {
+    /* Manifest only; no loading here. Actual load behind CONFIG_AMDGPU_FIRMWARE. */
+    static const char *names[] = {
+        "amdgpu/polaris10_mc.bin",
+        "amdgpu/polaris10_smc.bin",
+        "amdgpu/polaris10_pfp_2.bin",
+        "amdgpu/polaris10_me_2.bin",
+        "amdgpu/polaris10_ce_2.bin",
+        "amdgpu/polaris10_mec_2.bin",
+        "amdgpu/polaris10_mec2_2.bin",
+        "amdgpu/polaris10_rlc.bin",
+        "amdgpu/polaris10_sdma.bin",
+        "amdgpu/polaris10_sdma1.bin",
+    };
+    adev->ucode_count = 0;
+    for (u32 i = 0; i < (u32)(sizeof(names) / sizeof(names[0])) && i < AMDGPU_UCODE_MAX; i++) {
+        amdgpu_ucode_t *u = &adev->ucode[i];
+        memset(u, 0, sizeof(*u));
+        strncpy(u->name, names[i], AMDGPU_FW_NAME_MAX - 1);
+        u->required = 1;
+        u->fw_type = i + 1;
+        adev->ucode_count++;
+    }
+}
+
+int amdgpu_init(pci_dev_t *pci) {
+    if (!pci) return -1;
+#ifdef CONFIG_AMDGPU_PROBE
+    if (amdgpu_is_supported(pci->vendor_id, pci->device_id) == 0) return -1;
+#else
+    (void)pci;
+    return -1;
+#endif
+    if (g_adev.attached) return -1;
+
+    memset(&g_adev, 0, sizeof(g_adev));
+    g_adev.pci = pci;
+    g_adev.did = pci->device_id;
+    g_adev.rid = (u32)(pci_read_config(pci->bus, pci->slot, pci->func, 0x08) & 0xFFu);
+    g_adev.pci_ssid = pci_read_config(pci->bus, pci->slot, pci->func, 0x2C);
+    g_adev.asic_kind = (u32)amdgpu_asic_kind(pci->device_id);
+    amdgpu_capture_bars(&g_adev, pci);
+    print("[AMDGPU] probe did=0x"); printhex(pci->device_id);
+    print(" rid=0x"); printhex(g_adev.rid);
+    print(" ssid=0x"); printhex(g_adev.pci_ssid);
+    if (pci->device_id == 0x67DF) print(" RX570/580");
+    print("\n");
+    g_adev.features = 0;
+#ifdef CONFIG_AMDGPU_PROBE
+    g_adev.features |= (u32)amdgpu_feature_probe();
+#endif
+#ifdef CONFIG_AMDGPU_DIAG
+    g_adev.features |= (u32)amdgpu_feature_diag();
+#endif
+#ifdef CONFIG_AMDGPU_FIRMWARE
+    g_adev.features |= (u32)amdgpu_feature_firmware();
+#endif
+#ifdef CONFIG_AMDGPU_GMC
+    g_adev.features |= (u32)amdgpu_feature_gmc();
+#endif
+#ifdef CONFIG_AMDGPU_GEM_VRAM
+    g_adev.features |= (u32)amdgpu_feature_gem_vram();
+#endif
+#ifdef CONFIG_AMDGPU_SDMA
+    g_adev.features |= (u32)amdgpu_feature_sdma();
+#endif
+#ifdef CONFIG_AMDGPU_COMPUTE
+    g_adev.features |= (u32)amdgpu_feature_compute();
+#endif
+
+    /* Enable MMIO/BusMaster decode for identity reads. This is a PCI config
+     * write (not GPU MMIO). No other MMIO writes are performed by Stage 0/1. */
+    u32 cmd = pci_read_config(pci->bus, pci->slot, pci->func, 0x04);
+    g_adev.pci_cmd = cmd;
+    print("[AMDGPU] pci cmd(before)=0x"); printhex(cmd); print("\n");
+    cmd |= 0x06; /* MEM + BUS master; keep IO bit as-is */
+    pci_write_config(pci->bus, pci->slot, pci->func, 0x04, cmd);
+    g_adev.pci_cmd = pci_read_config(pci->bus, pci->slot, pci->func, 0x04);
+    print("[AMDGPU] pci cmd(after)=0x"); printhex(g_adev.pci_cmd); print("\n");
+
+    int mmio_bar = (int)amdgpu_mmio_bar(g_adev.did);
+    int fb_bar = (int)amdgpu_fb_bar(g_adev.did);
+    g_adev.mmio_phys = amdgpu_pci_bar_addr(pci, mmio_bar);
+    g_adev.fb_phys = amdgpu_pci_bar_addr(pci, fb_bar);
+    g_adev.fb_size = amdgpu_pci_bar_size(pci, fb_bar);
+    u64 bar_mmio_size = amdgpu_pci_bar_size(pci, mmio_bar);
+    g_adev.mmio_size = amdgpu_mmio_map_size();
+    if (bar_mmio_size != 0 && bar_mmio_size < g_adev.mmio_size)
+        g_adev.mmio_size = bar_mmio_size;
+
+    if (g_adev.mmio_phys == 0) {
+        print("amdgpu: mmio BAR missing\n");
+        return -1;
+    }
+
+    amdgpu_mmio_map(g_adev.mmio_phys, g_adev.mmio_size);
+    g_adev.mmio = (volatile u8 *)g_adev.mmio_phys;
+
+    /* Conservative read-only identity snapshot. All offsets are MMIO dword
+     * indices from Linux 7.2.1 gmc/oss headers and are within the 256KB map. */
+    g_adev.reg0 = amdgpu_mmio_read32(&g_adev, 0x0);
+    g_adev.reg4 = amdgpu_mmio_read32(&g_adev, 0x4);
+    g_adev.grbm_status = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRBM_STATUS * 4);
+    g_adev.grbm_status2 = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRBM_STATUS2 * 4);
+    g_adev.mc_arb_ramcfg = amdgpu_mmio_read32(&g_adev, AMDGPU_MMC_ARB_RAMCFG * 4);
+    g_adev.config_memsize_mb = amdgpu_mmio_read32(&g_adev, AMDGPU_MMCONFIG_MEMSIZE * 4);
+    g_adev.mc_seq_misc0 = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_SEQ_MISC0 * 4);
+    g_adev.mc_vm_fb_location = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_LOCATION * 4);
+    g_adev.mc_vm_fb_offset = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_OFFSET * 4);
+
+    amdgpu_fill_firmware_manifest(&g_adev);
+
+#ifdef CONFIG_AMDGPU_FIRMWARE
+    (void)amdgpu_fw_load_all(&g_adev);
+#endif
+#ifdef CONFIG_AMDGPU_GMC
+    /* GMC init is intentionally staged; skeleton only in this pass. */
+#endif
+#ifdef CONFIG_AMDGPU_COMPUTE
+    (void)amdgpu_compute_init(&g_adev);
+#endif
+
+    g_adev.attached = 1;
+
+    print("amdgpu: attached did=0x"); printhex(g_adev.did);
+    if (amdgpu_is_rx570(g_adev.did)) print(" (RX570)");
+    print(" asic="); print(amdgpu_asic_name(g_adev.asic_kind));
+    print(" mmio_bar="); printnum((u64)mmio_bar);
+    print(" mmio=0x"); printhex(g_adev.mmio_phys);
+    print(" fb=0x"); printhex(g_adev.fb_phys);
+    print(" reg0=0x"); printhex(g_adev.reg0);
+    print("\n");
+    return 0;
+}
+
+PCI_DRIVER(amdgpu_polaris10, 0x1002, PCI_ANY_ID, 0x03, amdgpu_init);
+
+#else
+#include "../../../include/types.h"
+int amdgpu_present(void){return 0;}
+const void *amdgpu_get_device(void){return (void*)0;}
+int amdgpu_get_diag(char*out,int max){(void)out;(void)max;return 0;}
+void amdgpu_dump_info(void){}
+int amdgpu_init(void*d){(void)d;return -1;}
+#endif

@@ -8,6 +8,25 @@
 #define ET_EXEC 2
 #define ET_DYN 3
 #define PT_LOAD 1
+#define PT_DYNAMIC 2
+#define PT_INTERP  3
+#define PT_PHDR    6
+
+#define AT_NULL    0
+#define AT_PHDR    3
+#define AT_PHENT   4
+#define AT_PHNUM   5
+#define AT_PAGESZ  6
+#define AT_BASE    7
+#define AT_FLAGS   8
+#define AT_ENTRY   9
+#define AT_UID     11
+#define AT_EUID    12
+#define AT_GID     13
+#define AT_EGID    14
+#define AT_CLKTCK  17
+#define AT_RANDOM  25
+#define AT_EXECFN  31
 
 #define SHT_NULL     0
 #define SHT_PROGBITS 1
@@ -86,7 +105,29 @@ typedef struct {
     i64 r_addend;
 } __attribute__((packed)) elf64_rela_t;
 
+u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias);
 u64 elf_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr);
+int elf_get_interp(u8 *data, u32 size, char *out, u32 outsz);
 int elf_load_current(u8 *data, u32 size, process_t *p);
 
 #endif
+
+#define PT_DYNAMIC 2
+#define PT_INTERP  3
+#define PT_PHDR    6
+
+#define AT_NULL    0
+#define AT_PHDR    3
+#define AT_PHENT   4
+#define AT_PHNUM   5
+#define AT_PAGESZ  6
+#define AT_BASE    7
+#define AT_FLAGS   8
+#define AT_ENTRY   9
+#define AT_UID     11
+#define AT_EUID    12
+#define AT_GID     13
+#define AT_EGID    14
+#define AT_CLKTCK  17
+#define AT_RANDOM  25
+#define AT_EXECFN  31

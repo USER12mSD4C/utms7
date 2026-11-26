@@ -1,5 +1,9 @@
 #include "memory.h"
+#include "bootinfo.h"
 #include "../../include/string.h"
+extern void print(const char* s);
+extern void printhex(u64 h);
+
 
 #define ALIGN_UP(x, align) (((x) + (align) - 1) & ~((align) - 1))
 
@@ -155,6 +159,18 @@ static u64 pmm_base = 0;
 static u64 pmm_total = 0;
 static u64 pmm_cursor = 0;
 
+void pmm_reserve_range(u64 base, u64 size) {
+    if (!pmm_bitmap || !size) return;
+    u64 start = base & ~(u64)(PMM_PAGE_SIZE - 1);
+    u64 end = (base + size + PMM_PAGE_SIZE - 1) & ~(u64)(PMM_PAGE_SIZE - 1);
+    for (u64 addr = start; addr < end; addr += PMM_PAGE_SIZE) {
+        if (addr < pmm_base) continue;
+        u64 idx = (addr - pmm_base) / PMM_PAGE_SIZE;
+        if (idx >= pmm_total) continue;
+        pmm_bitmap[idx / 8] |= (u8)(1 << (idx % 8));
+    }
+}
+
 void pmm_init_region(u64 base, u64 size) {
     if (pmm_bitmap) return;
 
@@ -172,26 +188,62 @@ void pmm_init_region(u64 base, u64 size) {
     pmm_base = b + bitmap_pages * PMM_PAGE_SIZE;
     pmm_total = pages - bitmap_pages;
     pmm_cursor = 0;
-}
 
+    /* Reserve low memory, kernel, page-table pool, and common HW areas. */
+    extern u64 __bss_end;
+    u64 kend = ((u64)&__bss_end + PMM_PAGE_SIZE - 1) & ~(u64)(PMM_PAGE_SIZE - 1);
+    pmm_reserve_range(0, 0x100000); /* low 1MB */
+    pmm_reserve_range(0x100000, kend - 0x100000); /* kernel */
+    pmm_reserve_range(0x1800000, 0x400000); /* page table pool */
+    extern u64 g_mod_lo, g_mod_hi;
+    if (g_mod_hi > g_mod_lo) pmm_reserve_range(g_mod_lo, g_mod_hi - g_mod_lo);
+
+    /* Reserve boot framebuffer/scratch so PMM never hands them to heap/ELF. */
+    extern boot_info_t* bootinfo_get(void);
+    boot_info_t* bi = bootinfo_get();
+    if (bi && bi->fb.addr && bi->fb.pitch && bi->fb.height) {
+        pmm_reserve_range(bi->fb.addr, (u64)bi->fb.pitch * bi->fb.height);
+    }
+    extern u32 drm_scratch[];
+    pmm_reserve_range((u64)drm_scratch, 1920ULL * 1200ULL * 4ULL);
+    }
+
+static int pmm_reclaiming = 0;
 void* pmm_alloc_page(void) {
     if (!pmm_bitmap) return NULL;
-    u64 flags = mem_lock();
-    void* p = NULL;
-    for (u64 i = 0; i < pmm_total; i++) {
-        u64 idx = (pmm_cursor + i) % pmm_total;
-        u64 byte = idx / 8;
-        u8 bit = (u8)(1 << (idx % 8));
-        if (!(pmm_bitmap[byte] & bit)) {
-            pmm_bitmap[byte] |= bit;
-            pmm_cursor = (idx + 1) % pmm_total;
-            p = (void*)(pmm_base + idx * PMM_PAGE_SIZE);
-            break;
+    for (int pass = 0; pass < 2; pass++) {
+        u64 flags = mem_lock();
+        void* p = NULL;
+        for (u64 i = 0; i < pmm_total; i++) {
+            u64 idx = (pmm_cursor + i) % pmm_total;
+            u64 byte = idx / 8;
+            u8 bit = (u8)(1 << (idx % 8));
+            if (!(pmm_bitmap[byte] & bit)) {
+                pmm_bitmap[byte] |= bit;
+                pmm_cursor = (idx + 1) % pmm_total;
+                p = (void*)(pmm_base + idx * PMM_PAGE_SIZE);
+                break;
+            }
         }
+        mem_unlock(flags);
+        if (p) { memset(p, 0, PMM_PAGE_SIZE); return p; }
+        if (pass == 0 && !pmm_reclaiming) {
+            extern int zram_enabled(void);
+            extern u64 sched_current_cr3(void);
+            extern int paging_zram_reclaim_process(u64* pml4, u64 max_pages);
+            if (zram_enabled()) {
+                u64 cr3 = sched_current_cr3();
+                if (cr3) {
+                    pmm_reclaiming = 1;
+                    paging_zram_reclaim_process((u64*)cr3, 64);
+                    pmm_reclaiming = 0;
+                    continue;
+                }
+            }
+        }
+        break;
     }
-    mem_unlock(flags);
-    if (p) memset(p, 0, PMM_PAGE_SIZE);
-    return p;
+    return NULL;
 }
 
 void pmm_free_page(void* ptr) {

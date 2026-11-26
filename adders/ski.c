@@ -13,6 +13,10 @@
 #include "../kernel/drivers/pci/pci.h"
 #include "../kernel/drivers/input/keyboard.h"
 #include "../include/udisk.h"
+#include "../kernel/drivers/usb/usb.h"
+#include "../kernel/drivers/sound/sound.h"
+#include "../kernel/drivers/input/mouse.h"
+#include "../kernel/core/vfs.h"
 
 extern u64 __bss_end;
 
@@ -43,9 +47,18 @@ static void print_int(int n) {
 
 static int mem_found = 0;
 static int pmm_done = 0;
+u64 g_mod_lo = 0, g_mod_hi = 0;
 
 static void add_avail_region(u64 s, u64 e) {
     if (e <= s) return;
+    /* Keep paging.c static page-table pool out of heap/PMM. */
+    const u64 pt_lo = 0x1800000ULL;
+    const u64 pt_hi = 0x1C00000ULL;
+    if (s < pt_hi && e > pt_lo) {
+        if (s < pt_lo) add_avail_region(s, pt_lo < e ? pt_lo : e);
+        if (e > pt_hi) add_avail_region(pt_hi > s ? pt_hi : s, e);
+        return;
+    }
 
     if (!pmm_done && (e - s) >= 16 * 1024 * 1024) {
         u64 base = (s + 4095) & ~4095ULL;
@@ -61,6 +74,8 @@ static void add_avail_region(u64 s, u64 e) {
             if (psz >= 4 * 1024 * 1024) {
                 pmm_init_region(base, psz);
                 pmm_done = 1;
+                if (g_mod_hi > g_mod_lo) pmm_reserve_range(g_mod_lo, g_mod_hi - g_mod_lo);
+                print("[mem] reserved modules "); printhex(g_mod_lo); print("-"); printhex(g_mod_hi); print("\n");
 
                 s = base + psz;
 
@@ -96,6 +111,7 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
     const u64 low_limit = 0x40000000;
     mem_found = 0;
     pmm_done = 0;
+    g_mod_lo = mod_lo; g_mod_hi = mod_hi;
 
     tag = (multiboot2_tag_t*)(header + 1);
     while (tag->type != MULTIBOOT2_TAG_END) {
@@ -127,9 +143,11 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
         print("[memory:FAIL] no available memory\n");
         while(1) __asm__ volatile("hlt");
     }
+    g_mod_lo = mod_lo; g_mod_hi = mod_hi;
+    if (mod_hi > mod_lo) pmm_reserve_range(mod_lo, mod_hi - mod_lo);
 }
 
-static void automount_first_ufs(void) {
+static int automount_first_ufs(void) {
     extern int udisk_scan(void);
     extern disk_info_t* udisk_get_info(int disk_num);
 
@@ -146,15 +164,14 @@ static void automount_first_ufs(void) {
             char dev[32];
             snprintf(dev, sizeof(dev), "/dev/sd%c%d", 'a' + i, p->partition_num);
 
-            if (vfs_mount_fs("ufs", dev, "/") == 0) {
+            vfs_mkdir("/mnt",0755);
+            if (vfs_mount_fs("ufs", dev, "/mnt") == 0) {
                 print_setcolor(0x0A, 0);
                 print("[UFS] mounted ");
                 print(dev);
-                print(" on /\n");
+                print(" on /mnt\n");
                 print_setcolor(0x07, 0);
-                extern void fs_set_current_dir(const char*);
-                fs_set_current_dir("/");
-                return;
+                return 0;
             }
         }
     }
@@ -162,6 +179,7 @@ static void automount_first_ufs(void) {
     print_setcolor(0x0E, 0);
     print("[UFS] no UFS partition found, using RAM only\n");
     print_setcolor(0x07, 0);
+    return -1;
 }
 
 void ski(u64 mb_info_addr) {
@@ -215,8 +233,6 @@ void ski(u64 mb_info_addr) {
     print("\nDisks found: ");
     printnum(disk_get_disk_count());
     print("\n");
-    automount_first_ufs();
-    print("\n");
 
     extern int vgpu_init(void);
     if (vgpu_init() == 0) {
@@ -227,7 +243,9 @@ void ski(u64 mb_info_addr) {
 
     int total = 0;
     #define X(name, func, crit, ...) total++;
-    #include "../kernel/core/init_table.h"
+    #include "../include/config.h"
+#include "../kernel/drivers/input/evdev.h"
+#include "../kernel/core/init_table.h"
     #undef X
     int current = 0;
     #define X(name, func, crit, ...) \
@@ -265,7 +283,9 @@ void ski(u64 mb_info_addr) {
             } \
             print_setcolor(0x07, 0x00); \
         } while(0);
-    #include "../kernel/core/init_table.h"
+    #include "../include/config.h"
+#include "../kernel/drivers/input/evdev.h"
+#include "../kernel/core/init_table.h"
     #undef X
 
     print("\nUTMS Kernel loaded\\\\\nUTMS Innovative Technologies [UIT], under UOPL_1.6.4\n\n");

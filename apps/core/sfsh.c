@@ -84,7 +84,7 @@ static void print_prompt(void) {
     set_color(COL_BRACE, 0);
     out("{");
     set_color(COL_USER, 0);
-    out("user12ms@utms");
+    out("user@utms");
     set_color(COL_RESET, 0);
     out("; ");
     set_color(COL_PATH, 0);
@@ -482,7 +482,7 @@ static int run_external(int argc, char **argv, int in_fd, int out_fd) {
     int pid = fork();
 
     if (pid == 0) {
-        syscall(321, getpid(), getpid(), 0, 0, 0, 0);
+        syscall(uSYS_setpgid, getpid(), getpid(), 0, 0, 0, 0);
 
         if (in_fd != 0) {
             dup2(in_fd, 0);
@@ -496,23 +496,23 @@ static int run_external(int argc, char **argv, int in_fd, int out_fd) {
         }
 
         if (strchr(argv[0], '/')) {
-            execve(argv[0], argv, NULL);
+            execve(argv[0], argv, environ);
         } else {
             char path[256];
 
             strcpy(path, "./");
             strcat(path, argv[0]);
-            execve(path, argv, NULL);
+            execve(path, argv, environ);
 
             strcpy(path, "/bin/");
             strcat(path, argv[0]);
-            execve(path, argv, NULL);
+            execve(path, argv, environ);
 
             strcpy(path, "/sbin/");
             strcat(path, argv[0]);
-            execve(path, argv, NULL);
+            execve(path, argv, environ);
 
-            execve(argv[0], argv, NULL);
+            execve(argv[0], argv, environ);
         }
 
         set_color(COL_ERR, 0);
@@ -524,7 +524,7 @@ static int run_external(int argc, char **argv, int in_fd, int out_fd) {
     }
 
     if (pid > 0) {
-        syscall(322, pid, 0, 0, 0, 0, 0);
+        syscall(uSYS_set_term_pgid, pid, 0, 0, 0, 0, 0);
 
         if (in_fd != 0) close(in_fd);
         if (out_fd != 1) close(out_fd);
@@ -532,7 +532,7 @@ static int run_external(int argc, char **argv, int in_fd, int out_fd) {
         int status;
         waitpid(pid, &status, 0);
 
-        syscall(322, getpid(), 0, 0, 0, 0, 0);
+        syscall(uSYS_set_term_pgid, getpid(), 0, 0, 0, 0, 0);
         return status;
     }
 

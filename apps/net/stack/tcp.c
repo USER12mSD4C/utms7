@@ -4,6 +4,7 @@
 #include "net.h"
 #include "string.h"
 #include "endian.h"
+#include "netutil.h"
 #include "../../../include/syscall.h"
 
 #define MAX_SOCKETS 32
@@ -17,76 +18,25 @@ static void tcp_sleep_ms(int ms) {
     syscall(uSYS_sleep, ms, 0, 0, 0, 0, 0);
 }
 
-typedef struct {
-    u32 src_ip;
-    u32 dst_ip;
-    u8 zero;
-    u8 proto;
-    u16 len;
-} __attribute__((packed)) tcp_pseudo_t;
-
 static u16 tcp_checksum(u32 src_ip, u32 dst_ip, tcp_hdr_t *tcp, int len) {
-    tcp_pseudo_t pseudo;
-    u32 sum = 0;
-    u16 *p;
-    int i;
-
-    pseudo.src_ip = src_ip;
-    pseudo.dst_ip = dst_ip;
-    pseudo.zero = 0;
-    pseudo.proto = IP_PROTO_TCP;
-    pseudo.len = htons(len);
-
-    p = (u16*)&pseudo;
-    for (i = 0; i < sizeof(pseudo)/2; i++) sum += p[i];
-
-    p = (u16*)tcp;
-    for (i = 0; i < len/2; i++) sum += p[i];
-
-    if (len & 1) sum += *((u8*)tcp + len - 1);
-
-    while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
-    return ~sum;
+    return (u16)net_transport_checksum(src_ip, dst_ip, IP_PROTO_TCP, (u8*)tcp, (u32)len);
 }
 
 static int tcp_send_packet(tcp_socket_t *s, u8 flags, u8 *data, int len) {
     int tcp_len = sizeof(tcp_hdr_t) + len;
-    int total_len = sizeof(ip_hdr_t) + tcp_len;
-    u8 *pkt = malloc(total_len);
+    u8 *pkt = malloc(tcp_len);
     if (!pkt) return -1;
 
-    ip_hdr_t *ip = (ip_hdr_t*)pkt;
-    tcp_hdr_t *tcp = (tcp_hdr_t*)(pkt + sizeof(ip_hdr_t));
-
-    ip->ver_ihl = 0x45;
-    ip->tos = 0;
-    ip->total_len = htons(total_len);
-    ip->id = htons(s->snd_nxt & 0xFFFF);
-    ip->frag_off = 0;
-    ip->ttl = 64;
-    ip->protocol = IP_PROTO_TCP;
-    ip->checksum = 0;
-    ip->src = s->local_ip;
-    ip->dst = s->remote_ip;
-
-    tcp->src_port = htons(s->local_port);
-    tcp->dst_port = htons(s->remote_port);
-    tcp->seq = htonl(s->snd_nxt);
-    tcp->ack = htonl(s->rcv_nxt);
-    tcp->offset = (sizeof(tcp_hdr_t)/4) << 4;
-    tcp->flags = flags;
-    tcp->window = htons(s->rcv_wnd);
-    tcp->checksum = 0;
-    tcp->urg_ptr = 0;
+    tcp_hdr_t *tcp = (tcp_hdr_t*)pkt;
+    net_tcp_build_header((u8*)tcp, s->local_port, s->remote_port, s->snd_nxt, s->rcv_nxt, flags, s->rcv_wnd);
 
     if (len > 0 && data) {
-        memcpy(pkt + sizeof(ip_hdr_t) + sizeof(tcp_hdr_t), data, len);
+        memcpy(pkt + sizeof(tcp_hdr_t), data, len);
     }
 
-    ip->checksum = ip_checksum((u16*)ip, sizeof(ip_hdr_t));
     tcp->checksum = tcp_checksum(s->local_ip, s->remote_ip, tcp, tcp_len);
 
-    int res = ip_send_packet(s->remote_ip, IP_PROTO_TCP, pkt + sizeof(ip_hdr_t), tcp_len);
+    int res = ip_send_packet(s->remote_ip, IP_PROTO_TCP, pkt, tcp_len);
 
     if (res >= 0) {
         if (flags & TCP_FLAG_SYN) s->snd_nxt++;
@@ -362,122 +312,101 @@ void tcp_timer(void) {
 void tcp_handle_packet(u8 *pkt, int len, u32 src_ip, u32 dst_ip) {
     if (len < sizeof(tcp_hdr_t)) return;
 
-    tcp_hdr_t *tcp = (tcp_hdr_t*)pkt;
-    u16 src_port = ntohs(tcp->src_port);
-    u16 dst_port = ntohs(tcp->dst_port);
-    u32 seq = ntohl(tcp->seq);
-    u32 ack = ntohl(tcp->ack);
-    int hlen = (tcp->offset >> 4) * 4;
+    u16 src_port = (u16)net_tcp_get_src_port(pkt);
+    u16 dst_port = (u16)net_tcp_get_dst_port(pkt);
+    u32 seq = net_tcp_get_seq(pkt);
+    u32 ack = net_tcp_get_ack(pkt);
+    int hlen = (int)net_tcp_get_data_off(pkt);
     int dlen = len - hlen;
     u8 *data = pkt + hlen;
-    u8 flags = tcp->flags;
+    u8 flags = (u8)net_tcp_get_flags(pkt);
 
     tcp_socket_t *s = tcp_find_connection(dst_ip, dst_port, src_ip, src_port);
 
-    if (!s && (flags & TCP_FLAG_SYN)) {
-        tcp_socket_t *listener = tcp_find_listener(dst_port);
-        if (listener) {
-            for (int i = 0; i < MAX_SOCKETS; i++) {
-                if (!sockets[i].used) {
-                    s = &sockets[i];
-                    memset(s, 0, sizeof(tcp_socket_t));
-                    s->used = 1;
-                    s->fd = i;
-                    s->local_ip = dst_ip;
-                    s->local_port = dst_port;
-                    s->remote_ip = src_ip;
-                    s->remote_port = src_port;
-                    s->rcv_nxt = seq + 1;
-                    s->snd_nxt = (u32)((u64)s);
-                    s->state = TCP_SYN_RCVD;
-                    s->rcv_wnd = TCP_WINDOW;
-                    s->rcv_buf_size = 65536;
-                    s->rcv_buf = malloc(s->rcv_buf_size);
-                    s->snd_buf_size = 65536;
-                    s->snd_buf = malloc(s->snd_buf_size);
-
-                    tcp_send_packet(s, TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0);
-                    break;
+    if (!s) {
+        if (net_tcp_input_action(TCP_LISTEN, flags, 0) == 1) {
+            tcp_socket_t *listener = tcp_find_listener(dst_port);
+            if (listener) {
+                for (int i = 0; i < MAX_SOCKETS; i++) {
+                    if (!sockets[i].used) {
+                        s = &sockets[i];
+                        memset(s, 0, sizeof(tcp_socket_t));
+                        s->used = 1;
+                        s->fd = i;
+                        s->local_ip = dst_ip;
+                        s->local_port = dst_port;
+                        s->remote_ip = src_ip;
+                        s->remote_port = src_port;
+                        s->rcv_nxt = seq + 1;
+                        s->snd_nxt = (u32)((u64)s);
+                        s->state = TCP_SYN_RCVD;
+                        s->rcv_wnd = TCP_WINDOW;
+                        s->rcv_buf_size = 65536;
+                        s->rcv_buf = malloc(s->rcv_buf_size);
+                        s->snd_buf_size = 65536;
+                        s->snd_buf = malloc(s->snd_buf_size);
+                        tcp_send_packet(s, TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0);
+                        break;
+                    }
                 }
             }
-            return;
         }
         return;
     }
 
-    if (!s) return;
-
-    if (flags & TCP_FLAG_ACK) {
-        if (ack > s->snd_una && ack <= s->snd_nxt) {
-            s->snd_una = ack;
-        }
-    }
-
-    if (dlen > 0 && seq == s->rcv_nxt) {
-        int space = s->rcv_buf_size - s->rcv_buf_count;
-        if (dlen > space) dlen = space;
-
-        if (dlen > 0) {
-            int tail = s->rcv_buf_tail;
-            if (tail + dlen <= s->rcv_buf_size) {
-                memcpy(s->rcv_buf + tail, data, dlen);
-                s->rcv_buf_tail += dlen;
-            } else {
-                int first = s->rcv_buf_size - tail;
-                memcpy(s->rcv_buf + tail, data, first);
-                memcpy(s->rcv_buf, data + first, dlen - first);
-                s->rcv_buf_tail = dlen - first;
-            }
-            s->rcv_buf_count += dlen;
-            s->rcv_nxt += dlen;
-        }
-
-        tcp_send_packet(s, TCP_FLAG_ACK, NULL, 0);
-    }
+    u32 action = net_tcp_input_action(s->state, flags, dlen > 0 ? 1 : 0);
+    if (action == 7 && (flags & TCP_FLAG_RST)) { s->state = TCP_CLOSED; s->used = 0; return; }
 
     switch (s->state) {
         case TCP_SYN_SENT:
-            if ((flags & TCP_FLAG_SYN) && (flags & TCP_FLAG_ACK)) {
-                s->state = TCP_ESTABLISHED;
+            if (action == 3) {
                 s->rcv_nxt = seq + 1;
                 s->snd_una = ack;
-                tcp_send_packet(s, TCP_FLAG_ACK, NULL, 0);
-            }
-            break;
-
-        case TCP_SYN_RCVD:
-            if (flags & TCP_FLAG_ACK) {
                 s->state = TCP_ESTABLISHED;
-            }
-            break;
-
-        case TCP_ESTABLISHED:
-            if (flags & TCP_FLAG_FIN) {
-                s->state = TCP_CLOSE_WAIT;
-                s->rcv_nxt = seq + 1;
                 tcp_send_packet(s, TCP_FLAG_ACK, NULL, 0);
             }
             break;
-
-        case TCP_FIN_WAIT_1:
-            if (flags & TCP_FLAG_ACK && ack == s->snd_nxt) {
-                s->state = TCP_FIN_WAIT_2;
+        case TCP_SYN_RCVD:
+            if (action == 8) { s->state = TCP_ESTABLISHED; s->snd_una = ack; }
+            break;
+        case TCP_ESTABLISHED:
+            if (flags & TCP_FLAG_ACK) s->snd_una = ack;
+            if (dlen > 0) {
+                if (s->rcv_buf_count + dlen <= s->rcv_buf_size) {
+                    if (s->rcv_buf_head + dlen <= s->rcv_buf_size) {
+                        memcpy(s->rcv_buf + s->rcv_buf_head, data, dlen);
+                    } else {
+                        int first = s->rcv_buf_size - s->rcv_buf_head;
+                        memcpy(s->rcv_buf + s->rcv_buf_head, data, first);
+                        memcpy(s->rcv_buf, data + first, dlen - first);
+                    }
+                    s->rcv_buf_head = (s->rcv_buf_head + dlen) % s->rcv_buf_size;
+                    s->rcv_buf_count += dlen;
+                    s->rcv_nxt += dlen;
+                }
+                tcp_send_packet(s, TCP_FLAG_ACK, NULL, 0);
             }
+            if (action == 5) {
+                s->rcv_nxt++;
+                s->state = TCP_CLOSE_WAIT;
+                tcp_send_packet(s, TCP_FLAG_ACK, NULL, 0);
+            }
+            break;
+        case TCP_FIN_WAIT_1:
+            if (flags & TCP_FLAG_ACK && ack == s->snd_nxt) s->state = TCP_FIN_WAIT_2;
             if (flags & TCP_FLAG_FIN) {
                 s->state = TCP_CLOSING;
                 s->rcv_nxt = seq + 1;
                 tcp_send_packet(s, TCP_FLAG_ACK, NULL, 0);
             }
             break;
-
         case TCP_FIN_WAIT_2:
-            if (flags & TCP_FLAG_FIN) {
+            if (action == 4) {
                 s->state = TCP_TIME_WAIT;
                 s->rcv_nxt = seq + 1;
                 tcp_send_packet(s, TCP_FLAG_ACK, NULL, 0);
             }
             break;
-
         case TCP_CLOSE_WAIT:
             if (flags & TCP_FLAG_FIN) {
                 s->state = TCP_LAST_ACK;
@@ -485,17 +414,11 @@ void tcp_handle_packet(u8 *pkt, int len, u32 src_ip, u32 dst_ip) {
                 tcp_send_packet(s, TCP_FLAG_ACK, NULL, 0);
             }
             break;
-
         case TCP_LAST_ACK:
-            if (flags & TCP_FLAG_ACK && ack == s->snd_nxt) {
-                s->state = TCP_CLOSED;
-            }
+            if (flags & TCP_FLAG_ACK && ack == s->snd_nxt) s->state = TCP_CLOSED;
             break;
-
         case TCP_TIME_WAIT:
-            if (tcp_ticks - s->timestamp > 2000) {
-                s->state = TCP_CLOSED;
-            }
+            if (tcp_ticks - s->timestamp > 2000) s->state = TCP_CLOSED;
             break;
     }
 }

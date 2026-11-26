@@ -94,9 +94,13 @@ int fstat(int fd, struct stat *buf);
 int dup(int oldfd);
 int dup2(int oldfd, int newfd);
 int ioctl(int fd, unsigned long request, void *arg);
+void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+int munmap(void *addr, size_t length);
 int mkdir(const char *path, int mode);
 int rmdir(const char *path);
 int unlink(const char *path);
+int symlink(const char *target, const char *linkpath);
+int readlink(const char *path, char *buf, size_t size);
 int rename(const char *old, const char *new_path);
 int chdir(const char *path);
 char *getcwd(char *buf, size_t size);
@@ -205,6 +209,7 @@ int getppid(void);
 unsigned int sleep(unsigned int seconds);
 int kill(int pid, int sig);
 
+extern char **environ;
 char *getenv(const char *name);
 int putenv(char *string);
 int setenv(const char *name, const char *value, int overwrite);
@@ -229,6 +234,22 @@ int close_socket(int sockfd);
 
 void clear_screen(void);
 void set_color(int fg, int bg);
+
+// UTMS Wand-backed sort/math fast paths.  Return the element count on
+// success or a negative errno on failure.
+long utms_sort_u32(unsigned int* a, unsigned int n);
+long utms_sort_i32(int* a, unsigned int n);
+long utms_sort_pairs(unsigned long long* keys, unsigned int* vals,
+                     unsigned int n);
+long utms_vec_add_i32(const int* a, const int* b, int* out, unsigned int n);
+long utms_vec_sub_i32(const int* a, const int* b, int* out, unsigned int n);
+long utms_vec_scale_i32(const int* a, int scale, int* out, unsigned int n);
+long utms_vec_relu_i32(const int* a, int* out, unsigned int n);
+long utms_vec_dot_i64(const int* a, const int* b, unsigned int n, long long* out);
+long utms_vec_sum_i64(const int* a, unsigned int n, long long* out);
+long utms_vec_max_i32(const int* a, unsigned int n, int* out);
+long utms_matvec_i32(const int* mat, const int* vec, int* out,
+                     unsigned int rows, unsigned int cols);
 
 #define AF_UNIX 1
 #define AF_INET 2
@@ -362,4 +383,51 @@ void ioport_out16(u16 port, u16 val);
 void ioport_out32(u16 port, u32 val);
 int chroot(const char *path);
 
+
+long utms_ai_dot_i32(const int* a, const int* b, unsigned int n, int* out);
+long utms_ai_sum_u32(const unsigned int* a, unsigned int n, unsigned int* out);
+long utms_ai_axpy_i32(int* dst, const int* src, unsigned int n, int a);
+long utms_ai_vec_mul_i32(const int* a, const int* b, int* out, unsigned int n);
+long utms_ai_vec_fill_i32(int* out, unsigned int n, int v);
+long utms_ai_argmax_i32(const int* a, unsigned int n, unsigned int* idx, int* val);
+long utms_ai_matmul_i32(const int* a, const int* b, int* out, unsigned int m, unsigned int n, unsigned int k);
+long utms_ai_transpose_i32(const int* in, int* out, unsigned int rows, unsigned int cols);
+long utms_ai_rmsnorm_i32(const int* in, const int* w, int* out, unsigned int n, int scale);
+/* Handle-based f16 tensor ABI (1050-1061) */
+long utms_ai_buf_create(unsigned long bytes, int dtype);
+long utms_ai_buf_destroy(int h);
+long utms_ai_buf_write(int h, unsigned long off, const void* src, unsigned long n);
+long utms_ai_buf_read(int h, unsigned long off, void* dst, unsigned long n);
+long utms_ai_buf_fill_f16(int h, unsigned long n, unsigned short bits);
+long utms_ai_gemm_f16_f32(int ha,int hb,int ho,int m,int n,int k);
+long utms_ai_rmsnorm_f16(int hx,int hw,int ho,int n,unsigned short eps_bits);
+long utms_ai_softmax_f16(int hx,int ho,int n);
+long utms_ai_silu_mul_f16(int hg,int hu,int ho,int n);
+long utms_ai_add_f16(int ha,int hb,int ho,int n);
+long utms_ai_emb_f16(int htbl,int idx,int ho,int dim);
+long utms_ai_argmax_f16(int hx,int n,unsigned int* idx,unsigned short* val_bits);
+long utms_ai_buf_load_file(int h, unsigned long off, const char* path, unsigned long file_off, unsigned long n);
+long utms_ai_buf_info(int h, unsigned long* bytes, unsigned int* dtype);
+long utms_ai_gemv_q8_f16(int hw,int hx,int hs,int ho,int n,int m);
+long utms_ai_gemv_q4_f16(int hw,int hx,int hs,int ho,int n,int m);
+long utms_ai_rope_f16(int hx,int ho,int n,int pos,unsigned short theta_bits);
+long utms_ai_rope_f16_inplace(int hx,int n,int pos,unsigned short theta_bits);
+long utms_ai_cross_entropy_f16(int hlogits,int target,int n,int hloss,int hgrad);
+long utms_ai_adam_step_f16(int hw,int hg,int hm,int hv,int n,unsigned short lr_bits);
+long utms_ai_kv_copy_f16(int hdst,int hsrc,unsigned long dst_off,unsigned long src_off,int n);
+long utms_ai_gemv_q8_f16_gs(int hw,int hx,int hs,int ho,int n,int m,int gs);
+long utms_ai_gemv_q4_f16_gs(int hw,int hx,int hs,int ho,int n,int m,int gs);
+long utms_ai_gemv_q8_f16_gs_file(const char* path,unsigned long file_off,int hx,int hs,int ho,int n,int m,int gs);
+long utms_ai_gemv_q4_f16_gs_file(const char* path,unsigned long file_off,int hx,int hs,int ho,int n,int m,int gs);
+long utms_ai_buf_attach_file(int h,const char* path,unsigned long file_off,unsigned long win_bytes);
+long utms_ai_buf_set_window(int h,unsigned long win_off,unsigned long win_bytes);
+long utms_ai_snn_lif_step_f16(int hv,int hI,int hspike_out,int n,unsigned int p1,unsigned int p2);
+long utms_ai_snn_encode_rate_f16(int hin,int hout,int n,unsigned short scale_bits,unsigned int seed);
+long utms_ai_grad_accum_f16(int hdst,int hsrc,int n);
+long utms_ai_sgd_step_f16(int hw,int hg,int n,unsigned short lr_bits);
+long utms_ai_buf_copy(int hdst,unsigned long dst_off,int hsrc,unsigned long src_off,unsigned long n);
+long utms_ai_tanh_f16(int hx,int ho,int n);
+long utms_ai_sigmoid_f16(int hx,int ho,int n);
+long utms_ai_lstm_step_f16(int hx,int hh,int hc,int hw,int hu,int hb,int ho,int hco,int n,int ni,int nh);
+long utms_ai_snn_synapse_f16(int hI,int hw,int hspike,int n_pre,int n_post);
 #endif

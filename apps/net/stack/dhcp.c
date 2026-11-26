@@ -4,6 +4,7 @@
 #include "net.h"
 #include "string.h"
 #include "endian.h"
+#include "netutil.h"
 
 #define DHCP_SERVER_PORT 67
 #define DHCP_CLIENT_PORT 68
@@ -39,109 +40,45 @@ static int dhcp_success = 0;
 
 static int dhcp_send_discover(u8 *mac, u32 xid) {
     dhcp_pkt_t pkt;
-    u8 *opt;
-
-    memset(&pkt, 0, sizeof(pkt));
-
-    pkt.op = 1;
-    pkt.htype = 1;
-    pkt.hlen = 6;
-    pkt.xid = xid;
-    memcpy(pkt.chaddr, mac, 6);
-    pkt.magic = htonl(DHCP_MAGIC_COOKIE);
-
-    opt = pkt.options;
-    *opt++ = 53;
-    *opt++ = 1;
-    *opt++ = DHCP_DISCOVER;
-
-    *opt++ = 55;
-    *opt++ = 4;
-    *opt++ = 1;
-    *opt++ = 3;
-    *opt++ = 6;
-    *opt++ = 15;
-
-    *opt++ = 255;
-
-    int ret = udp_send(0xFFFFFFFF, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, (u8*)&pkt, opt - (u8*)&pkt);
-    printf("DHCP DISCOVER sent: %d bytes, ret=%d\n", (int)(opt - (u8*)&pkt), ret);
-    return ret;
+    u32 len = net_dhcp_build_discover((u8*)&pkt, (u32)ntohl(xid), mac);
+    return udp_send(0xFFFFFFFF, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, (u8*)&pkt, (int)len);
 }
 
 static int dhcp_send_request(u8 *mac, u32 xid, u32 requested_ip, u32 server_ip) {
     dhcp_pkt_t pkt;
-    u8 *opt;
-
-    memset(&pkt, 0, sizeof(pkt));
-
-    pkt.op = 1;
-    pkt.htype = 1;
-    pkt.hlen = 6;
-    pkt.xid = xid;
-    memcpy(pkt.chaddr, mac, 6);
-    pkt.magic = htonl(DHCP_MAGIC_COOKIE);
-
-    opt = pkt.options;
-    *opt++ = 53;
-    *opt++ = 1;
-    *opt++ = DHCP_REQUEST;
-
-    *opt++ = 50;
-    *opt++ = 4;
-    memcpy(opt, &requested_ip, 4);
-    opt += 4;
-
-    *opt++ = 54;
-    *opt++ = 4;
-    memcpy(opt, &server_ip, 4);
-    opt += 4;
-
-    *opt++ = 255;
-
-    printf("DHCP REQUEST sent\n");
-    return udp_send(0xFFFFFFFF, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, (u8*)&pkt, opt - (u8*)&pkt);
+    u32 len = net_dhcp_build_request((u8*)&pkt, (u32)ntohl(xid), mac, (u32)ntohl(requested_ip), (u32)ntohl(server_ip));
+    return udp_send(0xFFFFFFFF, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, (u8*)&pkt, (int)len);
 }
 
+extern u32 dhcp_magic_ok(u8* pkt, u32 len);
+extern u32 dhcp_get_xid(u8* pkt, u32 len);
+extern u32 dhcp_get_yiaddr(u8* pkt, u32 len);
+extern u32 dhcp_opt_find(u8* pkt, u32 len, u32 code, u8* out, u32 max);
+
+static u32 be32(const u8* p) { return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3]; }
+
 void dhcp_handle_packet(u8 *packet, int len) {
-    dhcp_pkt_t *pkt = (dhcp_pkt_t*)packet;
+    if (!dhcp_magic_ok(packet, (u32)len)) return;
+    u32 xid = dhcp_get_xid(packet, (u32)len);
+    if (xid != (u32)ntohl(dhcp_xid)) return;
 
-    if (len < (int)(sizeof(dhcp_pkt_t) - sizeof(pkt->options))) return;
-    if (ntohl(pkt->magic) != DHCP_MAGIC_COOKIE) return;
-    if (pkt->xid != dhcp_xid) return;
-
-    u8 *opt = pkt->options;
-    u8 *end = (u8*)packet + len;
+    u8 v[4];
     u8 msg_type = 0;
-    u32 server_ip = 0;
-    u32 subnet_mask = 0;
-    u32 gateway = 0;
-    u32 dns = 0;
+    u32 server_ip = 0, subnet_mask = 0, gateway = 0, dns = 0;
+    if (dhcp_opt_find(packet, (u32)len, 53, v, 1) == 1) msg_type = v[0];
+    if (dhcp_opt_find(packet, (u32)len, 54, v, 4) == 4) server_ip = (u32)ntohl(be32(v));
+    if (dhcp_opt_find(packet, (u32)len, 1, v, 4) == 4) subnet_mask = (u32)ntohl(be32(v));
+    if (dhcp_opt_find(packet, (u32)len, 3, v, 4) == 4) gateway = (u32)ntohl(be32(v));
+    if (dhcp_opt_find(packet, (u32)len, 6, v, 4) == 4) dns = (u32)ntohl(be32(v));
 
-    while (opt < end && *opt != 255) {
-        u8 code = *opt++;
-        if (opt >= end) break;
-        u8 length = *opt++;
-        if (opt + length > end) break;
-
-        if (code == 53 && length == 1) msg_type = *opt;
-        if (code == 54 && length == 4) memcpy(&server_ip, opt, 4);
-        if (code == 1 && length == 4) memcpy(&subnet_mask, opt, 4);
-        if (code == 3 && length == 4) memcpy(&gateway, opt, 4);
-        if (code == 6 && length == 4) memcpy(&dns, opt, 4);
-
-        opt += length;
-    }
-
-    if (msg_type == DHCP_OFFER && pkt->yiaddr != 0) {
-        printf("DHCP OFFER received\n");
+    u32 yi = dhcp_get_yiaddr(packet, (u32)len);
+    u32 yi_nbo = htonl(yi);
+    if (msg_type == DHCP_OFFER && yi != 0) {
         dhcp_server = server_ip;
-        dhcp_send_request(net_get_mac(), dhcp_xid, pkt->yiaddr, server_ip);
+        dhcp_send_request(net_get_mac(), dhcp_xid, yi_nbo, server_ip);
     }
-
-    if (msg_type == DHCP_ACK && pkt->yiaddr != 0) {
-        printf("DHCP ACK received\n");
-        net_set_ip(pkt->yiaddr);
+    if (msg_type == DHCP_ACK && yi != 0) {
+        net_set_ip(yi_nbo);
         if (subnet_mask) net_set_netmask(subnet_mask);
         if (gateway) net_set_gateway(gateway);
         if (dns) net_set_dns(dns);
@@ -174,7 +111,7 @@ int dhcp_request(void) {
             net_handle_packet(pkt_buf, plen);
         }
 
-        int rlen = udp_recv(udp_buf, sizeof(udp_buf));
+        int rlen = udp_recv(sock, udp_buf, sizeof(udp_buf));
         if (rlen > 0) {
             dhcp_handle_packet(udp_buf, rlen);
             if (dhcp_success) {
@@ -182,7 +119,7 @@ int dhcp_request(void) {
             }
         }
 
-        syscall(320, 1000, 0, 0, 0, 0, 0);
+        syscall(uSYS_sleep, 1000, 0, 0, 0, 0, 0);
         waited++;
 
         if (waited == 3 || waited == 6) {

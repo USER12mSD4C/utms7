@@ -62,6 +62,7 @@ struct vfs_fs_ops {
     int (*create)(vfs_node_t* dir, const char* name, u32 mode);
     int (*mkdir)(vfs_node_t* dir, const char* name, u32 mode);
     int (*unlink)(vfs_node_t* dir, const char* name);
+    int (*rmdir)(vfs_node_t* dir, const char* name);
     int (*symlink)(vfs_node_t* dir, const char* name, const char* target);
     int (*readlink)(vfs_node_t* node, char* buf, u32 size);
     int (*read)(vfs_node_t* node, void* buf, u64 size, u64 offset);
@@ -69,7 +70,17 @@ struct vfs_fs_ops {
     int (*readdir)(vfs_node_t* dir, vfs_dirent_t* entries, u32* count);
     int (*stat)(vfs_node_t* node, u64* size, u32* mode, u8* is_dir);
     int (*rename)(vfs_node_t* old_dir, const char* old_name, vfs_node_t* new_dir, const char* new_name);
+    int (*truncate)(vfs_node_t* node, u64 size);
     int (*format)(const char* dev);
+    int (*ioctl)(vfs_node_t* node, unsigned long req, unsigned long arg);
+    int (*sync)(vfs_node_t* root);
+    int (*fsync)(vfs_node_t* node);
+    int (*link)(vfs_node_t* old_dir, const char* old_name, vfs_node_t* new_dir, const char* new_name);
+    int (*chmod)(vfs_node_t* node, u32 mode);
+    int (*chown)(vfs_node_t* node, u32 uid, u32 gid);
+    int (*utimens)(vfs_node_t* node, u32 atime, u32 mtime);
+    int (*getattr)(vfs_node_t* node, u32* uid, u32* gid, u32* nlink, u32* atime, u32* mtime, u32* ctime);
+    int (*fsck)(const char* dev);
 };
 
 struct vfs_mount {
@@ -84,6 +95,7 @@ int vfs_register_fs(vfs_fs_ops_t* ops);
 vfs_node_t* vfs_create_node(const char* name, u32 type);
 vfs_node_t* vfs_root(void);
 vfs_node_t* vfs_resolve_path(const char* path);
+vfs_node_t* vfs_resolve_path_nofollow(const char* path);
 int vfs_mount_fs(const char* fstype, const char* dev, const char* mountpoint);
 int vfs_unmount(const char* mountpoint);
 vfs_node_t* vfs_open(const char* path, int flags, int mode);
@@ -94,10 +106,20 @@ int vfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count);
 int vfs_stat(vfs_node_t* node, u64* size, u32* mode, u8* is_dir);
 int vfs_mkdir(const char* path, u32 mode);
 int vfs_unlink(const char* path);
+int vfs_sync(void);
+int vfs_fsync(vfs_node_t* node);
 int vfs_rmdir(const char* path);
 int vfs_rename(const char* old, const char* new);
 int vfs_symlink(const char* target, const char* linkpath);
 int vfs_readlink(const char* path, char* buf, u32 size);
+int vfs_link(const char* oldpath, const char* newpath);
+int vfs_chmod(const char* path, u32 mode);
+int vfs_chown(const char* path, u32 uid, u32 gid);
+int vfs_utimens(const char* path, u32 atime, u32 mtime);
+int vfs_getattr(vfs_node_t* node, u32* uid, u32* gid, u32* nlink, u32* atime, u32* mtime, u32* ctime);
+int vfs_fsck(const char* fstype, const char* dev);
+int vfs_ioctl(vfs_node_t* node, unsigned long req, unsigned long arg);
+int vfs_node_path(vfs_node_t* node, char* buf, u32 bufsz);
 
 int vfs_read_entire(const char* path, u8** data, u32* size);
 int vfs_write_entire(const char* path, const u8* data, u32 size);

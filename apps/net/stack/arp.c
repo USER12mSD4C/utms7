@@ -6,118 +6,96 @@
 #include "string.h"
 #include "endian.h"
 
+#include "netutil.h"
+
 #define ARP_CACHE_SIZE 16
 
-typedef struct {
-    u32 ip;
-    u8 mac[6];
-    int valid;
-} arp_cache_entry_t;
+static u32 arp_ips[ARP_CACHE_SIZE];
+static u32 arp_mac_hi[ARP_CACHE_SIZE];
+static u32 arp_mac_lo[ARP_CACHE_SIZE];
+static u32 arp_count = 0;
 
-static arp_cache_entry_t arp_cache[ARP_CACHE_SIZE];
+static u32 mac_pack_hi(const u8 *mac) {
+    return ((u32)mac[0] << 8) | mac[1];
+}
+
+static u32 mac_pack_lo(const u8 *mac) {
+    return ((u32)mac[2] << 24) | ((u32)mac[3] << 16) | ((u32)mac[4] << 8) | mac[5];
+}
+
+static void mac_unpack(u32 hi, u32 lo, u8 *mac) {
+    mac[0] = (hi >> 8) & 0xff;
+    mac[1] = hi & 0xff;
+    mac[2] = (lo >> 24) & 0xff;
+    mac[3] = (lo >> 16) & 0xff;
+    mac[4] = (lo >> 8) & 0xff;
+    mac[5] = lo & 0xff;
+}
 
 void arp_cache_init(void) {
     for (int i = 0; i < ARP_CACHE_SIZE; i++) {
-        arp_cache[i].valid = 0;
+        arp_ips[i] = 0;
+        arp_mac_hi[i] = 0;
+        arp_mac_lo[i] = 0;
     }
+    arp_count = 0;
 }
 
 int arp_cache_lookup(u32 ip, u8 *mac) {
-    for (int i = 0; i < ARP_CACHE_SIZE; i++) {
-        if (arp_cache[i].valid && arp_cache[i].ip == ip) {
-            memcpy(mac, arp_cache[i].mac, 6);
-            return 0;
-        }
+    u32 hi = 0, lo = 0;
+    if (net_arp_lookup(arp_ips, arp_mac_hi, arp_mac_lo, arp_count, ip, &hi, &lo)) {
+        mac_unpack(hi, lo, mac);
+        return 0;
     }
     return -1;
 }
 
 void arp_cache_add(u32 ip, u8 *mac) {
-    for (int i = 0; i < ARP_CACHE_SIZE; i++) {
-        if (!arp_cache[i].valid) {
-            arp_cache[i].ip = ip;
-            memcpy(arp_cache[i].mac, mac, 6);
-            arp_cache[i].valid = 1;
-            return;
-        }
-    }
-    for (int i = 0; i < ARP_CACHE_SIZE - 1; i++) {
-        arp_cache[i] = arp_cache[i + 1];
-    }
-    arp_cache[ARP_CACHE_SIZE - 1].ip = ip;
-    memcpy(arp_cache[ARP_CACHE_SIZE - 1].mac, mac, 6);
-    arp_cache[ARP_CACHE_SIZE - 1].valid = 1;
+    arp_count = net_arp_put(arp_ips, arp_mac_hi, arp_mac_lo, arp_count, ARP_CACHE_SIZE,
+                            ip, mac_pack_hi(mac), mac_pack_lo(mac));
 }
 
 int arp_cache_dump(char *buf, int max_len) {
     int pos = 0;
-    
-    for (int i = 0; i < ARP_CACHE_SIZE; i++) {
-        if (arp_cache[i].valid) {
-            pos += snprintf(buf + pos, max_len - pos, "%d.%d.%d.%d -> ",
-                (arp_cache[i].ip >> 24) & 0xFF,
-                (arp_cache[i].ip >> 16) & 0xFF,
-                (arp_cache[i].ip >> 8) & 0xFF,
-                arp_cache[i].ip & 0xFF);
-            
-            for (int j = 0; j < 6; j++) {
-                pos += snprintf(buf + pos, max_len - pos, "%02x", arp_cache[i].mac[j]);
-                if (j < 5) pos += snprintf(buf + pos, max_len - pos, ":");
-            }
-            pos += snprintf(buf + pos, max_len - pos, "\n");
+    for (u32 i = 0; i < arp_count; i++) {
+        if (arp_ips[i] == 0) continue;
+        u8 mac[6];
+        mac_unpack(arp_mac_hi[i], arp_mac_lo[i], mac);
+        pos += snprintf(buf + pos, max_len - pos, "%d.%d.%d.%d -> ",
+            (arp_ips[i] >> 24) & 0xFF,
+            (arp_ips[i] >> 16) & 0xFF,
+            (arp_ips[i] >> 8) & 0xFF,
+            arp_ips[i] & 0xFF);
+        for (int j = 0; j < 6; j++) {
+            pos += snprintf(buf + pos, max_len - pos, "%02x", mac[j]);
+            if (j < 5) pos += snprintf(buf + pos, max_len - pos, ":");
         }
+        pos += snprintf(buf + pos, max_len - pos, "\n");
     }
-    
     return pos;
 }
 
 void arp_send_request(u32 target_ip, u8 *src_mac, u32 src_ip) {
-    arp_pkt_t arp;
+    u8 pkt[28];
     u8 broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    
-    arp.htype = htons(ARP_HTYPE_ETHER);
-    arp.ptype = htons(ARP_PTYPE_IP);
-    arp.hlen = ARP_HLEN_ETHER;
-    arp.plen = ARP_PLEN_IP;
-    arp.op = htons(ARP_OP_REQUEST);
-    memcpy(arp.sha, src_mac, 6);
-    arp.spa = src_ip;
-    memset(arp.tha, 0, 6);
-    arp.tpa = target_ip;
-    
-    net_eth_send(broadcast, ETHERTYPE_ARP, (u8*)&arp, sizeof(arp_pkt_t));
+    u8 zero_mac[6] = {0, 0, 0, 0, 0, 0};
+    net_arp_build(pkt, ARP_OP_REQUEST, src_mac, src_ip, zero_mac, target_ip);
+    net_eth_send(broadcast, ETHERTYPE_ARP, pkt, 28);
 }
 
 void arp_handle_packet(u8 *packet, int len) {
-    if (len < sizeof(arp_pkt_t)) return;
-    
+    if (!net_arp_is_valid(packet, (u32)len)) return;
     arp_pkt_t *arp = (arp_pkt_t*)packet;
-    
-    printf("ARP: ");
-    if (ntohs(arp->op) == ARP_OP_REQUEST) printf("REQUEST ");
-    else printf("REPLY ");
-    printf("from ");
-    printf("%d", (arp->spa >> 24) & 0xFF);
-    printf("."); printf("%d", (arp->spa >> 16) & 0xFF);
-    printf("."); printf("%d", (arp->spa >> 8) & 0xFF);
-    printf("."); printf("%d", arp->spa & 0xFF);
-    printf("\n");
-    
-    if (ntohs(arp->op) == ARP_OP_REQUEST && arp->tpa == net_get_ip()) {
-        arp_pkt_t reply;
-        reply.htype = htons(ARP_HTYPE_ETHER);
-        reply.ptype = htons(ARP_PTYPE_IP);
-        reply.hlen = ARP_HLEN_ETHER;
-        reply.plen = ARP_PLEN_IP;
-        reply.op = htons(ARP_OP_REPLY);
-        memcpy(reply.sha, net_get_mac(), 6);
-        reply.spa = net_get_ip();
-        memcpy(reply.tha, arp->sha, 6);
-        reply.tpa = arp->spa;
-        
-        net_eth_send(arp->sha, ETHERTYPE_ARP, (u8*)&reply, sizeof(arp_pkt_t));
-        printf("ARP: sent reply\n");
+    u32 op = net_arp_get_op(packet, (u32)len);
+    u32 spa = net_arp_get_spa(packet, (u32)len);
+    u32 tpa = net_arp_get_tpa(packet, (u32)len);
+
+
+    if (op == ARP_OP_REQUEST && tpa == net_get_ip()) {
+        u8 reply[28];
+        net_arp_build(reply, ARP_OP_REPLY, net_get_mac(), net_get_ip(), arp->sha, spa);
+        net_eth_send(arp->sha, ETHERTYPE_ARP, reply, 28);
     }
-    
-    arp_cache_add(arp->spa, arp->sha);
+
+    arp_cache_add(spa, arp->sha);
 }

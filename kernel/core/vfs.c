@@ -216,6 +216,12 @@ static int ramfs_stat(vfs_node_t* node, u64* size, u32* mode, u8* is_dir) {
     return 0;
 }
 
+static int ramfs_chmod(vfs_node_t* node, u32 mode) {
+    if (!node) return -1;
+    node->mode = (node->mode & 0xFFFFF000) | (mode & 0x0FFF);
+    return 0;
+}
+
 static int ramfs_rename(vfs_node_t* old_dir, const char* old_name, vfs_node_t* new_dir, const char* new_name) {
     if (!old_dir || !new_dir || !old_name || !new_name) return -1;
     vfs_node_t* child = ramfs_find_child(old_dir, old_name);
@@ -276,6 +282,7 @@ static vfs_fs_ops_t ramfs_ops = {
     .readdir = ramfs_readdir,
     .stat = ramfs_stat,
     .rename = ramfs_rename,
+    .chmod = ramfs_chmod,
     .format = NULL
 };
 
@@ -307,12 +314,13 @@ static int lookup_one(vfs_node_t* dir, const char* name, vfs_node_t** out) {
 }
 
 static vfs_node_t* resolve_path_internal(const char* path, int depth) {
-    if (!vfs_ready || !path || depth > 8) return NULL;
+    if (!path || depth > 8) return NULL;
     if (path[0] == '\0') return root_node;
     if (path[0] != '/') return NULL;
     const char* rel = NULL;
     vfs_mount_t* mnt = find_mount(path, &rel);
     if (!mnt || !mnt->root) return NULL;
+
     vfs_node_t* node = mnt->root;
     if (node->type == VFS_SYMLINK) {
         char target[VFS_MAX_NAME];
@@ -339,10 +347,66 @@ static vfs_node_t* resolve_path_internal(const char* path, int depth) {
             if (saved) *p = saved;
             continue;
         }
-        if (node->type != VFS_DIR) return NULL;
+
         vfs_node_t* next = NULL;
-        if (lookup_one(node, comp, &next) != 0) return NULL;
+        if (lookup_one(node, comp, &next) != 0 || !next) {
+            if (saved) *p = saved;
+            return NULL;
+        }
         node = next;
+        if (saved) *p = saved;
+    }
+    return node;
+}
+
+static vfs_node_t* resolve_path_internal_nofollow(const char* path, int depth) {
+    if (!path || depth > 8) return NULL;
+    if (path[0] == '\0') return root_node;
+    if (path[0] != '/') return NULL;
+    const char* rel = NULL;
+    vfs_mount_t* mnt = find_mount(path, &rel);
+    if (!mnt || !mnt->root) return NULL;
+
+    vfs_node_t* node = mnt->root;
+    if (!rel || rel[0] == '\0') return node;
+    char tmp[1024];
+    strncpy(tmp, rel, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = '\0';
+    char* p = tmp;
+    while (*p) {
+        while (*p == '/') p++;
+        if (*p == '\0') break;
+        char* comp = p;
+        while (*p && *p != '/') p++;
+        char saved = 0;
+        int last = (*p == '\0');
+        if (*p) { saved = *p; *p = '\0'; }
+        if (strcmp(comp, ".") == 0) { if (saved) *p = saved; continue; }
+        if (strcmp(comp, "..") == 0) {
+            if (node->parent) node = node->parent;
+            if (saved) *p = saved;
+            continue;
+        }
+        vfs_node_t* next = NULL;
+        if (lookup_one(node, comp, &next) != 0 || !next) { if (saved) *p = saved; return NULL; }
+        node = next;
+        if (!last && node->type == VFS_SYMLINK) {
+            char target[VFS_MAX_NAME];
+            if (node->fs && node->fs->readlink) {
+                node->fs->readlink(node, target, VFS_MAX_NAME);
+                char tail[1024]; tail[0]='\0';
+                if (saved) { strncpy(tail, p+1, sizeof(tail)-1); tail[sizeof(tail)-1]='\0'; }
+                char merged[1024];
+                if (target[0]=='/') snprintf(merged,sizeof(merged),"%s/%s",target,tail);
+                else {
+                    /* resolve relative symlink against parent path - rebuild prefix */
+                    char prefix[1024]; prefix[0]='/'; prefix[1]='\0';
+                    /* best effort: restart resolution with merged absolute */
+                    snprintf(merged,sizeof(merged),"/%s/%s", target, tail);
+                }
+                return resolve_path_internal_nofollow(merged[0]=='/'?merged:target, depth+1);
+            }
+        }
         if (saved) *p = saved;
     }
     return node;
@@ -367,6 +431,75 @@ vfs_node_t* vfs_resolve_path(const char* path) {
     }
 
     return resolve_path_internal(resolved, 0);
+}
+
+vfs_node_t* vfs_resolve_path_nofollow(const char* path) {
+    char abs_path[1024];
+    const char* resolved = make_absolute_path(path, abs_path, sizeof(abs_path));
+    if (!resolved) return NULL;
+    const char* chroot = sched_get_chroot();
+    char final_path[1024];
+    if (chroot && chroot[0] && strcmp(chroot, "/") != 0 && resolved[0] == '/') {
+        if (strcmp(resolved, "/") == 0) { strncpy(final_path, chroot, sizeof(final_path)-1); final_path[sizeof(final_path)-1]='\0'; }
+        else snprintf(final_path, sizeof(final_path), "%s%s", chroot, resolved);
+        return resolve_path_internal_nofollow(final_path, 0);
+    }
+    return resolve_path_internal_nofollow(resolved, 0);
+}
+
+int vfs_node_path(vfs_node_t* node, char* buf, u32 bufsz) {
+    if (!node || !buf || bufsz < 2) return -1;
+    if (node == vfs_root()) { buf[0]='/'; buf[1]='\0'; return 0; }
+    /* collect components */
+    const char* parts[64];
+    int n = 0;
+    vfs_node_t* cur = node;
+    while (cur && n < 64) {
+        if (cur->parent == NULL) {
+            /* mount root - find mount path */
+            for (int i=0;i<VFS_MAX_MOUNTS;i++) {
+                if (mounts[i].used && mounts[i].root == cur) {
+                    if (strcmp(mounts[i].path, "/") == 0) goto build;
+                    parts[n++] = mounts[i].path; /* absolute mount path as single prefix */
+                    goto build_prefix;
+                }
+            }
+            goto build;
+        }
+        if (cur->name[0]) parts[n++] = cur->name;
+        cur = cur->parent;
+    }
+build:
+    {
+        u32 pos = 0;
+        buf[pos++] = '/';
+        for (int i=n-1; i>=0; i--) {
+            u32 l = strlen(parts[i]);
+            if (pos + l + 2 > bufsz) return -1;
+            if (pos > 1) buf[pos++] = '/';
+            memcpy(buf+pos, parts[i], l); pos += l;
+        }
+        buf[pos] = '\0';
+        return 0;
+    }
+build_prefix:
+    {
+        /* parts[n-1] is mount path absolute */
+        const char* mnt = parts[n-1];
+        u32 pos = 0;
+        u32 ml = strlen(mnt);
+        if (ml+1 > bufsz) return -1;
+        memcpy(buf, mnt, ml); pos = ml;
+        for (int i=n-2; i>=0; i--) {
+            u32 l = strlen(parts[i]);
+            if (pos + 1 + l + 1 > bufsz) return -1;
+            if (pos == 0 || buf[pos-1] != '/') buf[pos++] = '/';
+            memcpy(buf+pos, parts[i], l); pos += l;
+        }
+        if (pos == 0) { buf[0]='/'; pos=1; }
+        buf[pos] = '\0';
+        return 0;
+    }
 }
 
 int vfs_mount_fs(const char* fstype, const char* dev, const char* mountpoint) {
@@ -429,6 +562,7 @@ int vfs_unmount(const char* mountpoint) {
     }
     if (best < 0) return -1;
     vfs_node_t* old_root = mounts[best].root;
+    if (mounts[best].fs && mounts[best].fs->sync) mounts[best].fs->sync(old_root);
     if (mounts[best].fs && mounts[best].fs->unmount) mounts[best].fs->unmount(old_root);
     mounts[best].used = 0;
     mounts[best].root = NULL;
@@ -444,6 +578,21 @@ int vfs_unmount(const char* mountpoint) {
         }
     }
     return 0;
+}
+
+int vfs_sync(void) {
+    int rc = 0;
+    for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (!mounts[i].used || !mounts[i].fs || !mounts[i].fs->sync) continue;
+        int r = mounts[i].fs->sync(mounts[i].root);
+        if (r != 0) rc = r;
+    }
+    return rc;
+}
+
+int vfs_fsync(vfs_node_t* node) {
+    if (!node || !node->fs || !node->fs->fsync) return -1;
+    return node->fs->fsync(node);
 }
 
 int vfs_is_mounted(const char* path) {
@@ -470,7 +619,30 @@ vfs_node_t* vfs_open(const char* path, int flags, int mode) {
     if (!resolved) return NULL;
     vfs_node_t* node = vfs_resolve_path(resolved);
     if (node) {
-        if ((flags & 0x200) && node->type == VFS_FILE && node->fs == &ramfs_ops) node->size = 0;
+        if ((flags & 0x200) && node->type == VFS_FILE) {
+            if (node->fs && node->fs->truncate) {
+                node->fs->truncate(node, 0);
+            } else if (node->fs == &ramfs_ops) {
+                node->size = 0;
+            } else if (node->fs && node->fs->write) {
+                /* best-effort fallback */
+                char dir_path[1024], name[VFS_MAX_NAME];
+                strncpy(dir_path, resolved, sizeof(dir_path)-1); dir_path[sizeof(dir_path)-1]=0;
+                char* slash = strrchr(dir_path, '/');
+                if (slash) {
+                    if (slash == dir_path) { strcpy(name, slash+1); strcpy(dir_path, "/"); }
+                    else { strcpy(name, slash+1); *slash = 0; }
+                    vfs_node_t* dir = vfs_resolve_path(dir_path);
+                    if (dir && dir->fs && dir->fs->unlink && dir->fs->create) {
+                        dir->fs->unlink(dir, name);
+                        dir->fs->create(dir, name, mode);
+                        vfs_node_t* nn = NULL;
+                        if (dir->fs->lookup(dir, name, &nn) == 0 && nn) { nn->refcount++; return nn; }
+                    }
+                }
+            }
+            node->size = 0;
+        }
         node->refcount++;
         return node;
     }
@@ -574,10 +746,14 @@ int vfs_rmdir(const char* path) {
     char abs_path[1024];
     const char* resolved = make_absolute_path(path, abs_path, sizeof(abs_path));
     if (!resolved) return -1;
-    vfs_node_t* node = vfs_resolve_path(resolved);
-    if (!node) return -1;
-    if (node->type != VFS_DIR) return -1;
-    return vfs_unlink(resolved);
+    char dir_path[1024];
+    char name[VFS_MAX_NAME];
+    if (split_path(resolved, dir_path, sizeof(dir_path), name, sizeof(name)) != 0) return -1;
+    vfs_node_t* dir = vfs_resolve_path(dir_path);
+    if (!dir || dir->type != VFS_DIR || !dir->fs) return -1;
+    if (dir->fs->rmdir) return dir->fs->rmdir(dir, name);
+    if (!dir->fs->unlink) return -1;
+    return dir->fs->unlink(dir, name);
 }
 
 int vfs_rename(const char* old, const char* new) {
@@ -613,9 +789,82 @@ int vfs_readlink(const char* path, char* buf, u32 size) {
     char abs_path[1024];
     const char* resolved = make_absolute_path(path, abs_path, sizeof(abs_path));
     if (!resolved) return -1;
-    vfs_node_t* node = vfs_resolve_path(resolved);
+    vfs_node_t* node = vfs_resolve_path_nofollow(resolved);
     if (!node || node->type != VFS_SYMLINK || !node->fs || !node->fs->readlink) return -1;
     return node->fs->readlink(node, buf, size);
+}
+
+int vfs_link(const char* oldpath, const char* newpath) {
+    char old_abs[1024], new_abs[1024];
+    const char* oldr = make_absolute_path(oldpath, old_abs, sizeof(old_abs));
+    const char* newr = make_absolute_path(newpath, new_abs, sizeof(new_abs));
+    if (!oldr || !newr) return -1;
+    char old_dir_path[1024], old_name[VFS_MAX_NAME];
+    char new_dir_path[1024], new_name[VFS_MAX_NAME];
+    if (split_path(oldr, old_dir_path, sizeof(old_dir_path), old_name, sizeof(old_name)) != 0) return -1;
+    if (split_path(newr, new_dir_path, sizeof(new_dir_path), new_name, sizeof(new_name)) != 0) return -1;
+    vfs_node_t* old_dir = vfs_resolve_path(old_dir_path);
+    vfs_node_t* new_dir = vfs_resolve_path(new_dir_path);
+    if (!old_dir || !new_dir || old_dir->type != VFS_DIR || new_dir->type != VFS_DIR) return -1;
+    if (!old_dir->fs || !old_dir->fs->link) return -38;
+    if (old_dir->fs != new_dir->fs) return -18; /* EXDEV */
+    return old_dir->fs->link(old_dir, old_name, new_dir, new_name);
+}
+
+int vfs_chmod(const char* path, u32 mode) {
+    char abs_path[1024];
+    const char* resolved = make_absolute_path(path, abs_path, sizeof(abs_path));
+    if (!resolved) return -1;
+    vfs_node_t* node = vfs_resolve_path(resolved);
+    if (!node) return -2;
+    if (node->fs && node->fs->chmod) return node->fs->chmod(node, mode);
+    node->mode = (node->mode & 0xFFFFF000) | (mode & 0x0FFF);
+    return 0;
+}
+
+int vfs_chown(const char* path, u32 uid, u32 gid) {
+    char abs_path[1024];
+    const char* resolved = make_absolute_path(path, abs_path, sizeof(abs_path));
+    if (!resolved) return -1;
+    vfs_node_t* node = vfs_resolve_path(resolved);
+    if (!node) return -2;
+    if (node->fs && node->fs->chown) return node->fs->chown(node, uid, gid);
+    (void)uid; (void)gid;
+    return 0;
+}
+
+int vfs_utimens(const char* path, u32 atime, u32 mtime) {
+    char abs_path[1024];
+    const char* resolved = make_absolute_path(path, abs_path, sizeof(abs_path));
+    if (!resolved) return -1;
+    vfs_node_t* node = vfs_resolve_path(resolved);
+    if (!node) return -2;
+    if (node->fs && node->fs->utimens) return node->fs->utimens(node, atime, mtime);
+    (void)atime; (void)mtime;
+    return 0;
+}
+
+int vfs_getattr(vfs_node_t* node, u32* uid, u32* gid, u32* nlink, u32* atime, u32* mtime, u32* ctime) {
+    if (!node) return -1;
+    if (uid) *uid = 0;
+    if (gid) *gid = 0;
+    if (nlink) *nlink = 1;
+    if (atime) *atime = 0;
+    if (mtime) *mtime = 0;
+    if (ctime) *ctime = 0;
+    if (node->fs && node->fs->getattr) return node->fs->getattr(node, uid, gid, nlink, atime, mtime, ctime);
+    if (nlink) *nlink = (node->type == VFS_DIR) ? 2 : 1;
+    return 0;
+}
+
+int vfs_fsck(const char* fstype, const char* dev) {
+    if (!fstype || !dev) return -1;
+    vfs_fs_ops_t* ops = NULL;
+    for (int i = 0; i < fs_count; i++) {
+        if (strcmp(fs_list[i]->name, fstype) == 0) { ops = fs_list[i]; break; }
+    }
+    if (!ops || !ops->fsck) return -38;
+    return ops->fsck(dev);
 }
 
 extern fs_init_entry_t __start_fs_init;
@@ -717,4 +966,10 @@ int vfs_block_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
 int vfs_block_write(vfs_node_t* node, const void* buf, u64 size, u64 offset) {
     if (!node || node->type != VFS_BLOCK_DEVICE || !node->fs || !node->fs->write) return -1;
     return node->fs->write(node, buf, size, offset);
+}
+
+
+int vfs_ioctl(vfs_node_t* node, unsigned long req, unsigned long arg) {
+    if (!node || !node->fs || !node->fs->ioctl) return -1;
+    return node->fs->ioctl(node, req, arg);
 }

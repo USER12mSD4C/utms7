@@ -78,6 +78,10 @@ int fstat(int fd, struct stat *buf) { return syscall(SYS_fstat, fd, (long)buf, 0
 int dup(int oldfd) { return syscall(SYS_dup, oldfd, 0, 0, 0, 0, 0); }
 int dup2(int oldfd, int newfd) { return syscall(SYS_dup2, oldfd, newfd, 0, 0, 0, 0); }
 int ioctl(int fd, unsigned long request, void *arg) { return syscall(SYS_ioctl, fd, (long)request, (long)arg, 0, 0, 0); }
+void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+    return (void*)syscall(SYS_mmap, (long)addr, (long)length, prot, flags, fd, (long)offset);
+}
+int munmap(void *addr, size_t length) { return syscall(SYS_munmap, (long)addr, (long)length, 0, 0, 0, 0); }
 
 int mkdir(const char *path, int mode) { return syscall(SYS_mkdir, (long)path, mode, 0, 0, 0, 0); }
 int rmdir(const char *path) { return syscall(SYS_rmdir, (long)path, 0, 0, 0, 0, 0); }
@@ -184,8 +188,12 @@ void free(void *ptr) {
 }
 
 int fork(void) { return syscall(SYS_fork, 0, 0, 0, 0, 0, 0); }
-int execve(const char *path, char *const argv[], char *const envp[]) { return syscall(SYS_execve, (long)path, (long)argv, (long)envp, 0, 0, 0); }
-int execvp(const char *file, char *const argv[]) { return execve(file, argv, NULL); }
+extern char **environ;
+int execve(const char *path, char *const argv[], char *const envp[]) { 
+    if (!envp) envp = (char *const *)environ;
+    return syscall(SYS_execve, (long)path, (long)argv, (long)envp, 0, 0, 0); 
+}
+int execvp(const char *file, char *const argv[]) { return execve(file, argv, (char *const *)environ); }
 int waitpid(int pid, int *status, int options) { return syscall(SYS_wait4, pid, (long)status, options, 0, 0, 0); }
 void _exit(int status) { syscall(SYS_exit, status, 0, 0, 0, 0, 0); while(1); }
 int getpid(void) { return syscall(SYS_getpid, 0, 0, 0, 0, 0, 0); }
@@ -196,6 +204,7 @@ int kill(int pid, int sig) { return syscall(SYS_kill, pid, sig, 0, 0, 0, 0); }
 #define ENV_SIZE 64
 static char *environment[ENV_SIZE] = { NULL };
 static int env_count = 0;
+char **environ = environment;
 
 char *getenv(const char *name) {
     for (int i = 0; i < env_count; i++) {

@@ -5,6 +5,13 @@
 
 #define KEY_BUFFER_SIZE 128
 
+/* PS/2 Set LEDs (0xED) bitmask, per Linux atkbd.c:
+ *   bit 0 = Scroll Lock, bit 1 = Num Lock, bit 2 = Caps Lock.
+ * The T420 only has a Caps Lock LED, so use KBD_LED_CAPS. */
+#define KBD_LED_SCROLL  0x01
+#define KBD_LED_NUM     0x02
+#define KBD_LED_CAPS    0x04
+
 #define KEY_UP      0xE0
 #define KEY_DOWN    0xE1
 #define KEY_LEFT    0xE2
@@ -36,5 +43,8 @@ int keyboard_init(void);
 u8 keyboard_getc(void);
 int keyboard_data_ready(void);
 int keyboard_get_modifiers(void);
+void keyboard_wake_waiters(void);
+void keyboard_wait_data(void);
+void keyboard_inject_char(u8 c);
 
 #endif

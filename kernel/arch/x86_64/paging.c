@@ -1,12 +1,13 @@
 #include "paging.h"
 #include "../../core/memory.h"
 #include "../../../include/string.h"
+#include "../../drivers/gpu/drm.h"
 
 #define PML4_ADDR   0x1000
 #define PDPT_ADDR   0x2000
 #define PD_ADDR     0x3000
-#define PAGE_TABLE_POOL_SIZE 64
-#define PAGE_TABLE_POOL_ADDR 0x6000
+#define PAGE_TABLE_POOL_SIZE 1024
+#define PAGE_TABLE_POOL_ADDR 0x1800000
 #define USER_LOW_LIMIT 0x40000000
 
 static u64* pml4 = (u64*)PML4_ADDR;
@@ -15,6 +16,13 @@ static u64 pool_end = PAGE_TABLE_POOL_ADDR + PAGE_TABLE_POOL_SIZE * 4096;
 
 extern u64 drm_fb_phys(void);
 extern u64 drm_fb_size(void);
+extern int zram_enabled(void);
+extern u64 zram_compress_page(u64 phys, u64* out_slot);
+extern int zram_decompress_page(u64 slot, u64 phys);
+extern void zram_free_slot(u64 slot);
+extern void* pmm_alloc_page(void);
+extern void pmm_free_page(void* ptr);
+extern void pmm_reserve_range(u64 base, u64 size);
 
 static void* alloc_page_table(void) {
     if (next_free_table >= pool_end) return NULL;
@@ -66,6 +74,21 @@ int paging_map(u64 phys_addr, u64 virt_addr, u64 flags) {
         __asm__ volatile ("invlpg (%0)" : : "r"(virt_addr) : "memory");
         return 0;
     }
+    if ((pd[pd_idx] & PAGE_PRESENT) && (pd[pd_idx] & PAGE_HUGE)) {
+        /* Boot mappings use 2 MiB pages.  A present huge entry is NOT a
+         * page-table pointer: treating it as one would write our PTEs into
+         * physical memory (frequently the framebuffer itself), leaving the
+         * requested virtual address unmapped.  Split it into 4 KiB entries
+         * first, exactly as paging_map_for_process() does for user spaces. */
+        u64 huge_phys = pd[pd_idx] & ~0x1FFFFFULL;
+        u64 huge_flags = (pd[pd_idx] & 0xFFFULL) & ~((u64)PAGE_HUGE);
+        u64* new_pt = (u64*)alloc_page_table();
+        if (!new_pt) return -1;
+        for (int i = 0; i < 512; i++) {
+            new_pt[i] = (huge_phys + (u64)i * 4096) | huge_flags;
+        }
+        pd[pd_idx] = (u64)new_pt | PAGE_PRESENT | PAGE_WRITABLE;
+    }
     if ((pd[pd_idx] & PAGE_PRESENT) == 0) {
         u64* new_pt = (u64*)alloc_page_table();
         if (!new_pt) return -1;
@@ -108,13 +131,14 @@ int paging_map_for_process(u64* pml4_ptr, u64 phys, u64 virt, u64 flags) {
 
     if ((pd[pd_idx] & PAGE_PRESENT) && (pd[pd_idx] & PAGE_HUGE)) {
         u64 huge_phys = pd[pd_idx] & ~0x1FFFFFULL;
-        u64 huge_flags = pd[pd_idx] & 0xFFFULL;
+        u64 huge_flags = (pd[pd_idx] & 0xFFFULL) & ~((u64)PAGE_HUGE);
         u64* new_pt = (u64*)pmm_alloc_page();
         if (!new_pt) return -1;
         for (int i = 0; i < 512; i++) {
             new_pt[i] = (huge_phys + (u64)i * 4096) | huge_flags;
         }
-        pd[pd_idx] = (u64)new_pt | PAGE_PRESENT | PAGE_WRITABLE | (huge_flags & PAGE_USER);
+        pd[pd_idx] = (u64)new_pt | PAGE_PRESENT | PAGE_WRITABLE |
+                     (huge_flags & PAGE_USER) | (flags & PAGE_USER);
     }
 
     if ((pd[pd_idx] & PAGE_PRESENT) == 0) {
@@ -122,6 +146,11 @@ int paging_map_for_process(u64* pml4_ptr, u64 phys, u64 virt, u64 flags) {
         if (!new_pt) return -1;
         memset(new_pt, 0, 4096);
         pd[pd_idx] = (u64)new_pt | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+    }
+    if (flags & PAGE_USER) {
+        pml4_ptr[pml4_idx] |= PAGE_USER;
+        pdpt[pdpt_idx] |= PAGE_USER;
+        pd[pd_idx] |= PAGE_USER;
     }
     u64* pt = (u64*)(pd[pd_idx] & ~0xFFFULL);
     pt[pt_idx] = (phys & ~0xFFFULL) | flags;
@@ -155,15 +184,66 @@ u64* create_address_space(void) {
         return NULL;
     }
     new_pml4[0] = (u64)pdpt | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+    /* Deep-copy the kernel's low-memory PD into a private page.  Sharing the
+     * kernel PD meant every process's framebuffer/ELF/stack mappings were
+     * written into the same page table, so a second create_address_space()
+     * would silently replace the first process's ELF code mappings. */
     u64* kernel_pdpt = (u64*)(kernel_pml4[0] & ~0xFFFULL);
-    pdpt[0] = kernel_pdpt[0];
+    u64* kernel_pd = (u64*)(kernel_pdpt[0] & ~0xFFFULL);
+    u64* low_pd = (u64*)pmm_alloc_page();
+    if (!low_pd) {
+        pmm_free_page(pdpt);
+        pmm_free_page(new_pml4);
+        return NULL;
+    }
+    memcpy(low_pd, kernel_pd, 4096);
+    /* Deep-copy leaf page tables too.  Copying only the PD leaves every
+     * process sharing the kernel's PT pages: the next paging_map() (used by
+     * elf_load_at to identity-map a freshly allocated code page) overwrites
+     * PTEs in that shared PT, silently remapping another process's ELF code
+     * to unrelated frames. */
+    for (int k = 0; k < 512; k++) {
+        if (!(low_pd[k] & PAGE_PRESENT) || (low_pd[k] & PAGE_HUGE)) continue;
+        u64* src_pt = (u64*)(low_pd[k] & ~0xFFFULL);
+        u64* dst_pt = (u64*)pmm_alloc_page();
+        if (!dst_pt) {
+            pmm_free_page(pdpt);
+            pmm_free_page(new_pml4);
+            return NULL;
+        }
+        memcpy(dst_pt, src_pt, 4096);
+        low_pd[k] = (u64)dst_pt | (low_pd[k] & 0xFFFULL);
+    }
+    pdpt[0] = (u64)low_pd | (kernel_pdpt[0] & 0xFFFULL) | PAGE_USER;
     u64 fb_phys = drm_fb_phys();
     u64 fb_size = drm_fb_size();
 
-    for (u64 off = 0; off < fb_size; off += 4096) {
-        if (paging_map_for_process(new_pml4, fb_phys + off, fb_phys + off,
-            PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER) != 0) {
-            break;
+    /* The console framebuffer is mapped in PML4[256] (see DRM_FB_VBASE in
+     * drm.c).  Remove low identity alias mappings that overlap the framebuffer,
+     * otherwise console rendering corrupts user ELF/stack pages at the same
+     * physical addresses. */
+    if (fb_phys && fb_size) {
+        u64 fb_start = fb_phys & ~0xFFFULL;
+        u64 fb_end = (fb_phys + fb_size + 0xFFFULL) & ~0xFFFULL;
+        for (u64 pa = fb_start; pa < fb_end; pa += 0x1000) {
+            if (pa >= USER_LOW_LIMIT) break;
+            u64 pd_idx = (pa >> 21) & 0x1FF;
+            u64 pt_idx = (pa >> 12) & 0x1FF;
+            u64 pde = low_pd[pd_idx];
+            if (!(pde & PAGE_PRESENT)) continue;
+            if (pde & PAGE_HUGE) {
+                /* split 2MB huge page to clear only FB PTEs */
+                u64* new_pt = (u64*)pmm_alloc_page();
+                if (!new_pt) continue;
+                u64 base = pde & ~0x1FFFFFULL;
+                u64 base_flags = pde & 0xFFFULL;
+                base_flags &= ~(u64)PAGE_HUGE;
+                for (int j = 0; j < 512; j++) new_pt[j] = (base + ((u64)j * 4096)) | base_flags;
+                low_pd[pd_idx] = (u64)new_pt | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+                pde = low_pd[pd_idx];
+            }
+            u64* pt = (u64*)(pde & ~0xFFFULL);
+            if (pt[pt_idx] & PAGE_PRESENT) pt[pt_idx] = 0;
         }
     }
 
@@ -194,9 +274,21 @@ u64* copy_address_space(u64* src_pml4) {
                 if (pd[k] & PAGE_HUGE) continue;
                 u64* pt = (u64*)(pd[k] & ~0xFFFULL);
                 for (int l = 0; l < 512; l++) {
-                    if (!(pt[l] & PAGE_PRESENT)) continue;
-                    u64 old_phys = pt[l] & ~0xFFFULL;
-                    u64 flags = pt[l] & 0xFFF;
+                    u64 spte = pt[l];
+                    if ((spte & PAGE_ZRAM) && (spte & PAGE_USER)) {
+                        u64 virt = ((u64)i << 39) | ((u64)j << 30) | ((u64)k << 21) | ((u64)l << 12);
+                        u64 new_phys = (u64)pmm_alloc_page();
+                        if (!new_phys) { free_address_space(dst_pml4); return NULL; }
+                        if (zram_decompress_page(ZRAM_PTE_SLOT(spte), new_phys) != 0) { pmm_free_page((void*)new_phys); continue; }
+                        u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE;
+                        if (spte & PAGE_WRITABLE) flags |= PAGE_WRITABLE;
+                        if (paging_map_for_process(dst_pml4, new_phys, virt, flags) != 0) { pmm_free_page((void*)new_phys); free_address_space(dst_pml4); return NULL; }
+                        continue;
+                    }
+                    if (!(spte & PAGE_PRESENT)) continue;
+                    u64 old_phys = spte & ~0xFFFULL;
+                    u64 flags = spte & 0xFFF;
+                    if (!(flags & PAGE_USER)) continue;
                     u64 virt = ((u64)i << 39) | ((u64)j << 30) |
                                ((u64)k << 21) | ((u64)l << 12);
                     u64 new_phys = (u64)pmm_alloc_page();
@@ -231,9 +323,14 @@ void free_address_space(u64* pml4_ptr) {
                 if (!(pd[k] & PAGE_HUGE)) {
                     u64* pt = (u64*)(pd[k] & ~0xFFFULL);
                     for (int l = 0; l < 512; l++) {
-                        if (pt[l] & PAGE_PRESENT) {
-                            u64 phys = pt[l] & ~0xFFFULL;
-                            pmm_free_page((void*)phys);
+                                                if (pt[l] & PAGE_PRESENT) {
+                            if (pt[l] & PAGE_USER) {
+                                u64 phys = pt[l] & ~0xFFFULL;
+                                pmm_free_page((void*)phys);
+                            }
+                        } else if ((pt[l] & PAGE_ZRAM) && (pt[l] & PAGE_USER)) {
+                            zram_free_slot(ZRAM_PTE_SLOT(pt[l]));
+                            pt[l] = 0;
                         }
                     }
                     pmm_free_page(pt);
@@ -244,6 +341,103 @@ void free_address_space(u64* pml4_ptr) {
         pmm_free_page(pdpt);
     }
     pmm_free_page(pml4_ptr);
+}
+
+
+
+static inline int zram_pt_can_reclaim(u64 pte) {
+    if (!(pte & PAGE_PRESENT)) return 0;
+    if (!(pte & PAGE_USER)) return 0;
+    if (!(pte & PAGE_ZRAMABLE)) return 0;
+    if (pte & PAGE_HUGE) return 0;
+    return 1;
+}
+
+extern void zram_stat_inc_fault(void);
+extern void zram_stat_inc_reclaim(void);
+
+int paging_zram_fault(u64* pml4_ptr, u64 fault_addr) {
+    if (!pml4_ptr || !zram_enabled()) return -1;
+    u64 virt = fault_addr & ~0xFFFULL;
+    u64 pml4_idx = (virt >> 39) & 0x1FF;
+    u64 pdpt_idx = (virt >> 30) & 0x1FF;
+    u64 pd_idx   = (virt >> 21) & 0x1FF;
+    u64 pt_idx   = (virt >> 12) & 0x1FF;
+    if (!(pml4_ptr[pml4_idx] & PAGE_PRESENT)) return -1;
+    u64* pdpt = (u64*)(pml4_ptr[pml4_idx] & ~0xFFFULL);
+    if (!(pdpt[pdpt_idx] & PAGE_PRESENT)) return -1;
+    u64* pd = (u64*)(pdpt[pdpt_idx] & ~0xFFFULL);
+    if (!(pd[pd_idx] & PAGE_PRESENT) || (pd[pd_idx] & PAGE_HUGE)) return -1;
+    u64* pt = (u64*)(pd[pd_idx] & ~0xFFFULL);
+    u64 pte = pt[pt_idx];
+    if ((pte & PAGE_PRESENT) || !(pte & PAGE_ZRAM)) return -1;
+    u64 slot = ZRAM_PTE_SLOT(pte);
+    u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE;
+    if (pte & PAGE_WRITABLE) flags |= PAGE_WRITABLE;
+    void* page = pmm_alloc_page();
+    if (!page) return -1;
+    if (zram_decompress_page(slot, (u64)page) != 0) {
+        pmm_free_page(page);
+        return -1;
+    }
+    u64 cur = pt[pt_idx];
+    if ((cur & PAGE_PRESENT) || !(cur & PAGE_ZRAM) || ZRAM_PTE_SLOT(cur) != slot) {
+        /* Another CPU/fault path resolved this PTE; keep current mapping. */
+        pmm_free_page(page);
+        return 0;
+    }
+    pt[pt_idx] = ((u64)page & ~0xFFFULL) | flags;
+    zram_free_slot(slot);
+    zram_stat_inc_fault();
+    __asm__ volatile("invlpg (%0)"::"r"(virt):"memory");
+    return 0;
+}
+
+int paging_zram_reclaim_process(u64* pml4_ptr, u64 max_pages) {
+    if (!pml4_ptr || !zram_enabled() || max_pages == 0) return 0;
+    u64 reclaimed = 0;
+    if (!(pml4_ptr[0] & PAGE_PRESENT)) return 0;
+    u64* pdpt = (u64*)(pml4_ptr[0] & ~0xFFFULL);
+    for (u64 pdpti = 0; pdpti < 512 && reclaimed < max_pages; pdpti++) {
+        if (!(pdpt[pdpti] & PAGE_PRESENT)) continue;
+        u64* pd = (u64*)(pdpt[pdpti] & ~0xFFFULL);
+        for (u64 pdi = 0; pdi < 512 && reclaimed < max_pages; pdi++) {
+            u64 pde = pd[pdi];
+            if (!(pde & PAGE_PRESENT) || (pde & PAGE_HUGE)) continue;
+            u64* pt = (u64*)(pde & ~0xFFFULL);
+            for (u64 pti = 0; pti < 512 && reclaimed < max_pages; pti++) {
+                u64 pte = pt[pti];
+                if (!zram_pt_can_reclaim(pte)) continue;
+                u64 phys = pte & ~0xFFFULL;
+                if (phys < 0x200000) continue;
+                u64 slot = 0;
+                if (zram_compress_page(phys, &slot) == 0) continue;
+                u64 cur = pt[pti];
+                if (cur != pte) {
+                    /* PTE changed while compressing; drop slot and skip. */
+                    zram_free_slot(slot);
+                    continue;
+                }
+                u64 flags = (pte & PAGE_WRITABLE) | PAGE_USER | PAGE_ZRAM;
+                pt[pti] = (slot << 12) | flags;
+                u64 va = (pdpti << 30) | (pdi << 21) | (pti << 12);
+                __asm__ volatile("invlpg (%0)"::"r"(va):"memory");
+                pmm_free_page((void*)phys);
+                zram_stat_inc_reclaim();
+                reclaimed++;
+            }
+        }
+    }
+    return (int)reclaimed;
+}
+
+static void paging_release_pte(u64 pte) {
+    if ((pte & PAGE_PRESENT) && !(pte & PAGE_HUGE)) {
+        u64 phys = pte & ~0xFFFULL;
+        if (phys >= 0x200000) pmm_free_page((void*)phys);
+    } else if (pte & PAGE_ZRAM) {
+        zram_free_slot(ZRAM_PTE_SLOT(pte));
+    }
 }
 
 int paging_unmap_for_process(u64* pml4_ptr, u64 virt_addr) {
@@ -261,8 +455,16 @@ int paging_unmap_for_process(u64* pml4_ptr, u64 virt_addr) {
         pd[pd_idx] = 0;
     } else {
         u64* pt = (u64*)(pd[pd_idx] & ~0xFFFULL);
+        paging_release_pte(pt[pt_idx]);
         pt[pt_idx] = 0;
     }
     __asm__ volatile ("invlpg (%0)" : : "r"(virt_addr) : "memory");
     return 0;
+}
+
+void paging_free_user_range(u64* pml4, u64 virt, u64 pages) {
+    if (!pml4) return;
+    for (u64 i = 0; i < pages; i++) {
+        paging_unmap_for_process(pml4, virt + i * 4096);
+    }
 }

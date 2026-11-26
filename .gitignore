@@ -26,3 +26,9 @@ build/
 *.bak
 *.legacy
 *.gitrestored
+
+# Local linux test binaries
+/tests/linux/busybox
+/tests/linux/ld-linux.so.2
+/tests/linux/libc.so.6
+/tests/linux/*.bin

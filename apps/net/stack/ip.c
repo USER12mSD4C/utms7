@@ -7,13 +7,7 @@
 #include "string.h"
 #include "endian.h"
 
-u16 ip_checksum(u16 *data, int len) {
-    u32 sum = 0;
-    for (int i = 0; i < len / 2; i++) sum += data[i];
-    if (len & 1) sum += *((u8*)data + len - 1);
-    while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
-    return ~sum;
-}
+#include "netutil.h"
 
 int ip_send_packet(u32 dst_ip, u8 proto, u8 *data, int len) {
     u8 dst_mac[6];
@@ -43,18 +37,7 @@ int ip_send_packet(u32 dst_ip, u8 proto, u8 *data, int len) {
     u8 *pkt = malloc(total);
     if (!pkt) return -1;
 
-    ip_hdr_t *ip = (ip_hdr_t*)pkt;
-    ip->ver_ihl = 0x45;
-    ip->tos = 0;
-    ip->total_len = htons(total);
-    ip->id = htons(0x0100);
-    ip->frag_off = 0;
-    ip->ttl = 64;
-    ip->protocol = proto;
-    ip->checksum = 0;
-    ip->src = src_ip;
-    ip->dst = dst_ip;
-    ip->checksum = ip_checksum((u16*)ip, sizeof(ip_hdr_t));
+    net_ip_build_header(pkt, (u32)total, 0x0100, 64, proto, src_ip, dst_ip);
 
     memcpy(pkt + sizeof(ip_hdr_t), data, len);
     net_eth_send(dst_mac, ETHERTYPE_IP, pkt, total);
@@ -64,17 +47,12 @@ int ip_send_packet(u32 dst_ip, u8 proto, u8 *data, int len) {
 
 void ip_handle_packet(u8 *pkt, int len, void (*tcp)(u8*,int,u32,u32),
                       void (*udp)(u8*,int,u32,u32), void (*icmp)(u8*,int,u32,u32)) {
-    if (len < sizeof(ip_hdr_t)) return;
+    u32 local_ip = net_get_ip();
+    if (!net_ip_accept(pkt, (u32)len, local_ip)) return;
     ip_hdr_t *ip = (ip_hdr_t*)pkt;
-    if ((ip->ver_ihl >> 4) != 4) return;
-
-    int hlen = (ip->ver_ihl & 0x0F) * 4;
-    if (hlen < sizeof(ip_hdr_t) || hlen > len) return;
-    u16 total = ntohs(ip->total_len);
-    if (total > len) total = len;
-    if (ip->dst != net_get_ip() && ip->dst != 0xFFFFFFFF) return;
-
-    int dlen = total - hlen;
+    int hlen = (int)net_ip_hlen(pkt);
+    u32 total = net_ip_total_len(pkt);
+    int dlen = (int)total - hlen;
     u8 *data = pkt + hlen;
 
     switch (ip->protocol) {

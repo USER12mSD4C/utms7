@@ -42,6 +42,8 @@ struct vg_used { u16 flags; u16 idx; struct vg_used_elem ring[VG_QUEUE_SIZE]; u1
 
 static volatile u8* vg_common;
 static volatile u8* vg_notify;
+static volatile u8* vg_isr;
+#define VG_AVAIL_F_NO_INTERRUPT 1
 static u32 vg_notify_mult = 4;
 static u16 vg_notify_off_ctrl;
 
@@ -104,6 +106,8 @@ static int vg_find_caps(struct pci_dev* dev) {
                 vg_notify = (volatile u8*)base + off;
                 vg_notify_mult = pci_read_config_dword(dev, ptr + 16);
                 if (vg_notify_mult == 0) vg_notify_mult = 4;
+            } else if (cfg_type == 3) {
+                vg_isr = (volatile u8*)base + off;
             }
         }
         ptr = next;
@@ -120,12 +124,15 @@ static int vg_setup_queue(u16 idx) {
     vg_used = dma_alloc_coherent(NULL, 4096, &vg_used_phys, 0);
     vg_slots = dma_alloc_coherent(NULL, VG_MAX_REQ * VG_SLOT_STRIDE, &vg_slots_phys, 0);
     if (!vg_desc || !vg_avail || !vg_used || !vg_slots) return -1;
+    vg_avail->flags = VG_AVAIL_F_NO_INTERRUPT;
+    __asm__ volatile("" ::: "memory");
     vcw64(VC_Q_DESC, vg_desc_phys);
     vcw64(VC_Q_AVAIL, vg_avail_phys);
     vcw64(VC_Q_USED, vg_used_phys);
     vcw16(VC_Q_ENABLE, 1);
     vg_notify_off_ctrl = vc16(VC_Q_NOTIFY_OFF);
     vg_used_idx = 0;
+    if (vg_isr) { (void)*vg_isr; }
     return 0;
 }
 
@@ -204,6 +211,8 @@ static int vg_ctrl(const void* out, u32 out_len, u32 in_len, void* resp_out) {
         if ((i32)(get_ticks() - deadline) > 0) break;
         __asm__ volatile("pause");
     }
+
+    if (vg_isr) { (void)*vg_isr; }
 
     if (!slot_done[slot]) {
         slot_busy[slot] = 0;

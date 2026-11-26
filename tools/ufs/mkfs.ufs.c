@@ -25,6 +25,26 @@ typedef struct {
     extent_t extents[8]; unsigned int pad[10]; unsigned int checksum;
 } __attribute__((packed)) ufs_inode_t;
 
+static unsigned int ufs_calc_sb_checksum(ufs_superblock_t *sb) {
+    unsigned int *ptr = (unsigned int *)sb;
+    unsigned int sum = 0;
+    unsigned int old = sb->checksum;
+    sb->checksum = 0;
+    for (unsigned int i = 0; i < sizeof(ufs_superblock_t) / 4; i++) sum ^= ptr[i];
+    sb->checksum = old;
+    return sum;
+}
+
+static unsigned int ufs_calc_inode_checksum(ufs_inode_t *in) {
+    unsigned int *ptr = (unsigned int *)in;
+    unsigned int sum = 0;
+    unsigned int old = in->checksum;
+    in->checksum = 0;
+    for (unsigned int i = 0; i < sizeof(ufs_inode_t) / 4; i++) sum ^= ptr[i];
+    in->checksum = old;
+    return sum;
+}
+
 typedef struct {
     unsigned int inode; unsigned char type; unsigned char name_len; unsigned short pad; char name[56];
 } __attribute__((packed)) ufs_dirent_t;
@@ -112,12 +132,14 @@ int main(int argc, char **argv) {
 
     ufs_inode_t root = {0};
     root.mode = 0x4000 | 0755;
+    root.uid = 0; root.gid = 0;
     root.nlink = 2;
     root.atime = root.mtime = root.ctime = time(NULL);
     root.size = 2 * sizeof(ufs_dirent_t);
     root.blocks = 1;
     root.extents[0].start = root_block;
     root.extents[0].len = 1;
+    root.checksum = ufs_calc_inode_checksum(&root);
 
     unsigned int root_ino_block = sb.inode_table_start;
     lseek(fd, root_ino_block * UFS_BLOCK_SIZE, SEEK_SET);
@@ -132,8 +154,14 @@ int main(int argc, char **argv) {
     ents[1].inode = 1; ents[1].type = 2; ents[1].name_len = 2; strcpy(ents[1].name, "..");
     write_block(fd, root_block, block);
 
+    sb.checksum = ufs_calc_sb_checksum(&sb);
     lseek(fd, 0, SEEK_SET);
     if (write(fd, &sb, sizeof(sb)) != sizeof(sb)) { perror("write"); return 1; }
+    if (sb.pad[1] != 0 && sb.pad[1] < total_blocks) {
+        memset(block, 0, UFS_BLOCK_SIZE);
+        memcpy(block, &sb, sizeof(sb));
+        write_block(fd, sb.pad[1], block);
+    }
 
     close(fd);
     printf("Done. Blocks: %u, Inodes: %u\n", total_blocks, inode_count);
