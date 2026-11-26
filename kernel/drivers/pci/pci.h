@@ -48,6 +48,6 @@ int pci_init(void);
 pci_dev_t* pci_find_device(u16 vendor, u16 device);
 void pci_scan_network(void);
 u32 pci_read_config(u8 bus, u8 slot, u8 func, u8 offset);
-void pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value);
+u64 pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value);
 
 #endif
