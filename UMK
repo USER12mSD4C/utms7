@@ -237,7 +237,7 @@ SND = $(B)/kernel/drivers/sound/sound.o
 
 USB = $(B)/kernel/drivers/usb/usb_core.o $(B)/kernel/drivers/usb/usb_hid.o $(B)/kernel/drivers/usb/usb_storage.o $(B)/kernel/drivers/usb/xhci.o
 
-$(B)/kernel/fs/ufs.o: kernel/fs/ufs.w
+$(B)/kernel/fs/%.o: kernel/fs/%.w
 	mkdir -p $(B)/kernel/fs
 	/usr/bin/wand2c $< -fo -o $@
 eoc
