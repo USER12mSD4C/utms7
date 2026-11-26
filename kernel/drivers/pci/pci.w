@@ -27,8 +27,20 @@ fn dev_ptr(u32 i) -> u64 { return(pci_state_ptr() + 4 + (u64)i * DEV_SIZE); }
 fn get_count() -> u32 { return(mem_load_u32(pci_state_ptr())); }
 fn set_count(u32 v) -> u64 { mem_store_u32(pci_state_ptr(), v); return(0); }
 
-extern fn pci_read_config(u8 bus, u8 slot, u8 func, u8 offset) -> u32;
-extern fn pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value) -> u64;
+export fn pci_read_config(u8 bus, u8 slot, u8 func, u8 offset) -> u32 {
+    u32 addr = 0x80000000;
+    addr = addr | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | ((u32)offset & 0xFC);
+    pci_outl(PCI_ADDR, addr);
+    return(pci_inl(PCI_DATA));
+}
+
+export fn pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value) -> u64 {
+    u32 addr = 0x80000000;
+    addr = addr | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | ((u32)offset & 0xFC);
+    pci_outl(PCI_ADDR, addr);
+    pci_outl(PCI_DATA, value);
+    return(0);
+}
 
 export fn pci_scan() -> u32 {
     set_count(0);

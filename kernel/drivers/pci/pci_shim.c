@@ -5,7 +5,7 @@
 
 extern u64 pci_state_ptr(void);
 extern u32 pci_read_config(u8 bus, u8 slot, u8 func, u8 offset);
-extern u64 pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value);
+extern void pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value);
 extern u32 pci_scan(void);
 extern u32 pci_get_count(void);
 extern u32 pci_dev_field(u32 idx, u32 field);
