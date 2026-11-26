@@ -1,6 +1,6 @@
 sc.false
 
-; Evdev ring buffer in Wand. Event: 24 bytes.
+; Evdev ring buffer logic in Wand. State owned by C shim.
 
 const EVDEV_BUF = 256;
 const EVDEV_EVENT_SIZE = 24;

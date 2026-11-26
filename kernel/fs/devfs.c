@@ -24,6 +24,16 @@ typedef struct pending_device {
 
 static pending_device_t *pending_list = NULL;
 
+typedef struct pending_node {
+    char path[64];
+    u32 type;
+    vfs_fs_ops_t *ops;
+    void *private;
+    struct pending_node *next;
+} pending_node_t;
+static pending_node_t *pending_node_list = NULL;
+vfs_node_t* devfs_register_node(const char *path, u32 type, vfs_fs_ops_t *ops, void *private);
+
 static vfs_node_t* devfs_net_dir = NULL;
 static vfs_fs_ops_t devfs_netdev_ops;
 static vfs_node_t* devfs_drm_dir = NULL;
@@ -395,6 +405,12 @@ static int devfs_mount(vfs_node_t** root, const char* dev) {
     vfs_node_t* fb0 = vfs_create_node("fb0", VFS_FILE);
     if (fb0) { fb0->mode=0666; fb0->fs=&devfs_fb0_ops; fb0->parent=n; fb0->next=n->children; n->children=fb0; devfs_fb0_node=fb0; }
 
+    while (pending_node_list) {
+        pending_node_t *pn = pending_node_list;
+        pending_node_list = pn->next;
+        devfs_register_node(pn->path, pn->type, pn->ops, pn->private);
+        kfree(pn);
+    }
     while (pending_list) {
         pending_device_t *pd = pending_list;
         pending_list = pd->next;
@@ -479,10 +495,16 @@ static vfs_node_t* devfs_mkdir_path(const char* path){
 }
 
 vfs_node_t* devfs_register_node(const char *path, u32 type, vfs_fs_ops_t *ops, void *private) {
-    if (!path || !devfs_root_node) return NULL;
+    if (!path) return NULL;
+    if (!devfs_root_node) {
+        pending_node_t *pn = kmalloc(sizeof(pending_node_t));
+        if (!pn) return NULL;
+        strncpy(pn->path, path, 63); pn->path[63]=0;
+        pn->type=type; pn->ops=ops; pn->private=private; pn->next=pending_node_list; pending_node_list=pn;
+        return (vfs_node_t*)1; /* sentinel: queued */
+    }
     const char* name = path; for(const char* p2=path; *p2; p2++) if(*p2=='/') name=p2+1;
     vfs_node_t* parent = devfs_root_node;
-    /* find parent dir */
     char dir[VFS_MAX_NAME]; int di=0; const char* last_slash=NULL;
     for(const char* p2=path; *p2; p2++) if(*p2=='/') last_slash=p2;
     if(last_slash && last_slash!=path){

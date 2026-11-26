@@ -14,7 +14,6 @@ u64 evdev_buf_ptr(void) { return (u64)evdev_buf; }
 u64 evdev_head_ptr(void) { return (u64)&evdev_head; }
 u64 evdev_tail_ptr(void) { return (u64)&evdev_tail; }
 extern i64 evdev_read_events(u64 out_buf, u64 size);
-extern void evdev_push_event(u16 type, u16 code, i32 value);
 
 static int evdev_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
     (void)node; (void)offset;
