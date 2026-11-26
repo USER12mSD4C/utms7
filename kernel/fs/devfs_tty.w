@@ -10,8 +10,8 @@ extern fn mem_store_u64(u64 addr, u64 val) -> u64;
 extern fn devfs_register_node(u64 path, u32 type, u64 ops, u64 priv) -> u64;
 
 u64[20] tty_ops;
-u8[4] tty_name;
-u8[4] p_tty;
+u8[8] tty_name;
+u8[8] p_tty;
 u8[8] p_console;
 u8[256] wbuf;
 
@@ -41,6 +41,8 @@ export fn tty_write(u64 n, u64 buf, u64 size, u64 off) -> i32 {
     return((i32)size);
 }
 
+fn sb(u64 base, u64 i, u8 c) -> u64 { mem_store_u8(base + i, c); return(0); }
+
 fn init_ops(u64 ops, u64 name, u64 read, u64 write) -> u64 {
     for (u64 i = 0; i < 20; i++) { mem_store_u64(ops + i*8, 0); }
     mem_store_u64(ops, name);
@@ -50,9 +52,9 @@ fn init_ops(u64 ops, u64 name, u64 read, u64 write) -> u64 {
 }
 
 export fn devfs_register_tty() -> u64 {
-    tty_name[0]='t'; tty_name[1]='t'; tty_name[2]='y'; tty_name[3]=0;
-    p_tty[0]='t'; p_tty[1]='t'; p_tty[2]='y'; p_tty[3]=0;
-    p_console[0]='c'; p_console[1]='o'; p_console[2]='n'; p_console[3]='s'; p_console[4]='o'; p_console[5]='l'; p_console[6]='e'; p_console[7]=0;
+    sb((u64)tty_name,0,'t'); sb((u64)tty_name,1,'t'); sb((u64)tty_name,2,'y'); sb((u64)tty_name,3,0);
+    sb((u64)p_tty,0,'t'); sb((u64)p_tty,1,'t'); sb((u64)p_tty,2,'y'); sb((u64)p_tty,3,0);
+    sb((u64)p_console,0,'c'); sb((u64)p_console,1,'o'); sb((u64)p_console,2,'n'); sb((u64)p_console,3,'s'); sb((u64)p_console,4,'o'); sb((u64)p_console,5,'l'); sb((u64)p_console,6,'e'); sb((u64)p_console,7,0);
     init_ops((u64)tty_ops, (u64)tty_name, (u64)tty_read, (u64)tty_write);
     devfs_register_node((u64)p_tty, 1, (u64)tty_ops, 0);
     devfs_register_node((u64)p_console, 1, (u64)tty_ops, 0);
