@@ -231,7 +231,7 @@ eoc
 
 GPU = $(B)/kernel/drivers/gpu/drm.o $(B)/kernel/drivers/gpu/i915.o $(B)/kernel/drivers/gpu/gem.o $(B)/kernel/drivers/gpu/gem_backing.o $(B)/kernel/drivers/gpu/drm_caps.o $(B)/kernel/drivers/gpu/drm_uapi.o $(B)/kernel/drivers/gpu/i915_bios.o $(B)/kernel/drivers/gpu/i915_dpll.o $(B)/kernel/drivers/gpu/i915_plane.o $(B)/kernel/drivers/gpu/nouveau.o $(B)/kernel/drivers/gpu/nouveau_detect.o $(B)/kernel/drivers/gpu/amdgpu_detect.o $(B)/kernel/drivers/gpu/amdgpu.o $(B)/kernel/drivers/gpu/amdgpu_fw.o $(B)/kernel/drivers/gpu/amdgpu_gem.o $(B)/kernel/drivers/gpu/amdgpu_compute.o
 
-PCI = $(B)/kernel/drivers/pci/pci.o $(B)/kernel/drivers/pci/pci_shim.o
+PCI = $(B)/kernel/drivers/pci/pci.o $(B)/kernel/drivers/pci/pci_shim.o $(B)/kernel/drivers/pci/pci_io.o
 
 SND = $(B)/kernel/drivers/sound/sound.o
 

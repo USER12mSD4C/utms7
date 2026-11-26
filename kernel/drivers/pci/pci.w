@@ -2,8 +2,8 @@ sc.false
 
 ; PCI config/scan state in Wand. Driver probing stays in C shim (function pointers).
 
-extern fn outl(u16 port, u32 val) -> u64;
-extern fn inl(u16 port) -> u32;
+extern fn pci_outl(u16 port, u32 val) -> u64;
+extern fn pci_inl(u16 port) -> u32;
 extern fn print(u64 s) -> u64;
 extern fn printnum(u32 n) -> u64;
 extern fn printhex(u64 v) -> u64;
@@ -30,15 +30,15 @@ fn set_count(u32 v) -> u64 { mem_store_u32(pci_state_ptr(), v); return(0); }
 export fn pci_read_config(u8 bus, u8 slot, u8 func, u8 offset) -> u32 {
     u32 addr = 0x80000000;
     addr = addr | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | ((u32)offset & 0xFC);
-    outl(PCI_ADDR, addr);
-    return(inl(PCI_DATA));
+    pci_outl(PCI_ADDR, addr);
+    return(pci_inl(PCI_DATA));
 }
 
 export fn pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value) -> u64 {
     u32 addr = 0x80000000;
     addr = addr | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | ((u32)offset & 0xFC);
-    outl(PCI_ADDR, addr);
-    outl(PCI_DATA, value);
+    pci_outl(PCI_ADDR, addr);
+    pci_outl(PCI_DATA, value);
     return(0);
 }
 
