@@ -10,7 +10,9 @@ static net_device_t *netdev_list_head = NULL;
 static int netdev_count_legacy = 0;
 
 extern i32 nd_register(u64 name, u64 dev);
+extern i32 nd_unregister(u64 dev);
 extern u64 nd_get(u64 name);
+extern u32 nd_count(void);
 int netdev_register(net_device_t *dev) {
     if (!dev) return -1;
     if (netdev_find(dev->name)) return -1;
@@ -29,12 +31,12 @@ int netdev_register(net_device_t *dev) {
 int netdev_unregister(net_device_t *dev) {
     if (!dev) return -1;
     net_device_t **pp=&netdev_list_head;
-    while(*pp){ if(*pp==dev){ *pp=dev->next; netdev_count_legacy--; if(dev->rx_ring){kfree(dev->rx_ring); dev->rx_ring=NULL;} char devpath[32]; snprintf(devpath,sizeof(devpath),"/dev/net/%s",dev->name); devfs_unregister_netdev(devpath); return 0; } pp=&(*pp)->next; }
+    while(*pp){ if(*pp==dev){ *pp=dev->next; netdev_count_legacy--; nd_unregister((u64)dev); if(dev->rx_ring){kfree(dev->rx_ring); dev->rx_ring=NULL;} char devpath[32]; snprintf(devpath,sizeof(devpath),"/dev/net/%s",dev->name); devfs_unregister_netdev(devpath); return 0; } pp=&(*pp)->next; }
     return -1;
 }
-net_device_t *netdev_find(const char *name){ net_device_t *d=netdev_list_head; while(d){ if(strcmp(d->name,name)==0) return d; d=d->next; } return NULL; }
+net_device_t *netdev_find(const char *name){ if(!name) return NULL; return (net_device_t*)nd_get((u64)name); }
 net_device_t *netdev_get_first(void){ return netdev_list_head; }
-int netdev_count(void){ return netdev_count_legacy; }
+int netdev_count(void){ return (int)nd_count(); }
 int netdev_send(net_device_t *dev, const u8 *data, u16 len){ if(!dev||!dev->send||!(dev->flags&NETDEV_FLAG_UP)) return -1; int ret=dev->send(dev,data,len); if(ret>=0){dev->tx_packets++; dev->tx_bytes+=len;} else dev->tx_errors++; return ret; }
 void netdev_receive(net_device_t *dev, const u8 *data, u16 len){
     if(!dev||!data||len==0) return; dev->rx_packets++; dev->rx_bytes+=len;

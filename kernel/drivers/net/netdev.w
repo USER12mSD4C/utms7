@@ -61,6 +61,21 @@ export fn nd_register(u64 name, u64 dev) -> i32 {
     return(-1);
 }
 
+export fn nd_unregister(u64 dev) -> i32 {
+    if (dev == 0) { return(-1); }
+    for (u64 i = 0; i < MAX_NETDEV; i++) {
+        if (nd_present(i) != 0) {
+            if (nd_dev_ptr(i) == dev) {
+                set_nd_present(i, 0);
+                nd_set_dev(i, 0);
+                for (u64 j = 0; j < 32; j++) { mem_store_u8(nd_name_ptr(i) + j, 0); }
+                return(0);
+            }
+        }
+    }
+    return(-1);
+}
+
 export fn nd_get(u64 name) -> u64 {
     if (name == 0) { return(0); }
     for (u64 i = 0; i < MAX_NETDEV; i++) {
