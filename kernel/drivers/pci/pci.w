@@ -20,20 +20,21 @@ const MAX_DEVS = 32;
 ; dev layout: bus,slot,func,pad,vendor,device,class,subclass,progif,header,intr,pad,bar[6]=40 bytes
 const DEV_SIZE = 40;
 
-extern fn pci_state_ptr() -> u64; ; [count:u32, pad, devs...]
+u8[1284] pci_state;
+export fn pci_state_ptr() -> u64 { return((u64)pci_state); }
 
 fn dev_ptr(u32 i) -> u64 { return(pci_state_ptr() + 4 + (u64)i * DEV_SIZE); }
 fn get_count() -> u32 { return(mem_load_u32(pci_state_ptr())); }
 fn set_count(u32 v) -> u64 { mem_store_u32(pci_state_ptr(), v); return(0); }
 
-fn pci_read_config(u8 bus, u8 slot, u8 func, u8 offset) -> u32 {
+export fn pci_read_config(u8 bus, u8 slot, u8 func, u8 offset) -> u32 {
     u32 addr = 0x80000000;
     addr = addr | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | ((u32)offset & 0xFC);
     outl(PCI_ADDR, addr);
     return(inl(PCI_DATA));
 }
 
-fn pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value) -> u64 {
+export fn pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value) -> u64 {
     u32 addr = 0x80000000;
     addr = addr | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | ((u32)offset & 0xFC);
     outl(PCI_ADDR, addr);
@@ -41,7 +42,7 @@ fn pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value) -> u64 {
     return(0);
 }
 
-fn pci_scan() -> u32 {
+export fn pci_scan() -> u32 {
     set_count(0);
     for (u32 bus = 0; bus < 256; bus++) {
         for (u32 slot = 0; slot < 32; slot++) {
@@ -82,8 +83,8 @@ fn pci_scan() -> u32 {
     return(get_count());
 }
 
-fn pci_get_count() -> u32 { return(get_count()); }
-fn pci_dev_field(u32 idx, u32 field) -> u32 {
+export fn pci_get_count() -> u32 { return(get_count()); }
+export fn pci_dev_field(u32 idx, u32 field) -> u32 {
     if (idx >= get_count()) { return(0); }
     u64 d = dev_ptr(idx);
     if (field == 0) { return((u32)mem_load_u8(d+0)); }
@@ -97,7 +98,7 @@ fn pci_dev_field(u32 idx, u32 field) -> u32 {
     if (field == 8) { return((u32)mem_load_u8(d+12)); }
     return(0);
 }
-fn pci_dev_bar(u32 idx, u32 bar) -> u32 {
+export fn pci_dev_bar(u32 idx, u32 bar) -> u32 {
     if (idx >= get_count()) { return(0); }
     if (bar >= 6) { return(0); }
     return(mem_load_u32(dev_ptr(idx) + 16 + (u64)bar*4));

@@ -3,8 +3,7 @@
 #include "../../../include/print.h"
 #include "pci.h"
 
-static u8 pci_state[4 + 32*40];
-u64 pci_state_ptr(void){ return (u64)pci_state; }
+extern u64 pci_state_ptr(void);
 extern u32 pci_read_config(u8 bus, u8 slot, u8 func, u8 offset);
 extern void pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value);
 extern u32 pci_scan(void);
