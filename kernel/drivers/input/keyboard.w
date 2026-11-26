@@ -25,7 +25,7 @@ fn kbd_queue(u8 c) -> u64 {
     return(1);
 }
 
-fn kbd_handle_scancode(u8 sc) -> u64 {
+export fn kbd_handle_scancode(u8 sc) -> u64 {
     u64 s = kbd_st();
     u32 e0 = mem_load_u32(s + 20);
     u32 e1 = mem_load_u32(s + 24);

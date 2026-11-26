@@ -21,7 +21,7 @@ extern fn mouse_state_ptr() -> u64;
 
 fn st() -> u64 { return(mouse_state_ptr()); }
 
-fn mouse_wand_reset(u32 w, u32 h, u32 graphic) -> u64 {
+export fn mouse_wand_reset(u32 w, u32 h, u32 graphic) -> u64 {
     u64 s = st();
     mem_store_u32(s+0, w/2); mem_store_u32(s+4, h/2);
     mem_store_u32(s+8,0); mem_store_u32(s+12,0);
@@ -32,7 +32,7 @@ fn mouse_wand_reset(u32 w, u32 h, u32 graphic) -> u64 {
     return(0);
 }
 
-fn mouse_wand_packet(u8 data) -> u64 {
+export fn mouse_wand_packet(u8 data) -> u64 {
     u64 s = st();
     if (mem_load_u32(s+36) == 0) { return(0); }
     u32 cycle = mem_load_u32(s+12);
@@ -73,7 +73,7 @@ fn mouse_wand_packet(u8 data) -> u64 {
     return(0);
 }
 
-fn mouse_wand_inject(i16 dx_i, i16 dy_i, u8 buttons, u32 graphic_w, u32 graphic_h) -> u64 {
+export fn mouse_wand_inject(i16 dx_i, i16 dy_i, u8 buttons, u32 graphic_w, u32 graphic_h) -> u64 {
     u64 s = st();
     u32 present = mem_load_u32(s+36);
     if (present == 0) {
