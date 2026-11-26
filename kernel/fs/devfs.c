@@ -5,6 +5,9 @@
 #include "../../include/udisk.h"
 #include "../drivers/storage/disk.h"
 #include "../drivers/gpu/drm.h"
+#include "../drivers/gpu/i915.h"
+#include "../drivers/gpu/amdgpu.h"
+#include "../drivers/gpu/nouveau.h"
 #include "../drivers/net/netdev.h"
 
 typedef struct {
@@ -23,6 +26,11 @@ static pending_device_t *pending_list = NULL;
 
 static vfs_node_t* devfs_net_dir = NULL;
 static vfs_fs_ops_t devfs_netdev_ops;
+static vfs_node_t* devfs_drm_dir = NULL;
+static vfs_node_t* devfs_drm_card = NULL;
+static vfs_fs_ops_t devfs_drm_ops;
+static vfs_node_t* devfs_fb0_node = NULL;
+static vfs_fs_ops_t devfs_fb0_ops;
 
 static int devfs_attach_netdev(const char *path, void *netdev);
 
@@ -299,13 +307,57 @@ static int devfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
 
 static int devfs_stat(vfs_node_t* node, u64* size, u32* mode, u8* is_dir) {
     if (!node) return -1;
-
     if (size) *size = node->size;
     if (mode) *mode = node->mode;
     if (is_dir) *is_dir = (node->type == VFS_DIR) ? 1 : 0;
-
     return 0;
 }
+
+/* DRM devfs ops */
+extern int drm_ioctl(unsigned int cmd, unsigned long arg);
+extern drm_device_t drm_dev;
+static int devfs_drm_read(vfs_node_t* n, void* b, u64 s, u64 o){ (void)n;(void)b;(void)s;(void)o; return 0; }
+static int devfs_drm_write(vfs_node_t* n, const void* b, u64 s, u64 o){ (void)n;(void)b;(void)o; return (int)s; }
+static vfs_fs_ops_t devfs_drm_ops = { .name="devfs_drm", .read=devfs_drm_read, .write=devfs_drm_write, .stat=devfs_stat };
+
+/* fb0 */
+#define FBIOGET_VSCREENINFO 0x4600
+#define FBIOPUT_VSCREENINFO 0x4601
+#define FBIOGET_FSCREENINFO 0x4602
+#define FBIOPAN_DISPLAY     0x4606
+#define FBIOBLANK           0x4611
+struct fb_fix_screeninfo { char id[16]; unsigned long smem_start; u32 smem_len; u32 type; u32 type_aux; u32 visual; u16 xpanstep,ypanstep,ywrapstep; u32 line_length; unsigned long mmio_start; u32 mmio_len; u32 accel; u16 capabilities; u16 reserved[2]; };
+struct fb_bitfield { u32 offset,length,msb_right; };
+struct fb_var_screeninfo { u32 xres,yres,xres_virtual,yres_virtual,xoffset,yoffset,bits_per_pixel,grayscale; struct fb_bitfield red,green,blue,transp; u32 nonstd,activate,height,width,accel_flags,pixclock,left_margin,right_margin,upper_margin,lower_margin,hsync_len,vsync_len,sync,vmode,rotate,colorspace,reserved[4]; };
+extern int copy_to_user(void* d, const void* s, u64 n);
+extern int copy_from_user(void* d, const void* s, u64 n);
+static int devfs_fb0_ioctl(vfs_node_t* node, unsigned long req, unsigned long arg){
+    (void)node; drm_framebuffer_t* fb=&drm_dev.primary_fb;
+    if(req==FBIOGET_FSCREENINFO){ struct fb_fix_screeninfo fix; memset(&fix,0,sizeof(fix)); strncpy(fix.id,"utms7fb",15); fix.smem_start=(unsigned long)fb->paddr; fix.smem_len=(u32)fb->size; fix.type=0; fix.visual=2; fix.line_length=fb->pitch; if(arg){ if(copy_to_user((void*)arg,&fix,sizeof(fix))!=0) return -14; } return 0; }
+    if(req==FBIOGET_VSCREENINFO||req==FBIOPUT_VSCREENINFO){ struct fb_var_screeninfo var; memset(&var,0,sizeof(var)); var.xres=fb->width; var.yres=fb->height; var.xres_virtual=fb->width; var.yres_virtual=fb->height; var.bits_per_pixel=fb->bpp; var.red.offset=16; var.red.length=8; var.green.offset=8; var.green.length=8; var.blue.offset=0; var.blue.length=8; var.transp.offset=24; var.transp.length=8; if(arg){ if(req==FBIOPUT_VSCREENINFO){ struct fb_var_screeninfo uv; if(copy_from_user(&uv,(void*)arg,sizeof(uv))!=0) return -14; } if(copy_to_user((void*)arg,&var,sizeof(var))!=0) return -14; } return 0; }
+    if(req==FBIOPAN_DISPLAY||req==FBIOBLANK) return 0;
+    return -25;
+}
+static int devfs_fb0_read(vfs_node_t* n, void* buf, u64 size, u64 offset){
+    (void)n; drm_framebuffer_t* fb=&drm_dev.primary_fb;
+    if(!fb->vaddr || offset >= fb->size) return 0;
+    u64 avail = fb->size - offset; if(size > avail) size = avail;
+    memcpy(buf, (u8*)fb->vaddr + offset, size); return (int)size;
+}
+static int devfs_fb0_write(vfs_node_t* n, const void* buf, u64 size, u64 offset){
+    (void)n; drm_framebuffer_t* fb=&drm_dev.primary_fb;
+    if(!fb->vaddr || offset >= fb->size) return 0;
+    u64 avail = fb->size - offset; if(size > avail) size = avail;
+    memcpy((u8*)fb->vaddr + offset, buf, size); return (int)size;
+}
+static int devfs_fb0_stat(vfs_node_t* node, u64* size, u32* mode, u8* is_dir){
+    if(!node) return -1;
+    if(size) *size = drm_dev.primary_fb.size;
+    if(mode) *mode = node->mode;
+    if(is_dir) *is_dir = 0;
+    return 0;
+}
+static vfs_fs_ops_t devfs_fb0_ops = { .name="devfs_fb0", .read=devfs_fb0_read, .write=devfs_fb0_write, .stat=devfs_fb0_stat, .ioctl=devfs_fb0_ioctl };
 
 static int devfs_mount(vfs_node_t** root, const char* dev) {
     (void)dev;
@@ -328,6 +380,20 @@ static int devfs_mount(vfs_node_t** root, const char* dev) {
         n->children = netdir;
         devfs_net_dir = netdir;
     }
+
+    extern void devfs_register_basic_devices(void);
+    extern void devfs_register_tty(void);
+    devfs_register_basic_devices();
+    devfs_register_tty();
+
+    vfs_node_t* dri = vfs_create_node("dri", VFS_DIR);
+    if (dri) {
+        dri->mode=0755; dri->fs=&devfs_ops; dri->parent=n; dri->next=n->children; n->children=dri; devfs_drm_dir=dri;
+        vfs_node_t* card = vfs_create_node("card0", VFS_FILE);
+        if (card) { card->mode=0666; card->fs=&devfs_drm_ops; card->parent=dri; card->next=dri->children; dri->children=card; devfs_drm_card=card; }
+    }
+    vfs_node_t* fb0 = vfs_create_node("fb0", VFS_FILE);
+    if (fb0) { fb0->mode=0666; fb0->fs=&devfs_fb0_ops; fb0->parent=n; fb0->next=n->children; n->children=fb0; devfs_fb0_node=fb0; }
 
     while (pending_list) {
         pending_device_t *pd = pending_list;
@@ -387,6 +453,48 @@ int devfs_register_device(vfs_node_t* node) {
     return 0;
 }
 
+static vfs_node_t* devfs_mkdir_path(const char* path){
+    if(!path || !devfs_root_node) return NULL;
+    vfs_node_t* cur = devfs_root_node;
+    char part[VFS_MAX_NAME]; int pi=0;
+    for(const char* p=path;;p++){
+        char c=*p;
+        if(c=='/'||c==0){
+            if(pi>0){
+                part[pi]=0;
+                vfs_node_t* ch=cur->children; vfs_node_t* found=NULL;
+                while(ch){ if(strcmp(ch->name,part)==0){found=ch;break;} ch=ch->next; }
+                if(!found){
+                    found=vfs_create_node(part,VFS_DIR);
+                    if(!found) return NULL;
+                    found->mode=0755; found->fs=&devfs_ops; found->parent=cur;
+                    found->next=cur->children; cur->children=found;
+                }
+                cur=found; pi=0;
+            }
+            if(c==0) break;
+        } else if(pi < VFS_MAX_NAME-1){ part[pi++]=c; }
+    }
+    return cur;
+}
+
+vfs_node_t* devfs_register_node(const char *path, u32 type, vfs_fs_ops_t *ops, void *private) {
+    if (!path || !devfs_root_node) return NULL;
+    const char* name = path; for(const char* p2=path; *p2; p2++) if(*p2=='/') name=p2+1;
+    vfs_node_t* parent = devfs_root_node;
+    /* find parent dir */
+    char dir[VFS_MAX_NAME]; int di=0; const char* last_slash=NULL;
+    for(const char* p2=path; *p2; p2++) if(*p2=='/') last_slash=p2;
+    if(last_slash && last_slash!=path){
+        for(const char* p2=path; p2<last_slash && di<VFS_MAX_NAME-1; p2++) dir[di++]=*p2;
+        dir[di]=0;
+        vfs_node_t* d = devfs_mkdir_path(dir);
+        if(d) parent=d;
+    }
+    vfs_node_t* node = vfs_create_node(name,type); if(!node) return NULL;
+    node->mode=0666; node->fs=ops?ops:&devfs_ops; node->private=private; node->parent=parent;
+    node->next=parent->children; parent->children=node; return node;
+}
 int devfs_register_netdev(const char *path, void *netdev) {
     if (netdev_count >= 16) return -1;
 
@@ -487,3 +595,6 @@ static vfs_fs_ops_t devfs_netdev_ops = {
     .rename = NULL,
     .format = NULL
 };
+
+int devfs_is_drm_node(const vfs_node_t* node){ return node && node == devfs_drm_card; }
+int devfs_is_fb0_node(const vfs_node_t* node){ return node && node == devfs_fb0_node; }

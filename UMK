@@ -59,6 +59,11 @@ $(B)/kernel/drivers/pci/%.o: kernel/drivers/pci/%.c
 	$(CC) $(KCFLAGS) -c -o $@ $<
 eoc
 
+$(B)/kernel/drivers/usb/%.o: kernel/drivers/usb/%.c
+	mkdir -p $(B)/kernel/drivers/usb
+	$(CC) $(KCFLAGS) -c -o $@ $<
+eoc
+
 $(B)/kernel/drivers/net/%.o: kernel/drivers/net/%.c
 	mkdir -p $(B)/kernel/drivers/net
 	$(CC) $(KCFLAGS) -c -o $@ $<
@@ -111,6 +116,16 @@ $(B)/apps/net/stack/%.o: apps/net/stack/%.c
 	$(CC) $(UCFLAGS) -c -o $@ $<
 eoc
 
+$(B)/apps/net/stack/netutil.o: apps/net/stack/netutil.w
+	mkdir -p $(B)/apps/net/stack
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+
+$(B)/apps/net/stack/dhcp_parse.o: apps/net/stack/dhcp_parse.w
+	mkdir -p $(B)/apps/net/stack
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+
 $(B)/apps/net/netd.o: apps/net/netd.c
 	mkdir -p $(B)/apps/net
 	$(CC) $(UCFLAGS) -c -o $@ $<
@@ -121,22 +136,115 @@ $(B)/apps/net/ping.o: apps/net/ping.c
 	$(CC) $(UCFLAGS) -c -o $@ $<
 eoc
 
+# Wand-native implementations (explicit rules take precedence over .c patterns)
+$(B)/kernel/core/math_ai.o: kernel/core/math_ai.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/core/lz4.o: kernel/core/lz4.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/core/zram.o: kernel/core/zram.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/core/zram_lock.o: kernel/core/zram_lock.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/core/math_fast.o: kernel/core/math_fast.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/core/sched_core.o: kernel/core/sched_core.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/core/sched_policy.o: kernel/core/sched_policy.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/input/evdev.o: kernel/drivers/input/evdev.w
+	mkdir -p $(B)/kernel/drivers/input
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/input/kbdmap.o: kernel/drivers/input/kbdmap.w
+	mkdir -p $(B)/kernel/drivers/input
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/input/keyboard.o: kernel/drivers/input/keyboard.w
+	mkdir -p $(B)/kernel/drivers/input
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/input/mouse.o: kernel/drivers/input/mouse.w
+	mkdir -p $(B)/kernel/drivers/input
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/input/mouse_packet.o: kernel/drivers/input/mouse_packet.w
+	mkdir -p $(B)/kernel/drivers/input
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/net/netdev.o: kernel/drivers/net/netdev.w
+	mkdir -p $(B)/kernel/drivers/net
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/net/netutil.o: kernel/drivers/net/netutil.w
+	mkdir -p $(B)/kernel/drivers/net
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/pci/pci.o: kernel/drivers/pci/pci.w
+	mkdir -p $(B)/kernel/drivers/pci
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/storage/disk.o: kernel/drivers/storage/disk.w
+	mkdir -p $(B)/kernel/drivers/storage
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/storage/gpt_wand.o: kernel/drivers/storage/gpt.w
+	mkdir -p $(B)/kernel/drivers/storage
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/drivers/storage/mbr.o: kernel/drivers/storage/mbr.w
+	mkdir -p $(B)/kernel/drivers/storage
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+
+$(B)/kernel/drivers/sound/%.o: kernel/drivers/sound/%.c
+	mkdir -p $(B)/kernel/drivers/sound
+	$(CC) $(KCFLAGS) -c -o $@ $<
+eoc
+
 # Object groups
 ARCH = $(B)/kernel/arch/x86_64/entry.o $(B)/kernel/arch/x86_64/isr.o $(B)/kernel/arch/x86_64/syscall_asm.o $(B)/kernel/arch/x86_64/gdt_flush.o $(B)/kernel/arch/x86_64/gdt.o $(B)/kernel/arch/x86_64/idt.o $(B)/kernel/arch/x86_64/paging.o $(B)/kernel/arch/x86_64/irq.o
 
-KRN = $(B)/kernel/core/kernel.o $(B)/kernel/core/sched.o $(B)/kernel/core/memory.o $(B)/kernel/core/vfs.o $(B)/kernel/core/unix.o $(B)/kernel/core/panic.o $(B)/kernel/core/kmod.o $(B)/kernel/core/binfmt.o $(B)/kernel/core/elf.o $(B)/kernel/core/syscall.o $(B)/kernel/core/acpi.o
+KRN = $(B)/kernel/core/kernel.o $(B)/kernel/core/sched.o $(B)/kernel/core/memory.o $(B)/kernel/core/lz4.o $(B)/kernel/core/zram.o $(B)/kernel/core/zram_lock.o $(B)/kernel/core/vfs.o $(B)/kernel/core/unix.o $(B)/kernel/core/panic.o $(B)/kernel/core/kmod.o $(B)/kernel/core/binfmt.o $(B)/kernel/core/elf.o $(B)/kernel/core/syscall.o $(B)/kernel/core/acpi.o $(B)/kernel/core/bootinfo.o $(B)/kernel/core/kchan.o $(B)/kernel/core/ai_tensor.o $(B)/kernel/core/math_fast_sys.o $(B)/kernel/core/sched_core.o $(B)/kernel/core/sched_policy.o $(B)/kernel/core/math_fast.o $(B)/kernel/core/math_ai.o $(B)/kernel/core/softf32.o
 
-STR = $(B)/kernel/drivers/storage/disk.o $(B)/kernel/drivers/storage/ahci.o $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(B)/kernel/drivers/storage/udisk.o
+STR = $(B)/kernel/drivers/storage/disk.o $(B)/kernel/drivers/storage/ahci.o $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(B)/kernel/drivers/storage/udisk.o $(B)/kernel/drivers/storage/gpt_wand.o
 
-INP = $(B)/kernel/drivers/input/keyboard.o $(B)/kernel/drivers/input/mouse.o
+INP = $(B)/kernel/drivers/input/keyboard.o $(B)/kernel/drivers/input/mouse.o $(B)/kernel/drivers/input/keyboard_shim.o $(B)/kernel/drivers/input/mouse_shim.o $(B)/kernel/drivers/input/evdev.o $(B)/kernel/drivers/input/evdev_shim.o $(B)/kernel/drivers/input/kbdmap.o $(B)/kernel/drivers/input/mouse_packet.o
 
-GPU = $(B)/kernel/drivers/gpu/drm.o $(B)/kernel/drivers/gpu/i915.o
+$(B)/kernel/drivers/gpu/%.o: kernel/drivers/gpu/%.w
+	mkdir -p $(B)/kernel/drivers/gpu
+	wand2c $< -fo -o $@
+eoc
 
-PCI = $(B)/kernel/drivers/pci/pci.o
+GPU = $(B)/kernel/drivers/gpu/drm.o $(B)/kernel/drivers/gpu/i915.o $(B)/kernel/drivers/gpu/gem.o $(B)/kernel/drivers/gpu/gem_backing.o $(B)/kernel/drivers/gpu/drm_caps.o $(B)/kernel/drivers/gpu/drm_uapi.o $(B)/kernel/drivers/gpu/i915_bios.o $(B)/kernel/drivers/gpu/i915_dpll.o $(B)/kernel/drivers/gpu/i915_plane.o $(B)/kernel/drivers/gpu/nouveau.o $(B)/kernel/drivers/gpu/nouveau_detect.o $(B)/kernel/drivers/gpu/amdgpu_detect.o $(B)/kernel/drivers/gpu/amdgpu.o $(B)/kernel/drivers/gpu/amdgpu_fw.o $(B)/kernel/drivers/gpu/amdgpu_gem.o $(B)/kernel/drivers/gpu/amdgpu_compute.o
 
-FS = $(B)/kernel/fs/ufs.o $(B)/kernel/fs/fat.o $(B)/kernel/fs/fat32.o $(B)/kernel/fs/ext4.o $(B)/kernel/fs/procfs.o $(B)/kernel/fs/devfs.o
+PCI = $(B)/kernel/drivers/pci/pci.o $(B)/kernel/drivers/pci/pci_shim.o
 
-NET = $(B)/kernel/drivers/net/netdev.o $(B)/kernel/drivers/net/e1000.o $(B)/kernel/drivers/net/rtl8139.o
+SND = $(B)/kernel/drivers/sound/sound.o
+
+USB = $(B)/kernel/drivers/usb/usb_core.o $(B)/kernel/drivers/usb/usb_hid.o $(B)/kernel/drivers/usb/usb_storage.o $(B)/kernel/drivers/usb/xhci.o
+
+$(B)/kernel/fs/ufs.o: kernel/fs/ufs.w
+	mkdir -p $(B)/kernel/fs
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+
+FS = $(B)/kernel/fs/ufs.o $(B)/kernel/fs/ufs_shim.o $(B)/kernel/fs/fat.o $(B)/kernel/fs/fat32.o $(B)/kernel/fs/ext4.o $(B)/kernel/fs/procfs.o $(B)/kernel/fs/devfs.o $(B)/kernel/fs/devfs_null.o $(B)/kernel/fs/devfs_tty.o
+
+NET = $(B)/kernel/drivers/net/netdev.o $(B)/kernel/drivers/net/netdev_shim.o $(B)/kernel/drivers/net/netutil.o $(B)/kernel/drivers/net/e1000.o $(B)/kernel/drivers/net/rtl8139.o
 
 LCMP = $(B)/linux_compat/pci.o $(B)/linux_compat/interrupt.o $(B)/linux_compat/dma.o $(B)/linux_compat/virtio_gpu.o
 
@@ -146,7 +254,7 @@ LIBC = $(B)/lib/string.o $(B)/lib/ctype.o $(B)/lib/stdlib.o $(B)/lib/stdio.o $(B
 CRT = $(B)/lib/crt0.o $(LIBC)
 LIB = $(B)/lib/font.o $(B)/lib/zlib.o $(LIBC)
 
-ALL = $(ARCH) $(KRN) $(STR) $(INP) $(GPU) $(PCI) $(FS) $(NET) $(LIB) $(LCMP) $(ADD)
+ALL = $(ARCH) $(KRN) $(STR) $(INP) $(GPU) $(PCI) $(USB) $(SND) $(FS) $(NET) $(LIB) $(LCMP) $(ADD)
 
 # Kernel binary
 $(B)/kernel.bin: $(ALL)
@@ -190,18 +298,18 @@ $(B)/bin/cc.bin: $(B)/apps/cc/main.o $(B)/apps/cc/lexer.o $(B)/apps/cc/parser.o 
 	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/cc/main.o $(B)/apps/cc/lexer.o $(B)/apps/cc/parser.o $(B)/apps/cc/ast.o $(B)/apps/cc/codegen.o $(B)/apps/cc/elf.o
 eoc
 
-$(B)/bin/netd.bin: $(B)/apps/net/netd.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(B)/apps/net/stack/dhcp.o $(B)/apps/net/stack/dns.o $(B)/apps/net/stack/http.o $(B)/apps/net/stack/netconfig.o $(CRT)
+$(B)/bin/netd.bin: $(B)/apps/net/netd.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(B)/apps/net/stack/dhcp.o $(B)/apps/net/stack/dhcp_parse.o $(B)/apps/net/stack/dns.o $(B)/apps/net/stack/http.o $(B)/apps/net/stack/netconfig.o $(B)/apps/net/stack/netutil.o $(CRT)
 	mkdir -p $(B)/bin
-	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/net/netd.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(B)/apps/net/stack/dhcp.o $(B)/apps/net/stack/dns.o $(B)/apps/net/stack/http.o $(B)/apps/net/stack/netconfig.o
+	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/net/netd.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(B)/apps/net/stack/dhcp.o $(B)/apps/net/stack/dhcp_parse.o $(B)/apps/net/stack/dns.o $(B)/apps/net/stack/http.o $(B)/apps/net/stack/netconfig.o $(B)/apps/net/stack/netutil.o
 eoc
 
-$(B)/bin/ping.bin: $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(CRT)
+$(B)/bin/ping.bin: $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(B)/apps/net/stack/netutil.o $(CRT)
 	mkdir -p $(B)/bin
-	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o
+	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/stack/arp.o $(B)/apps/net/stack/ip.o $(B)/apps/net/stack/icmp.o $(B)/apps/net/stack/tcp.o $(B)/apps/net/stack/udp.o $(B)/apps/net/stack/netutil.o
 eoc
 
 # All binaries
-BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/rm.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/rmdir.bin $(B)/bin/hex.bin $(B)/bin/editor.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/cc.bin $(B)/bin/netd.bin $(B)/bin/ping.bin
+BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/hex.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/cc.bin $(B)/bin/netd.bin $(B)/bin/ping.bin
 
 # Modules
 kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o
@@ -228,14 +336,11 @@ iso: $(B)/kernel.bin $(BINS) kom
 	cp $(B)/bin/ls.bin iso/modules/ls.bin
 	cp $(B)/bin/mkdir.bin iso/modules/mkdir.bin
 	cp $(B)/bin/touch.bin iso/modules/touch.bin
-	cp $(B)/bin/rm.bin iso/modules/rm.bin
 	cp $(B)/bin/cat.bin iso/modules/cat.bin
 	cp $(B)/bin/cp.bin iso/modules/cp.bin
 	cp $(B)/bin/mk.bin iso/modules/mk.bin
-	cp $(B)/bin/rmdir.bin iso/modules/rmdir.bin
 	cp $(B)/bin/test_libc.bin iso/modules/test_libc.bin
 	cp $(B)/bin/hex.bin iso/modules/hex.bin
-	cp $(B)/bin/editor.bin iso/modules/editor.bin
 	cp $(B)/bin/chroot.bin iso/modules/chroot.bin
 	cp $(B)/bin/netd.bin iso/modules/netd.bin
 	cp $(B)/bin/ping.bin iso/modules/ping.bin
@@ -255,13 +360,11 @@ iso: $(B)/kernel.bin $(BINS) kom
 	sh -c 'echo "    module2 /modules/ls.bin ls" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/mkdir.bin mkdir" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/touch.bin touch" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/rm.bin rm" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/cat.bin cat" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/cp.bin cp" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/mk.bin mk" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/test_libc.bin test_libc" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/hex.bin hex" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/editor.bin editor" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/chroot.bin chroot" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/netd.bin netd" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/ping.bin ping" >> iso/boot/grub/grub.cfg'
@@ -288,11 +391,11 @@ build:
 	call $(B)/bin/ls.bin
 	call $(B)/bin/mkdir.bin
 	call $(B)/bin/touch.bin
-	call $(B)/bin/rm.bin
+	call
 	call $(B)/bin/cat.bin
 	call $(B)/bin/cp.bin
 	call $(B)/bin/mk.bin
-	call $(B)/bin/rmdir.bin
+	call
 	call $(B)/bin/chroot.bin
 	call kom
 	echo " BUILD COMPLETE "

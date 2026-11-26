@@ -14,3 +14,15 @@ tools/ufs/mkfs.ufs
 ufs.mod.c
 iso
 .umk_cache
+
+# Local build config & generated artifacts
+.config
+build/
+
+# Roadmaps / notes / docs (not code)
+*.md
+
+# Reference / backup sources
+*.bak
+*.legacy
+*.gitrestored
