@@ -2375,7 +2375,7 @@ static long sys_readlinkat(trap_frame_t* frame, long dirfd, long path, long buf,
     if ((u64)bufsiz > 4096) bufsiz = 4096;
     char full[512];
     const char *use = p_buf;
-    if (p_buf[0] == ' ' && dirfd != -100) {
+    if (p_buf[0] == '\\0' && dirfd != -100) {
         /* AT_EMPTY_PATH-ish best-effort: /proc/self/fd/dirfd */
         snprintf(full, sizeof(full), "/proc/self/fd/%ld", dirfd);
         use = full;
@@ -2690,7 +2690,8 @@ static long sys_fcntl(trap_frame_t* frame, long fd, long cmd, long arg, long a4,
         for(int i=start;i<MAX_FDS;i++) if(!p->fds[i].used){ p->fds[i]=p->fds[fd]; p->fds[i].used=1; p->fds[i].flags |= O_CLOEXEC; return i; }
         return -24;
     }
-    if (cmd == 1 || cmd == 2) return 0; /* F_GETFD/F_SETFD */
+    if (cmd == 1) return (p->fds[fd].flags & O_CLOEXEC) ? 1 : 0; /* F_GETFD */
+    if (cmd == 2) { if (arg & 1) p->fds[fd].flags |= O_CLOEXEC; else p->fds[fd].flags &= ~O_CLOEXEC; return 0; } /* F_SETFD */
     if (cmd == 7 || cmd == 8 || cmd == 9) return 0; /* F_GETLK/F_SETLK/F_SETLKW stubs */
     return 0;
 }
