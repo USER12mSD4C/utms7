@@ -2063,12 +2063,32 @@ static long sys_openat2(trap_frame_t* f,long dirfd,long path,long how,long size,
     return sys_openat(f,dirfd,path,(long)h[0],(long)h[1],0,0);
 }
 static long sys_close_range(trap_frame_t* f,long first,long last,long flags,long a4,long a5,long a6){
-    (void)f;(void)flags;(void)a4;(void)a5;(void)a6;
+    (void)f;(void)a4;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -1;
+    if (flags != 0) return -22;
     if (first<0) return -22; if (last<first) return -22;
     if (last>=MAX_FDS) last=MAX_FDS-1;
-    for(long fd=first; fd<=last; fd++) sys_close(f,fd,0,0,0,0,0);
+    for(long fd=first; fd<=last; fd++) if(p->fds[fd].used) sys_close(f,fd,0,0,0,0,0);
     return 0;
+}
+static long sys_waitid(trap_frame_t* f,long which,long pid,long infop,long options,long rusage,long a6){
+    (void)f;(void)rusage;(void)a6;
+    /* Minimal: support P_PID/P_ALL via waitpid behavior; no siginfo fill. */
+    int st=0; int id=(int)pid; int opt=(int)options;
+    if (which==0) { /* P_ALL */ id=-1; }
+    else if (which==1) { /* P_PID */ /* id as-is */ }
+    else if (which==2) { /* P_PGID */ id = -id; }
+    else return -22;
+    int r=sched_waitpid(id,&st,opt);
+    if (r>0 && infop && is_user_pointer((void*)infop)) {
+        /* zero siginfo_t best-effort */
+        u8 z[128]; memset(z,0,sizeof(z));
+        /* si_pid at offset 16 on x86_64 linux siginfo_t, si_status at 24 - best-effort */
+        u32 pidv=(u32)r; int stv=((st&0xff)<<8);
+        if (sizeof(z)>=28){ memcpy(z+16,&pidv,4); memcpy(z+24,&stv,4); }
+        copy_to_user((void*)infop,z,sizeof(z));
+    }
+    return r<0 ? r : 0;
 }
 static long sys_execveat(trap_frame_t* f,long dirfd,long path,long argv,long envp,long flags,long a6){
     (void)flags;(void)a6;
@@ -2191,12 +2211,12 @@ struct sys_pollfd {
 
 static long sys_poll(trap_frame_t* frame, long fds, long nfds, long timeout, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
-    if (!is_user_pointer((void*)fds)) return -1;
+    if (nfds > 0 && !is_user_pointer((void*)fds)) return -14;
     process_t* p = sched_current();
     struct sys_pollfd kfds[32];
     if (nfds > 32) nfds = 32;
-    if (nfds < 0) return -1;
-    if (copy_from_user(kfds, (void*)fds, nfds * sizeof(struct sys_pollfd)) != 0) return -1;
+    if (nfds < 0) return -22;
+    if (nfds > 0 && copy_from_user(kfds, (void*)fds, nfds * sizeof(struct sys_pollfd)) != 0) return -14;
     for (int pass=0; pass<2; pass++) {
         int ready = 0;
         for (int i = 0; i < nfds; i++) {
@@ -2207,20 +2227,37 @@ static long sys_poll(trap_frame_t* frame, long fds, long nfds, long timeout, lon
                 if (p->fds[fd].type == 6) { int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if((kfds[i].events&1) && pi>=0&&pi<MAX_PIPES && (kpipes[pi].r!=kpipes[pi].w || kpipes[pi].writers==0)){kfds[i].revents|=1; ready++;} continue; }
                 if (p->fds[fd].type == 7) { if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 9) { if((kfds[i].events&1) && p->fds[fd].pos!=0){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
+                if (p->fds[fd].type == 10){ if(kfds[i].events&1){kfds[i].revents|=1; ready++;} continue; }
                 if (p->fds[fd].type == FD_TYPE_KCHAN) { short re=0; if(kchan_poll_fd(p, fd, kfds[i].events, &re)){kfds[i].revents=re; ready++;} continue; }
+                if ((p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) && p->fds[fd].data.vnode) {
+                    if (kfds[i].events & 1) { kfds[i].revents |= 1; ready++; }
+                    if (kfds[i].events & 4) { kfds[i].revents |= 4; ready++; }
+                    continue;
+                }
             }
             if (fd == 0 && (kfds[i].events & 1) && keyboard_data_ready()) { kfds[i].revents |= 1; ready++; }
             if ((fd == 1 || fd == 2) && (kfds[i].events & 4)) { kfds[i].revents |= 4; ready++; }
         }
         if (ready > 0 || timeout == 0 || pass == 1) {
-            if (copy_to_user((void*)fds, kfds, nfds * sizeof(struct sys_pollfd)) != 0) return -1;
+            if (nfds > 0 && copy_to_user((void*)fds, kfds, nfds * sizeof(struct sys_pollfd)) != 0) return -14;
             return ready;
         }
         int sleep_ms = (timeout > 10) ? 10 : (timeout > 0 ? (int)timeout : 1);
         sched_sleep(sleep_ms);
     }
-    if (copy_to_user((void*)fds, kfds, nfds * sizeof(struct sys_pollfd)) != 0) return -1;
+    if (nfds > 0 && copy_to_user((void*)fds, kfds, nfds * sizeof(struct sys_pollfd)) != 0) return -14;
     return 0;
+}
+
+static long sys_ppoll(trap_frame_t* frame, long fds, long nfds, long tsp, long sigmask, long sigsetsize, long a6) {
+    (void)sigmask; (void)sigsetsize; (void)a6;
+    long timeout = -1;
+    if (tsp && is_user_pointer((void*)tsp)) {
+        long ts[2] = {0,0};
+        if (copy_from_user(ts, (void*)tsp, sizeof(ts)) != 0) return -14;
+        timeout = ts[0] * 1000 + ts[1] / 1000000;
+    }
+    return sys_poll(frame, fds, nfds, timeout, 0, 0, 0);
 }
 
 static long sys_bind(trap_frame_t* frame, long fd, long addr, long addrlen, long a4, long a5, long a6) {
@@ -2657,6 +2694,7 @@ int syscall_init(void) {
     syscall_table[SYS_socket] = sys_socket;
     syscall_table[SYS_connect] = sys_connect;
     syscall_table[SYS_accept] = sys_accept;
+    syscall_table[SYS_accept4] = sys_accept; /* flags ignored best-effort */
     syscall_table[SYS_sendto] = sys_send;
     syscall_table[SYS_recvfrom] = sys_recv;
     syscall_table[SYS_bind] = sys_bind;
@@ -2758,7 +2796,9 @@ int syscall_init(void) {
     syscall_table[318] = sys_getrandom;
     syscall_table[SYS_prlimit64]       = sys_prlimit64;
     syscall_table[SYS_execveat]        = sys_execveat;
-    syscall_table[436] = sys_close_range;
+    syscall_table[SYS_close_range] = sys_close_range;
+    syscall_table[SYS_openat2] = sys_openat2;
+    syscall_table[SYS_waitid] = sys_waitid;
     syscall_table[437] = sys_openat2;
     syscall_table[SYS_statx]           = sys_statx;
     syscall_table[40] = sys_sendfile;
@@ -2790,7 +2830,8 @@ int syscall_init(void) {
     syscall_table[273] = sys_stub_zero; /* compat */
     syscall_table[218] = sys_stub_zero; /* compat */
     syscall_table[274] = sys_stub_zero; /* compat */
-    syscall_table[271] = sys_poll; /* ppoll */
+    syscall_table[SYS_ppoll] = sys_ppoll;
+    syscall_table[SYS_pselect6] = sys_enosys; /* TODO: proper fd_set translation */
     syscall_table[72]  = sys_stub_zero; /* fcntl? no, fcntl exists at SYS_fcntl; 72 is fcntl linux */
     syscall_table[73]  = sys_stub_zero; /* flock */
     syscall_table[280] = sys_stub_zero; /* utimensat best-effort */
@@ -2800,8 +2841,7 @@ int syscall_init(void) {
     syscall_table[281] = sys_epoll_pwait;
     syscall_table[284] = sys_eventfd2; /* eventfd */
     syscall_table[290] = sys_eventfd2; /* eventfd2 */
-    syscall_table[53]  = sys_enosys; /* socketpair - maybe later */
-    syscall_table[288] = sys_enosys; /* accept4 */
+    syscall_table[SYS_socketpair]  = sys_enosys; /* TODO */
     
     syscall_table[SYS_madvise]         = sys_stub_zero;
     syscall_table[321] = sys_enosys; /* bpf */

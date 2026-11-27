@@ -81,6 +81,20 @@
 #define SYS_memfd_create    319
 #define SYS_execveat        322
 #define SYS_statx           332
+#define SYS_readlinkat      267
+#define SYS_ppoll           271
+#define SYS_pselect6        270
+#define SYS_faccessat       269
+#define SYS_faccessat2      439
+#define SYS_openat2         437
+#define SYS_close_range     436
+#define SYS_pidfd_open      434
+#define SYS_pidfd_send_signal 424
+#define SYS_waitid          247
+#define SYS_socketpair      53
+#define SYS_accept4         288
+#define SYS_rseq            334
+#define SYS_madvise         28
 
 /* UTMS-specific syscalls: moved to 1000+ to avoid colliding with Linux
  * prlimit64(302), getrandom(318), memfd_create(319), bpf(321), execveat(322). */
