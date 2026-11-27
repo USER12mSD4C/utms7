@@ -84,11 +84,10 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
             if (n > 0) len += n;
             break;
         }
-        case 5: /* mounts */ {
-            extern void vfs_list_mounts(char* buf, int max);
-            if (len == 0) { /* fallback */
-                len = snprintf(tmp, sizeof(tmp), "ramfs / ramfs rw 0 0\n");
-            }
+        case 5: { /* mounts */
+            extern int vfs_list_mounts(char* buf, int max);
+            len = vfs_list_mounts(tmp, (int)sizeof(tmp));
+            if (len <= 0) len = snprintf(tmp, sizeof(tmp), "ramfs / ramfs rw 0 0\n");
             break;
         }
         case 6: { /* self/maps */ 

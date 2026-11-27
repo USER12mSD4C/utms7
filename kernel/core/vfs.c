@@ -968,8 +968,25 @@ int vfs_block_write(vfs_node_t* node, const void* buf, u64 size, u64 offset) {
     return node->fs->write(node, buf, size, offset);
 }
 
-
 int vfs_ioctl(vfs_node_t* node, unsigned long req, unsigned long arg) {
     if (!node || !node->fs || !node->fs->ioctl) return -1;
     return node->fs->ioctl(node, req, arg);
+}
+
+int vfs_list_mounts(char *buf, int max) {
+    if (!buf || max <= 0) return 0;
+    int len = 0;
+    for (int i = 0; i < VFS_MAX_MOUNTS && len < max - 1; i++) {
+        if (!mounts[i].used) continue;
+        const char *path = mounts[i].path[0] ? mounts[i].path : "/";
+        const char *type = (mounts[i].fs && mounts[i].fs->name) ? mounts[i].fs->name : "unknown";
+        char line[192];
+        int n = snprintf(line, sizeof(line), "%s %s %s rw 0 0\n", type, path, type);
+        if (n <= 0) continue;
+        if (n > max - 1 - len) n = max - 1 - len;
+        memcpy(buf + len, line, n);
+        len += n;
+    }
+    if (len < max) buf[len] = '\0';
+    return len;
 }
