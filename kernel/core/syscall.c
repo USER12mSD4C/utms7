@@ -2372,32 +2372,29 @@ static long sys_readlinkat(trap_frame_t* frame, long dirfd, long path, long buf,
     (void)frame; (void)a5; (void)a6;
     char p_buf[256];
     if (copy_string_from_user(p_buf, (const char*)path, 255) != 0) return -14;
+    if ((u64)bufsiz > 4096) bufsiz = 4096;
     char full[512];
-    const char* use = p_buf;
-    if (p_buf[0] != '/' && dirfd != -100) {
+    const char *use = p_buf;
+    if (p_buf[0] == ' ' && dirfd != -100) {
+        /* AT_EMPTY_PATH-ish best-effort: /proc/self/fd/dirfd */
+        snprintf(full, sizeof(full), "/proc/self/fd/%ld", dirfd);
+        use = full;
+    } else if (p_buf[0] != '/' && dirfd != -100) {
         int rr = resolve_dirfd_path(dirfd, p_buf, full, sizeof(full));
         if (rr != 0) return rr;
-        /* sys_readlink expects user pointer; pass kernel buffer via temp copy path by calling vfs directly below */
+        use = full;
     }
-    if (p_buf[0] == '/' || dirfd == -100) {
-        return sys_readlink(frame, path, buf, bufsiz, 0,0,0);
-    }
-    /* resolved full path - handle /proc/self/exe and vfs_readlink */
     process_t* p = sched_current();
     if (p) {
         char selfexe[32]; snprintf(selfexe,sizeof(selfexe),"/proc/%d/exe",(int)p->pid);
-        if (strcmp(full, "/proc/self/exe") == 0 || strcmp(full, selfexe) == 0) {
+        if (strcmp(use, "/proc/self/exe") == 0 || strcmp(use, selfexe) == 0) {
             const char* name = p->name[0] ? p->name : "/init";
-            char abs[256];
-            if (name[0]=='/') { strncpy(abs,name,255); abs[255]=0; }
-            else { abs[0]='/'; strncpy(abs+1,name,254); abs[255]=0; }
-            u64 n=strlen(abs); if(n>(u64)bufsiz) n=(u64)bufsiz;
-            if (copy_to_user((void*)buf,abs,n)!=0) return -14;
-            return (long)n;
+            char abs[256]; if (name[0]=='/') { strncpy(abs,name,255); abs[255]=0; } else { abs[0]='/'; strncpy(abs+1,name,254); abs[255]=0; }
+            u64 n=strlen(abs); if(n>(u64)bufsiz) n=(u64)bufsiz; if(copy_to_user((void*)buf,abs,n)!=0) return -14; return (long)n;
         }
     }
     char k_buf[256];
-    int res = vfs_readlink(full, k_buf, 256);
+    int res = vfs_readlink(use, k_buf, 256);
     if (res < 0) return -2;
     if ((u64)res > (u64)bufsiz) res = (int)bufsiz;
     if (copy_to_user((void*)buf, k_buf, (u64)res) != 0) return -14;
