@@ -669,6 +669,8 @@ vfs_node_t* vfs_open(const char* path, int flags, int mode) {
     return new_node;
 }
 
+void vfs_retain(vfs_node_t* node) { if (node) node->refcount++; }
+
 int vfs_close(vfs_node_t* node) {
     if (!node) return -1;
     if (node->refcount > 0) node->refcount--;

@@ -484,7 +484,18 @@ static long sys_open(trap_frame_t* frame, long path, long flags, long mode, long
     }
     if (fd == -1) return -24;
     int f = (int)flags;
-    vfs_node_t* node = vfs_open(path_buf, (f & ~0x80000), (int)mode); /* mask O_CLOEXEC */
+    /* /dev/fd/N special-case */
+    if (strncmp(path_buf, "/dev/fd/", 8) == 0) {
+        int tfd = 0; int ok=1;
+        for (int i=8; path_buf[i]; i++) { if(path_buf[i]<'0'||path_buf[i]>'9'){ok=0;break;} tfd=tfd*10+(path_buf[i]-'0'); }
+        if (ok && tfd>=0 && tfd<MAX_FDS && p->fds[tfd].used) {
+            p->fds[fd] = p->fds[tfd];
+            p->fds[fd].flags = f;
+            if (p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) vfs_retain(p->fds[fd].data.vnode);
+            return fd;
+        }
+    }
+    vfs_node_t* node = vfs_open(path_buf, (f & ~O_CLOEXEC), (int)mode);
     if (!node) return -2;
     if ((f & 0x10000) && node->type != VFS_DIR) { /* O_DIRECTORY */
         vfs_close(node); return -20;
@@ -2033,31 +2044,32 @@ static long sys_fork(trap_frame_t* frame, long a1, long a2, long a3, long a4, lo
 static long sys_dup(trap_frame_t* frame, long oldfd, long a2, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
-    if (!p || oldfd < 0 || oldfd >= 32 || !p->fds[oldfd].used) return -1;
-
-    int newfd = -1;
-    for (int i = 0; i < 32; i++) {
+    if (!p || oldfd < 0 || oldfd >= MAX_FDS || !p->fds[oldfd].used) return -9;
+    for (int i = 0; i < MAX_FDS; i++) {
         if (!p->fds[i].used) {
-            newfd = i;
-            break;
+            p->fds[i] = p->fds[oldfd];
+            p->fds[i].used = 1;
+            p->fds[i].flags &= ~O_CLOEXEC;
+            if ((p->fds[i].type == FD_TYPE_FILE || p->fds[i].type == FD_TYPE_DRM) && p->fds[i].data.vnode)
+                vfs_retain(p->fds[i].data.vnode);
+            return i;
         }
     }
-    if (newfd == -1) return -1;
-
-    p->fds[newfd] = p->fds[oldfd];
-    return newfd;
+    return -24;
 }
 
 static long sys_dup2(trap_frame_t* frame, long oldfd, long newfd, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
-    if (!p || oldfd < 0 || oldfd >= 32 || !p->fds[oldfd].used) return -1;
-    if (newfd < 0 || newfd >= 32) return -1;
-
+    if (!p || oldfd < 0 || oldfd >= MAX_FDS || !p->fds[oldfd].used) return -9;
+    if (newfd < 0 || newfd >= MAX_FDS) return -9;
     if (oldfd == newfd) return newfd;
-
+    if (p->fds[newfd].used) sys_close(frame, newfd, 0, 0, 0, 0, 0);
     p->fds[newfd] = p->fds[oldfd];
     p->fds[newfd].used = 1;
+    p->fds[newfd].flags &= ~O_CLOEXEC;
+    if ((p->fds[newfd].type == FD_TYPE_FILE || p->fds[newfd].type == FD_TYPE_DRM) && p->fds[newfd].data.vnode)
+        vfs_retain(p->fds[newfd].data.vnode);
     return newfd;
 }
 
@@ -2200,8 +2212,19 @@ static long sys_writev(trap_frame_t* frame, long fd, long iov, long iovcnt, long
 }
 
 static long sys_dup3(trap_frame_t* frame, long oldfd, long newfd, long flags, long a4, long a5, long a6) {
-    (void)frame; (void)flags; (void)a4; (void)a5; (void)a6;
-    return sys_dup2(frame, oldfd, newfd, 0, 0, 0, 0);
+    (void)frame; (void)a4; (void)a5; (void)a6;
+    if (oldfd == newfd) return -22;
+    if (flags & ~O_CLOEXEC) return -22;
+    process_t* p=sched_current();
+    if(!p || oldfd<0 || oldfd>=MAX_FDS || !p->fds[oldfd].used) return -9;
+    if(newfd<0 || newfd>=MAX_FDS) return -9;
+    if(p->fds[newfd].used) sys_close(frame, newfd, 0, 0, 0, 0, 0);
+    p->fds[newfd]=p->fds[oldfd];
+    p->fds[newfd].used=1;
+    p->fds[newfd].flags = (p->fds[newfd].flags & ~O_CLOEXEC) | ((int)flags & O_CLOEXEC);
+    if ((p->fds[newfd].type == FD_TYPE_FILE || p->fds[newfd].type == FD_TYPE_DRM) && p->fds[newfd].data.vnode)
+        vfs_retain(p->fds[newfd].data.vnode);
+    return newfd;
 }
 
 static long sys_clear(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {

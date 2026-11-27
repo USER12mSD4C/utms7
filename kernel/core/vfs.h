@@ -100,6 +100,7 @@ int vfs_mount_fs(const char* fstype, const char* dev, const char* mountpoint);
 int vfs_unmount(const char* mountpoint);
 vfs_node_t* vfs_open(const char* path, int flags, int mode);
 int vfs_close(vfs_node_t* node);
+void vfs_retain(vfs_node_t* node);
 int vfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset);
 int vfs_write(vfs_node_t* node, const void* buf, u64 size, u64 offset);
 int vfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count);
