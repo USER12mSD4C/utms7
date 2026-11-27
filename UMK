@@ -153,6 +153,10 @@ $(B)/kernel/core/zram_lock.o: kernel/core/zram_lock.w
 	mkdir -p $(B)/kernel/core
 	/usr/bin/wand2c $< -fo -o $@
 eoc
+$(B)/kernel/core/wexp.o: kernel/core/wexp.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
 $(B)/kernel/core/math_fast.o: kernel/core/math_fast.w
 	mkdir -p $(B)/kernel/core
 	/usr/bin/wand2c $< -fo -o $@
