@@ -54,6 +54,7 @@ export fn fatsmoke_run() -> i32 {
         u8* name = (u8*)(e + 19);
         uz_puts("ENT:"); uz_puts(name); uz_puts("\n");
         if (strcmp(name, "HELLO.TXT") == 0) { seen = 1; }
+        if (strcmp(name, "hello.txt") == 0) { seen = 1; }
     }
     closedir(d);
     if (seen == 0) { uz_puts("[WARN] HELLO.TXT not in readdir\n"); } else { ok("readdir"); }

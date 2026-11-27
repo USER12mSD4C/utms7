@@ -77,7 +77,7 @@ const ICE_DIRTY = 8;
 const ICE_VALID = 10;
 const ICE_SIZEOF = 12;
 
-const JOURNAL_MAGIC = 0x4A524E4C; /* JRNL */
+const JOURNAL_MAGIC = 0x4A524E4C; // JRNL
 const JH_MAGIC = 0;
 const JH_SEQ = 4;
 const JH_TYPE = 8;

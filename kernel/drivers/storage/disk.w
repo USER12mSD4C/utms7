@@ -1,9 +1,9 @@
 sc.false
 
-; Disk driver state/dispatch in Wand. AHCI and USB storage backends.
+// Disk driver state/dispatch in Wand. AHCI and USB storage backends.
 
 const DISK_MAX = 8;
-const DISK_REC = 64; ; present(4) + port(4) + sectors(8) + model[40] + type(1) + usb_idx(1) + pad
+const DISK_REC = 64; // present(4)+port(4)+sectors(8)+model[40]+type(1)+usb_idx(1)+pad
 u8[516] disk_state;
 export fn disk_state_ptr() -> u64 { return((u64)disk_state); }
 extern fn mem_load_u32(u64 addr) -> u32;
@@ -77,6 +77,13 @@ export fn usb_storage_register_disk(u64 idx, u64 sec, u64 model) -> i32 {
 
 export fn disk_get_sectors(u8 drive) -> u64 {
     i32 i = (i32)drive - 0x80;
+    if (i < 0) { return(0); }
+    if (i >= DISK_MAX) { return(0); }
+    if (present((u64)i) == 0) { return(0); }
+    return(sectors((u64)i));
+}
+
+export fn disk_get_sectors_by_index(i32 i) -> u64 {
     if (i < 0) { return(0); }
     if (i >= DISK_MAX) { return(0); }
     if (present((u64)i) == 0) { return(0); }
