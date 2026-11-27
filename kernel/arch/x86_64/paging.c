@@ -266,7 +266,6 @@ u64* copy_address_space(u64* src_pml4) {
         if (!(src_pml4[i] & PAGE_PRESENT)) continue;
         u64* pdpt = (u64*)(src_pml4[i] & ~0xFFFULL);
         for (int j = 0; j < 512; j++) {
-            if (i == 0 && (j == 0 || j == 3)) continue;
             if (!(pdpt[j] & PAGE_PRESENT)) continue;
             u64* pd = (u64*)(pdpt[j] & ~0xFFFULL);
             for (int k = 0; k < 512; k++) {
@@ -315,7 +314,6 @@ void free_address_space(u64* pml4_ptr) {
         if (!(pml4_ptr[i] & PAGE_PRESENT)) continue;
         u64* pdpt = (u64*)(pml4_ptr[i] & ~0xFFFULL);
         for (int j = 0; j < 512; j++) {
-            if (i == 0 && (j == 0 || j == 3)) continue;
             if (!(pdpt[j] & PAGE_PRESENT)) continue;
             u64* pd = (u64*)(pdpt[j] & ~0xFFFULL);
             for (int k = 0; k < 512; k++) {
