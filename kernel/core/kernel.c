@@ -141,7 +141,7 @@ void multiboot_modules_to_ramfs(void) {
 
             const char* name = cmdline;
             /* If cmdline contains '/', treat it as an install path (relative or absolute).
-             * Otherwise, fall back to basename for legacy module2 cmdlines like "init". */
+             * Otherwise, place legacy module2 cmdlines like "init" into /modules/<name>.bin. */
             char path[256];
             if (strchr(name, '/')) {
                 if (name[0] == '/') snprintf(path, sizeof(path), "%s", name);
@@ -153,7 +153,10 @@ void multiboot_modules_to_ramfs(void) {
                     ptr += (tag_size + 7) & ~7;
                     continue;
                 }
-                snprintf(path, sizeof(path), "/%s", name);
+                const char* dot = strrchr(name, '.');
+                if (dot) snprintf(path, sizeof(path), "/modules/%s", name);
+                else snprintf(path, sizeof(path), "/modules/%s.bin", name);
+                /* also expose as /<name> for legacy init lookup */
             }
 
             /* create parent dirs */
@@ -170,6 +173,18 @@ void multiboot_modules_to_ramfs(void) {
             if (node) {
                 vfs_write(node, (void*)mod_start, mod_end - mod_start, 0);
                 vfs_close(node);
+            }
+            if (path[0] && strncmp(path, "/modules/", 9) == 0) {
+                const char* bname = strrchr(path, '/'); bname = bname ? bname + 1 : path;
+                char ap[256]; snprintf(ap, sizeof(ap), "/%s", bname);
+                node = vfs_open(ap, 0x40 | 0x200, 0644);
+                if (node) { vfs_write(node, (void*)mod_start, mod_end - mod_start, 0); vfs_close(node); }
+                char* dot = strrchr(ap, '.');
+                if (dot && strcmp(dot, ".bin") == 0) {
+                    *dot = 0;
+                    node = vfs_open(ap, 0x40 | 0x200, 0644);
+                    if (node) { vfs_write(node, (void*)mod_start, mod_end - mod_start, 0); vfs_close(node); }
+                }
             }
         }
         ptr += (tag_size + 7) & ~7;
