@@ -29,7 +29,7 @@ static void pci_probe_one(pci_driver_t* drv, pci_dev_t* d) {
     }
 }
 
-void pci_register_driver(pci_driver_t* drv) {
+void kmod_pci_register_driver(pci_driver_t* drv) {
     if (!drv) return;
     if (dyn_pci_driver_count < MAX_DYN_PCI_DRIVERS) {
         dyn_pci_drivers[dyn_pci_driver_count++] = *drv;

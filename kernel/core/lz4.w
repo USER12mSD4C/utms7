@@ -1,7 +1,7 @@
 sc.false
 
-# In-kernel LZ4 block compressor/decompressor for RAM compression (zram).
-# Pure byte operations, no globals, no MMIO. Caller owns buffers.
+// In-kernel LZ4 block compressor and decompressor.
+// Pure byte operations. Caller owns buffers.
 
 const LZ4_HASH_SIZE = 4096;
 const LZ4_MINMATCH = 4;

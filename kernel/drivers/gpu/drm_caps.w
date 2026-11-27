@@ -1,8 +1,8 @@
 sc.false
 
-# Pure capability lookup. No module state: this object links directly into
-# the C kernel, and Wand globals are not backed by storage in that build mode.
-# 0 means unsupported; the C ioctl wrapper turns that into -EINVAL.
+// Pure capability lookup. No module state: this object links directly into
+// the C kernel, and Wand globals are not backed by storage in that build mode.
+// 0 means unsupported; the C ioctl wrapper turns that into -EINVAL.
 
 fn drm_cap_value(u64 cap) -> u64 {
     if (cap == 1) {

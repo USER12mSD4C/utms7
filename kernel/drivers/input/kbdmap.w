@@ -1,8 +1,8 @@
 sc.false
 
-# No module globals: this object is linked straight into the C kernel and
-# Wand's global-array form expects a static-base register the kernel does not
-# set up. Pure locals/constants keep the mixed build safe.
+// No module globals: this object is linked straight into the C kernel and
+// Wand's global-array form expects a static-base register the kernel does not
+// set up. Pure locals/constants keep the mixed build safe.
 
 fn kbdmap_init() -> u64 {
     return(0);

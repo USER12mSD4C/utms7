@@ -1,6 +1,6 @@
 sc.false
 
-; PCI config/scan state in Wand. Driver probing stays in C shim (function pointers).
+// PCI config/scan state in Wand. Driver probing stays in C shim (function pointers).
 
 extern fn outl(u16 port, u32 val) -> u64;
 extern fn inl(u16 port) -> u32;

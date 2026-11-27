@@ -12,9 +12,9 @@ const G6_PLL_REF_DREFCLK = 0x00000000;
 const G6_DPLL_FPA_P1_SHIFT = 16;
 const G6_DPLL_FPA1_P1_SHIFT = 0;
 
-# Pure Gen6/ILK PLL computation, ported from Linux 4.19
-# intel_display.c (g4x_find_best_dpll + ironlake_compute_dpll).
-# No module state; everything is passed in via structs/locals.
+// Pure Gen6/ILK PLL computation, ported from Linux 4.19
+// intel_display.c (g4x_find_best_dpll + ironlake_compute_dpll).
+// No module state; everything is passed in via structs/locals.
 
 struct WI915Limit version 1 {
     u32 dot_min version 1;

@@ -1,8 +1,8 @@
 sc.false
 
-# Numeric DRM UAPI field assembly. Layouts below mirror the C structs field
-# for field (u64/u32 only); byte arrays stay in C because Wand aligns them
-# differently. No module state: everything here is pure.
+// Numeric DRM UAPI field assembly. Layouts below mirror the C structs field
+// for field (u64/u32 only); byte arrays stay in C because Wand aligns them
+// differently. No module state: everything here is pure.
 
 const DRM_FORMAT_XRGB8888 = 0x34325258;
 const DRM_MODE_CONNECTOR_VIRTUAL = 15;

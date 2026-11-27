@@ -1,9 +1,10 @@
 sc.false
 
-; netdev registry/state in Wand.
+// netdev registry/state in Wand.
 
 const MAX_NETDEV = 16;
-const REC_SIZE = 72; ; name[32]+ptr(8)+present(4)+pad
+const REC_SIZE = 72; // name[32]+ptr(8)+present(4)+pad
+
 
 u8[1152] netdev_state;
 

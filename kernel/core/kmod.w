@@ -18,6 +18,15 @@ extern fn vfs_resolve_path(u64 path) -> u64;
 extern fn vfs_readdir(u64 dir, u64 entries, u64 count_ptr) -> i32;
 extern fn wexp_load(u8* path, u64 data, u32 size) -> i32;
 extern fn kmod_call_entry(u64 entry) -> i32;
+extern fn paging_map(u64 phys, u64 virt, u64 flags) -> i32;
+extern fn mmio_register(u64 base, u64 len) -> i32;
+extern fn pci_read_config(u8 bus, u8 slot, u8 func, u16 offset) -> u32;
+extern fn pci_write_config(u8 bus, u8 slot, u8 func, u16 offset, u32 value) -> i32;
+extern fn netdev_receive(u64 dev, u64 data, u16 len) -> i32;
+extern fn netdev_register(u64 dev) -> i32;
+extern fn idt_register_irq(u8 n, u64 handler) -> i32;
+extern fn irq_unmask(u8 n) -> i32;
+extern fn kmod_pci_register_driver(u64 drv) -> i32;
 
 extern fn disk_read(u32 lba, u64 buffer) -> i32;
 extern fn disk_write(u32 lba, u64 buffer) -> i32;
@@ -36,6 +45,12 @@ extern fn vfs_exists(u64 path) -> i32;
 extern fn vfs_isdir(u64 path) -> i32;
 extern fn vfs_unlink(u64 path) -> i32;
 extern fn vfs_rmdir(u64 path) -> i32;
+extern fn vfs_read(i32 fd, u64 buf, u32 size) -> i32;
+extern fn vfs_write(i32 fd, u64 buf, u32 size) -> i32;
+extern fn vfs_open(u64 path, u32 flags) -> i32;
+extern fn vfs_close(i32 fd) -> i32;
+extern fn vfs_stat(u64 path, u64 st) -> i32;
+extern fn udisk_add_partition(u8 disk_id, u32 start_lba, u32 size_sectors, u8 type, u8* label) -> i32;
 extern fn strcpy(u64 dst, u64 src) -> u64;
 extern fn strncpy(u64 dst, u64 src, u64 n) -> u64;
 extern fn strncmp(u64 a, u64 b, u64 n) -> i32;
@@ -100,6 +115,8 @@ const SH_FLAGS = 8;
 const SH_OFFSET = 24;
 const SH_SIZE = 32;
 const SH_LINK = 40;
+const SH_INFO = 44;
+const SH_ADDRALIGN = 48;
 const SH_ENTSIZE = 56;
 const SH_SIZEOF = 64;
 
@@ -137,46 +154,19 @@ fn kstreq(u64 a, u64 b) -> i32 {
     return(0);
 }
 
-fn ksym_addr(u64 name) -> u64 {
-    // kernel symbol table - compare by string
-    if (kstreq(name, "kmalloc") != 0) { return((u64)kmalloc); }
-    if (kstreq(name, "kfree") != 0) { return((u64)kfree); }
-    if (kstreq(name, "memory_used") != 0) { return((u64)memory_used); }
-    if (kstreq(name, "memory_free") != 0) { return((u64)memory_free); }
-    if (kstreq(name, "print") != 0) { return((u64)print); }
-    if (kstreq(name, "printnum") != 0) { return((u64)printnum); }
-    if (kstreq(name, "printhex") != 0) { return((u64)printhex); }
-    if (kstreq(name, "print_clear") != 0) { return((u64)print_clear); }
-    if (kstreq(name, "print_setcolor") != 0) { return((u64)print_setcolor); }
-    if (kstreq(name, "print_char") != 0) { return((u64)print_char); }
-    if (kstreq(name, "disk_read") != 0) { return((u64)disk_read); }
-    if (kstreq(name, "disk_write") != 0) { return((u64)disk_write); }
-    if (kstreq(name, "disk_set_disk") != 0) { return((u64)disk_set_disk); }
-    if (kstreq(name, "disk_get_sectors") != 0) { return((u64)disk_get_sectors); }
-    if (kstreq(name, "vfs_read_entire") != 0) { return((u64)vfs_read_entire); }
-    if (kstreq(name, "vfs_write_entire") != 0) { return((u64)vfs_write_entire); }
-    if (kstreq(name, "vfs_mkdir") != 0) { return((u64)vfs_mkdir); }
-    if (kstreq(name, "vfs_exists") != 0) { return((u64)vfs_exists); }
-    if (kstreq(name, "vfs_isdir") != 0) { return((u64)vfs_isdir); }
-    if (kstreq(name, "vfs_readdir") != 0) { return((u64)vfs_readdir); }
-    if (kstreq(name, "vfs_unlink") != 0) { return((u64)vfs_unlink); }
-    if (kstreq(name, "vfs_rmdir") != 0) { return((u64)vfs_rmdir); }
-    if (kstreq(name, "strcpy") != 0) { return((u64)strcpy); }
-    if (kstreq(name, "strncpy") != 0) { return((u64)strncpy); }
-    if (kstreq(name, "strcmp") != 0) { return((u64)strcmp); }
-    if (kstreq(name, "strncmp") != 0) { return((u64)strncmp); }
-    if (kstreq(name, "strlen") != 0) { return((u64)strlen); }
-    if (kstreq(name, "strchr") != 0) { return((u64)strchr); }
-    if (kstreq(name, "strrchr") != 0) { return((u64)strrchr); }
-    if (kstreq(name, "strstr") != 0) { return((u64)strstr); }
-    if (kstreq(name, "strcat") != 0) { return((u64)strcat); }
-    if (kstreq(name, "memcpy") != 0) { return((u64)memcpy); }
-    if (kstreq(name, "memset") != 0) { return((u64)memset); }
-    if (kstreq(name, "memcmp") != 0) { return((u64)memcmp); }
-    if (kstreq(name, "sprintf") != 0) { return((u64)sprintf); }
-    if (kstreq(name, "snprintf") != 0) { return((u64)snprintf); }
-    return(0);
+fn kstrncmp(u64 a, u64 b, u64 n) -> i32 {
+    if (a == 0 || b == 0) { return(0); }
+    for (u64 i = 0; i < n; i++) {
+        u8 ca = mem_load_u8(a + i);
+        u8 cb = mem_load_u8(b + i);
+        if (ca != cb) { return(0); }
+        if (ca == 0) { return(1); }
+    }
+    return(1);
 }
+
+extern fn kmod_ksym_addr(u64 name) -> u64;
+fn ksym_addr(u64 name) -> u64 { return(kmod_ksym_addr(name)); }
 
 fn resolve_symbol(u64 name) -> u64 {
     u64 addr = ksym_addr(name);
@@ -247,16 +237,124 @@ export fn kmod_register_module(u64 mod) -> u64 {
     return(0);
 }
 
+export fn module_sym(u8* name, u8* modname) -> u64 {
+    u64 m = g_module_list;
+    while (m != 0) {
+        if (modname == 0 || kstreq(m + MOD_NAME, (u64)modname) != 0) {
+            u64 symtab = mem_load_u64(m + MOD_SYMTAB);
+            u64 strtab = mem_load_u64(m + MOD_STRTAB);
+            u32 count = mem_load_u32(m + MOD_SYMTAB_COUNT);
+            if (symtab != 0 && strtab != 0) {
+                for (u32 i = 0; i < count; i++) {
+                    u64 sym = symtab + (u64)i * ST_SIZEOF;
+                    if (mem_load_u16(sym + ST_SHNDX) == SHN_UNDEF) { continue; }
+                    u32 sno = mem_load_u32(sym + ST_NAME);
+                    if (kstreq(strtab + (u64)sno, (u64)name) != 0) {
+                        return(mem_load_u64(m + MOD_TEXT_BASE) + mem_load_u64(sym + ST_VALUE));
+                    }
+                }
+            }
+            if (modname != 0) { return(0); }
+        }
+        m = mem_load_u64(m + MOD_NEXT);
+    }
+    return(0);
+}
+
+export fn module_unload(u8* name) -> i32 {
+    if (name == 0) { return(-1); }
+    return(-1);
+}
+
+export fn kmod_register_module(u64 mod) -> u64 {
+    if (mod == 0) { return(0); }
+    mem_store_u64(mod + MOD_NEXT, g_module_list);
+    g_module_list = mod;
+    return(0);
+}
+
+export fn module_sym(u8* name, u8* modname) -> u64 {
+    u64 m = g_module_list;
+    while (m != 0) {
+        if (modname == 0 || kstreq(m + MOD_NAME, (u64)modname) != 0) {
+            u64 symtab = mem_load_u64(m + MOD_SYMTAB);
+            u64 strtab = mem_load_u64(m + MOD_STRTAB);
+            u32 count = mem_load_u32(m + MOD_SYMTAB_COUNT);
+            if (symtab != 0 && strtab != 0) {
+                for (u32 i = 0; i < count; i++) {
+                    u64 sym = symtab + (u64)i * ST_SIZEOF;
+                    if (mem_load_u16(sym + ST_SHNDX) == SHN_UNDEF) { continue; }
+                    u32 sno = mem_load_u32(sym + ST_NAME);
+                    if (kstreq(strtab + (u64)sno, (u64)name) != 0) {
+                        return(mem_load_u64(m + MOD_TEXT_BASE) + mem_load_u64(sym + ST_VALUE));
+                    }
+                }
+            }
+            if (modname != 0) { return(0); }
+        }
+        m = mem_load_u64(m + MOD_NEXT);
+    }
+    return(0);
+}
+
+export fn module_unload(u8* name) -> i32 {
+    if (name == 0) { return(-1); }
+    return(-1);
+}
+
+export fn kmod_register_module(u64 mod) -> u64 {
+    if (mod == 0) { return(0); }
+    mem_store_u64(mod + MOD_NEXT, g_module_list);
+    g_module_list = mod;
+    return(0);
+}
+
+export fn module_sym(u8* name, u8* modname) -> u64 {
+    u64 m = g_module_list;
+    while (m != 0) {
+        if (modname == 0 || kstreq(m + MOD_NAME, (u64)modname) != 0) {
+            u64 symtab = mem_load_u64(m + MOD_SYMTAB);
+            u64 strtab = mem_load_u64(m + MOD_STRTAB);
+            u32 count = mem_load_u32(m + MOD_SYMTAB_COUNT);
+            if (symtab != 0 && strtab != 0) {
+                for (u32 i = 0; i < count; i++) {
+                    u64 sym = symtab + (u64)i * ST_SIZEOF;
+                    if (mem_load_u16(sym + ST_SHNDX) == SHN_UNDEF) { continue; }
+                    u32 sno = mem_load_u32(sym + ST_NAME);
+                    if (kstreq(strtab + (u64)sno, (u64)name) != 0) {
+                        return(mem_load_u64(m + MOD_TEXT_BASE) + mem_load_u64(sym + ST_VALUE));
+                    }
+                }
+            }
+            if (modname != 0) { return(0); }
+        }
+        m = mem_load_u64(m + MOD_NEXT);
+    }
+    return(0);
+}
+
+export fn module_unload(u8* name) -> i32 {
+    if (name == 0) { return(-1); }
+    return(-1);
+}
+
+export fn kmod_register_module(u64 mod) -> u64 {
+    if (mod == 0) { return(0); }
+    mem_store_u64(mod + MOD_NEXT, g_module_list);
+    g_module_list = mod;
+    return(0);
+}
+
 export fn module_load(u8* path) -> i32 {
     u64 outp = kmalloc(16);
     if (outp == 0) { return(-1); }
     mem_store_u64(outp, 0);
     mem_store_u32(outp + 8, 0);
-    if (vfs_read_entire((u64)path, outp, outp + 8) != 0) { kfree(outp); return(-1); }
+    if (vfs_read_entire((u64)path, outp, outp + 8) != 0) { print("Kmod: read_entire fail\n"); kfree(outp); return(-1); }
     u64 data = mem_load_u64(outp);
     u32 size = mem_load_u32(outp + 8);
     kfree(outp);
-    if (data == 0 || size < 4) { if (data != 0) { kfree(data); } return(-1); }
+    if (data == 0 || size < 4) { print("Kmod: bad data\n"); if (data != 0) { kfree(data); } return(-1); }
 
     if (mem_load_u8(data) == 'P' && mem_load_u8(data+1) == '4' && mem_load_u8(data+2) == '6' && mem_load_u8(data+3) == 0) {
         i32 wr = wexp_load(path, data, size);
@@ -264,16 +362,16 @@ export fn module_load(u8* path) -> i32 {
         return(wr);
     }
 
-    if (mem_load_u32(data + EH_IDENT) != ELF_MAGIC) { kfree(data); return(-1); }
+    if (mem_load_u32(data + EH_IDENT) != ELF_MAGIC) { print("Kmod: bad magic\n"); kfree(data); return(-1); }
     u16 etype = mem_load_u16(data + EH_TYPE);
-    if (etype != ET_REL) { kfree(data); return(-1); }
+    if (etype != ET_REL) { print("Kmod: not ET_REL\n"); kfree(data); return(-1); }
 
     u64 shoff = mem_load_u64(data + EH_SHOFF);
     u16 shentsize = mem_load_u16(data + EH_SHENTSIZE);
     u16 shnum = mem_load_u16(data + EH_SHNUM);
     u16 shstrndx = mem_load_u16(data + EH_SHSTRNDX);
-    if (shoff == 0 || shnum == 0) { kfree(data); return(-1); }
-    if ((u64)shstrndx >= (u64)shnum) { kfree(data); return(-1); }
+    if (shoff == 0 || shnum == 0) { print("Kmod: no shdr\n"); kfree(data); return(-1); }
+    if ((u64)shstrndx >= (u64)shnum) { print("Kmod: bad shstr\n"); kfree(data); return(-1); }
 
     u64 shdrs = data + shoff;
     u64 shstr_sh = shdrs + (u64)shstrndx * (u64)shentsize;
@@ -286,6 +384,39 @@ export fn module_load(u8* path) -> i32 {
     u64 rodata_base = 0; u32 rodata_size = 0;
     u64 pcidrv_base = 0; u32 pcidrv_size = 0;
 
+    // pass 1: compute combined sizes for section groups (.text*, .rodata*, .data*, .bss*, .pci_drivers)
+    for (u16 i = 0; i < shnum; i++) {
+        u64 sh = shdrs + (u64)i * (u64)shentsize;
+        u32 sname_off = mem_load_u32(sh + SH_NAME);
+        u64 sname = shstrtab + (u64)sname_off;
+        u32 stype = mem_load_u32(sh + SH_TYPE);
+        u64 ssz = mem_load_u64(sh + SH_SIZE);
+        u64 salign = mem_load_u64(sh + SH_ADDRALIGN);
+        if (salign < 1) { salign = 1; }
+        if (kstreq(sname, ".text") != 0 || kstrncmp(sname, ".text.", 6) != 0) {
+            text_size = (u32)(((u64)text_size + salign - 1) / salign * salign + ssz);
+        } else if (kstreq(sname, ".rodata") != 0 || kstrncmp(sname, ".rodata.", 8) != 0) {
+            rodata_size = (u32)(((u64)rodata_size + salign - 1) / salign * salign + ssz);
+        } else if (kstreq(sname, ".data") != 0 || kstrncmp(sname, ".data.", 6) != 0) {
+            data_size = (u32)(((u64)data_size + salign - 1) / salign * salign + ssz);
+        } else if (stype == SHT_NOBITS && (kstreq(sname, ".bss") != 0 || kstrncmp(sname, ".bss.", 5) != 0)) {
+            bss_size = (u32)(((u64)bss_size + salign - 1) / salign * salign + ssz);
+        } else if (kstreq(sname, ".pci_drivers") != 0) {
+            pcidrv_size = (u32)(((u64)pcidrv_size + salign - 1) / salign * salign + ssz);
+        }
+    }
+
+    if (text_size > 0) { text_base = kmalloc((u64)text_size); if (text_base == 0) { kfree(data); return(-1); } memset(text_base, 0, (u64)text_size); }
+    if (rodata_size > 0) { rodata_base = kmalloc((u64)rodata_size); if (rodata_base == 0) { if(text_base!=0){kfree(text_base);} kfree(data); return(-1); } memset(rodata_base, 0, (u64)rodata_size); }
+    if (data_size > 0) { data_base = kmalloc((u64)data_size); if (data_base == 0) { if(rodata_base!=0){kfree(rodata_base);} if(text_base!=0){kfree(text_base);} kfree(data); return(-1); } memset(data_base, 0, (u64)data_size); }
+    if (bss_size > 0) { bss_base = kmalloc((u64)bss_size); if (bss_base == 0) { if(data_base!=0){kfree(data_base);} if(rodata_base!=0){kfree(rodata_base);} if(text_base!=0){kfree(text_base);} kfree(data); return(-1); } memset(bss_base, 0, (u64)bss_size); }
+    if (pcidrv_size > 0) { pcidrv_base = kmalloc((u64)pcidrv_size); if (pcidrv_base == 0) { if(bss_base!=0){kfree(bss_base);} if(data_base!=0){kfree(data_base);} if(rodata_base!=0){kfree(rodata_base);} if(text_base!=0){kfree(text_base);} kfree(data); return(-1); } memset(pcidrv_base, 0, (u64)pcidrv_size); }
+
+    u64 sec_offs = kmalloc((u64)shnum * 8);
+    if (sec_offs == 0) { if(pcidrv_base!=0){kfree(pcidrv_base);} if(bss_base!=0){kfree(bss_base);} if(data_base!=0){kfree(data_base);} if(rodata_base!=0){kfree(rodata_base);} if(text_base!=0){kfree(text_base);} kfree(data); return(-1); }
+    for (u16 si0=0; si0<shnum; si0++) { mem_store_u64(sec_offs + (u64)si0*8, 0); }
+
+    u32 text_off = 0; u32 rodata_off = 0; u32 data_off = 0; u32 bss_off = 0; u32 pcidrv_off = 0;
     for (u16 i = 0; i < shnum; i++) {
         u64 sh = shdrs + (u64)i * (u64)shentsize;
         u32 sname_off = mem_load_u32(sh + SH_NAME);
@@ -293,41 +424,44 @@ export fn module_load(u8* path) -> i32 {
         u32 stype = mem_load_u32(sh + SH_TYPE);
         u64 soff = mem_load_u64(sh + SH_OFFSET);
         u64 ssz = mem_load_u64(sh + SH_SIZE);
+        u64 salign = mem_load_u64(sh + SH_ADDRALIGN);
+        if (salign < 1) { salign = 1; }
 
-        if (kstreq(sname, ".text") != 0) {
-            text_size = (u32)ssz;
-            text_base = kmalloc(ssz);
-            if (text_base == 0) { kfree(data); return(-1); }
-            memcpy(text_base, data + soff, ssz);
-        } else if (kstreq(sname, ".data") != 0) {
-            data_size = (u32)ssz;
-            data_base = kmalloc(ssz);
-            if (data_base == 0) { if (text_base!=0) { kfree(text_base); } kfree(data); return(-1); }
-            memcpy(data_base, data + soff, ssz);
-        } else if (stype == SHT_NOBITS && kstreq(sname, ".bss") != 0) {
-            bss_size = (u32)ssz;
-            bss_base = kmalloc(ssz);
-            if (bss_base == 0) { if (data_base!=0) { kfree(data_base); } if (text_base!=0) { kfree(text_base); } kfree(data); return(-1); }
-            memset(bss_base, 0, ssz);
-        } else if (kstreq(sname, ".rodata") != 0) {
-            rodata_size = (u32)ssz;
-            rodata_base = kmalloc(ssz);
-            if (rodata_base == 0) { if (bss_base!=0){kfree(bss_base);} if (data_base!=0){kfree(data_base);} if (text_base!=0){kfree(text_base);} kfree(data); return(-1); }
-            memcpy(rodata_base, data + soff, ssz);
+        if (kstreq(sname, ".text") != 0 || kstrncmp(sname, ".text.", 6) != 0) {
+            text_off = (u32)(((u64)text_off + salign - 1) / salign * salign);
+            mem_store_u64(sec_offs + (u64)i*8, (u64)text_off);
+            if (ssz > 0 && text_base != 0) { memcpy(text_base + (u64)text_off, data + soff, ssz); }
+            text_off = text_off + (u32)ssz;
+        } else if (kstreq(sname, ".rodata") != 0 || kstrncmp(sname, ".rodata.", 8) != 0) {
+            rodata_off = (u32)(((u64)rodata_off + salign - 1) / salign * salign);
+            mem_store_u64(sec_offs + (u64)i*8, (u64)rodata_off);
+            if (ssz > 0 && rodata_base != 0) { memcpy(rodata_base + (u64)rodata_off, data + soff, ssz); }
+            rodata_off = rodata_off + (u32)ssz;
+        } else if (kstreq(sname, ".data") != 0 || kstrncmp(sname, ".data.", 6) != 0) {
+            data_off = (u32)(((u64)data_off + salign - 1) / salign * salign);
+            mem_store_u64(sec_offs + (u64)i*8, (u64)data_off);
+            if (ssz > 0 && data_base != 0) { memcpy(data_base + (u64)data_off, data + soff, ssz); }
+            data_off = data_off + (u32)ssz;
+        } else if (stype == SHT_NOBITS && (kstreq(sname, ".bss") != 0 || kstrncmp(sname, ".bss.", 5) != 0)) {
+            bss_off = (u32)(((u64)bss_off + salign - 1) / salign * salign);
+            mem_store_u64(sec_offs + (u64)i*8, (u64)bss_off);
+            bss_off = bss_off + (u32)ssz;
         } else if (kstreq(sname, ".pci_drivers") != 0) {
-            pcidrv_size = (u32)ssz;
-            pcidrv_base = kmalloc(ssz);
-            if (pcidrv_base == 0) { if (rodata_base!=0){kfree(rodata_base);} if (bss_base!=0){kfree(bss_base);} if (data_base!=0){kfree(data_base);} if (text_base!=0){kfree(text_base);} kfree(data); return(-1); }
-            memcpy(pcidrv_base, data + soff, ssz);
+            pcidrv_off = (u32)(((u64)pcidrv_off + salign - 1) / salign * salign);
+            mem_store_u64(sec_offs + (u64)i*8, (u64)pcidrv_off);
+            if (ssz > 0 && pcidrv_base != 0) { memcpy(pcidrv_base + (u64)pcidrv_off, data + soff, ssz); }
+            pcidrv_off = pcidrv_off + (u32)ssz;
         }
     }
-
-    if (text_base == 0) { kfree(data); return(-1); }
+    if (text_base == 0) { print("Kmod: no text section\n"); kfree(data); return(-1); }
 
     u64 mod = kmalloc(MOD_SIZEOF);
-    if (mod == 0) { kfree(text_base); if (data_base!=0){kfree(data_base);} if (bss_base!=0){kfree(bss_base);} kfree(data); return(-1); }
+    if (mod == 0) { print("Kmod: mod alloc fail\n"); kfree(text_base); if (data_base!=0){kfree(data_base);} if (bss_base!=0){kfree(bss_base);} kfree(data); return(-1); }
     memset(mod, 0, MOD_SIZEOF);
-    for (u32 ni=0; ni<63; ni++) { u8 c=mem_load_u8((u64)path+ni); mem_store_u8(mod+MOD_NAME+ni,c); if (c==0) { break; } }
+    u32 nml = strlen((u64)path);
+    if (nml > 63) { nml = 63; }
+    memcpy(mod + MOD_NAME, (u64)path, (u64)nml);
+    mem_store_u8(mod + MOD_NAME + (u64)nml, 0);
     mem_store_u64(mod + MOD_TEXT_BASE, text_base);
     mem_store_u64(mod + MOD_DATA_BASE, data_base);
     mem_store_u64(mod + MOD_BSS_BASE, bss_base);
@@ -374,12 +508,16 @@ export fn module_load(u8* path) -> i32 {
         u64 target_sh = shdrs + (u64)target_shndx * (u64)shentsize;
         u32 target_name_off = mem_load_u32(target_sh + SH_NAME);
         u64 target_name = shstrtab + (u64)target_name_off;
-        u64 target_base = text_base;
-        if (kstreq(target_name, ".data") != 0) { target_base = data_base; }
-        else if (kstreq(target_name, ".bss") != 0) { target_base = bss_base; }
-        else if (kstreq(target_name, ".rodata") != 0) { target_base = mem_load_u64(mod+MOD_RODATA_BASE); if (target_base==0) { target_base=text_base; } }
-        else if (kstreq(target_name, ".pci_drivers") != 0) { target_base = pcidrv_base; }
-        if (target_base == 0) { target_base = text_base; }
+        u64 target_base = 0;
+        u32 target_size = 0;
+        if (kstreq(target_name, ".text") != 0 || kstrncmp(target_name,".text.",6)!=0) { target_base = text_base; target_size = text_size; }
+        else if (kstreq(target_name, ".data") != 0 || kstrncmp(target_name,".data.",6)!=0) { target_base = data_base; target_size = data_size; }
+        else if (kstreq(target_name, ".bss") != 0 || kstrncmp(target_name,".bss.",5)!=0) { target_base = bss_base; target_size = bss_size; }
+        else if (kstreq(target_name, ".rodata") != 0 || kstrncmp(target_name,".rodata.",8)!=0) { target_base = rodata_base; target_size = rodata_size; }
+        else if (kstreq(target_name, ".pci_drivers") != 0) { target_base = pcidrv_base; target_size = pcidrv_size; }
+        else { continue; }
+        if (target_base == 0 || target_size == 0) { continue; }
+        target_base = target_base + mem_load_u64(sec_offs + (u64)target_shndx * 8);
         u64 r_off = mem_load_u64(sh3 + SH_OFFSET);
         u64 r_sz = mem_load_u64(sh3 + SH_SIZE);
         u32 rcnt = (u32)(r_sz / RA_SIZEOF);
@@ -403,16 +541,20 @@ export fn module_load(u8* path) -> i32 {
                         u64 sshdr = shdrs + (u64)ssh * (u64)shentsize;
                         u32 shn = mem_load_u32(sshdr+SH_NAME);
                         u64 shnm = shstrtab + (u64)shn;
-                        if (kstreq(shnm,".text")!=0) { sb=text_base; }
-                        else if (kstreq(shnm,".data")!=0) { sb=data_base; }
-                        else if (kstreq(shnm,".bss")!=0) { sb=bss_base; }
-                        else if (kstreq(shnm,".rodata")!=0) { sb=mem_load_u64(mod+MOD_RODATA_BASE); if(sb==0){sb=text_base;} }
+                        u64 soffset = mem_load_u64(sec_offs + (u64)ssh * 8);
+                        if (kstreq(shnm,".text")!=0 || kstrncmp(shnm,".text.",6)!=0) { sb=text_base; }
+                        else if (kstreq(shnm,".rodata")!=0 || kstrncmp(shnm,".rodata.",8)!=0) { sb=rodata_base; }
+                        else if (kstreq(shnm,".data")!=0 || kstrncmp(shnm,".data.",6)!=0) { sb=data_base; }
+                        else if (kstreq(shnm,".bss")!=0 || kstrncmp(shnm,".bss.",5)!=0) { sb=bss_base; }
                         else if (kstreq(shnm,".pci_drivers")!=0) { sb=pcidrv_base; }
-                        else { sb=text_base; }
+                        else { sb=0; soffset=0; }
+                        if (sb != 0) { sym_addr = sb + soffset + sval; } else { sym_addr = 0; }
+                    } else {
+                        sym_addr = 0;
                     }
-                    sym_addr = sb + sval;
                 } else {
                     sym_addr = resolve_symbol(strtab + (u64)snm);
+                    if (sym_addr == 0) { print("Kmod: unres "); print((u8*)(strtab + (u64)snm)); print("\n"); }
                 }
             }
             u64 tgt = target_base + roff;
@@ -424,6 +566,12 @@ export fn module_load(u8* path) -> i32 {
             } else if (rtype == 10 || rtype == 11) { // R_X86_64_32/32S
                 mem_store_u32(tgt, (u32)(sym_addr + (u64)radd));
             }
+        }
+    }
+    if (pcidrv_base != 0 && pcidrv_size >= 32) {
+        u32 dcnt = pcidrv_size / 32;
+        for (u32 di = 0; di < dcnt; di++) {
+            kmod_pci_register_driver(pcidrv_base + (u64)di * 32);
         }
     }
 
@@ -440,8 +588,9 @@ export fn module_load(u8* path) -> i32 {
             }
         }
     }
-
+    kfree(sec_offs);
     kfree(data);
+    print("Loaded module: "); print(path); print(" @ 0x"); printhex(text_base); print("\n");
     return(0);
 }
 
@@ -465,7 +614,6 @@ export fn kmod_load_all() -> i32 {
     }
     u32 count = mem_load_u32(countp);
     kfree(countp);
-
     for (u32 i = 0; i < count; i++) {
         u64 ent = entries + (u64)i * VFS_DIRENT_SIZEOF;
         u32 dtype = mem_load_u32(ent + DE_TYPE);
@@ -484,7 +632,7 @@ export fn kmod_load_all() -> i32 {
             u64 pbuf = kmalloc(256);
             if (pbuf == 0) { continue; }
             snprintf(pbuf, 256, "/modules/%s", name);
-            module_load((u8*)pbuf);
+            i32 lr = module_load((u8*)pbuf);
             kfree(pbuf);
         }
     }

@@ -1,6 +1,6 @@
 sc.false
 
-; GPT header validation and basic entry read helpers in Wand.
+// GPT header validation and basic entry read helpers in Wand.
 extern fn mem_load_u8(u64 addr) -> u8;
 extern fn mem_load_u16(u64 addr) -> u16;
 extern fn mem_load_u32(u64 addr) -> u32;

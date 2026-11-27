@@ -1,5 +1,5 @@
-; Wand AI kernels - f16/int quantized math, f32 accum local only.
-; No full f32/f64 model buffers. C shim handles syscalls/VFS/copy_from_user.
+// Wand AI kernels - f16/int quantized math, f32 accum local only.
+// No full f32/f64 model buffers. C shim handles syscalls/VFS/copy_from_user.
 
 import "softf32.h";
 

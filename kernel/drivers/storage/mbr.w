@@ -1,6 +1,6 @@
 sc.false
 
-; MBR parser/manager in Wand.
+// MBR parser/manager in Wand.
 
 extern fn mem_load_u8(u64 addr) -> u8;
 extern fn mem_load_u16(u64 addr) -> u16;
@@ -13,8 +13,9 @@ extern fn disk_read(u32 lba, u32 count, u64 buffer) -> i32;
 extern fn disk_write(u32 lba, u32 count, u64 buffer) -> i32;
 
 u8[512] mbr_sector;
-; mbr_entry_t: 16 bytes in C ABI
-u8[512] mbr_entries; ; 32 entries * 16
+// mbr_entry_t: 16 bytes in C ABI
+u8[512] mbr_entries; // 32 entries * 16
+
 i32 mbr_entry_count_state;
 
 fn memset8(u64 dst, u8 v, u64 n) -> u64 { for(u64 i=0;i<n;i++){ mem_store_u8(dst+i,v); } return(0); }

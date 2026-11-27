@@ -1,8 +1,8 @@
 sc.false
 
-# Polaris10/RX570 DID table. Source: Linux 7.2.1
-# drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c CHIP_POLARIS10 entries.
-# Keep this table authoritative for UTMS7 probe decisions.
+// Polaris10/RX570 DID table. Source: Linux 7.2.1
+// drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c CHIP_POLARIS10 entries.
+// Keep this table authoritative for UTMS7 probe decisions.
 
 fn amdgpu_is_polaris10(u64 did) -> u64 {
     if (did == 0x67C0) { return(1); }
@@ -57,8 +57,8 @@ fn amdgpu_is_supported(u64 vendor, u64 did) -> u64 {
     return(0);
 }
 
-# BARs follow Linux VI/Polaris PCI layout: BAR0 FB aperture, BAR2/5 MMIO doorbell/MMIO.
-# UTMS7 keeps conservative selection: BAR5 MMIO, BAR0 FB.
+// BARs follow Linux VI/Polaris PCI layout: BAR0 FB aperture, BAR2/5 MMIO doorbell/MMIO.
+// UTMS7 keeps conservative selection: BAR5 MMIO, BAR0 FB.
 fn amdgpu_mmio_bar(u64 did) -> u64 {
     if (amdgpu_is_polaris10(did) == 1) { return(5); }
     if (amdgpu_is_polaris11(did) == 1) { return(5); }
@@ -77,8 +77,8 @@ fn amdgpu_mmio_map_size() -> u64 {
     return(0x40000);
 }
 
-# Feature bits for staged bringup; C checks config.h before enabling writes.
-# bit0 probe, bit1 diag, bit2 firmware, bit3 gmc, bit4 gem_vram, bit5 sdma, bit6 compute
+// Feature bits for staged bringup; C checks config.h before enabling writes.
+// bit0 probe, bit1 diag, bit2 firmware, bit3 gmc, bit4 gem_vram, bit5 sdma, bit6 compute
 fn amdgpu_feature_probe() -> u64 { return(1); }
 fn amdgpu_feature_diag() -> u64 { return(2); }
 fn amdgpu_feature_firmware() -> u64 { return(4); }
@@ -98,8 +98,8 @@ fn amdgpu_asic_kind(u64 did) -> u64 {
     return(0);
 }
 
-# Required Polaris10 firmware names encoded as small IDs for C-side mapping.
-# C keeps the actual strings to avoid Wand string ABI concerns.
+// Required Polaris10 firmware names encoded as small IDs for C-side mapping.
+// C keeps the actual strings to avoid Wand string ABI concerns.
 fn amdgpu_fw_mc() -> u64 { return(1); }
 fn amdgpu_fw_smc() -> u64 { return(2); }
 fn amdgpu_fw_pfp() -> u64 { return(3); }

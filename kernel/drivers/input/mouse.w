@@ -1,6 +1,6 @@
 sc.false
 
-; Mouse packet/state logic in Wand. IO/IRQ in C shim.
+// Mouse packet/state logic in Wand. IO/IRQ in C shim.
 
 extern fn mem_load_u32(u64 addr) -> u32;
 extern fn mem_store_u32(u64 addr, u32 val) -> u64;
@@ -17,7 +17,7 @@ extern fn drm_cursor_move(u32 x, u32 y) -> u64;
 extern fn evdev_push_event(u16 type, u16 code, i32 value) -> u64;
 
 extern fn mouse_state_ptr() -> u64;
-; state layout: x u32,y u32,buttons u32,cycle u32,b0 u8,b1 u8,b2 u8,pad,u32 w,u32 h,i16 dx,i16 dy,graphic u32,present u32
+// state layout: x u32,y u32,buttons u32,cycle u32,b0 u8,b1 u8,b2 u8,pad,u32 w,u32 h,i16 dx,i16 dy,graphic u32,present u32
 
 fn st() -> u64 { return(mouse_state_ptr()); }
 

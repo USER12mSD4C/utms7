@@ -295,6 +295,7 @@ static void pit_handler(void) {
     extern void drm_flush_if_dirty(void);
     if ((pit_ticks % 16) == 0) drm_flush_if_dirty();
 #ifdef CONFIG_USB_XHCI
+    extern int usb_poll(void);
     if ((pit_ticks % 8) == 0) usb_poll();
 #endif
     if (sched_deferred_irq_cb) sched_deferred_irq_cb();

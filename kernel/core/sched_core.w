@@ -1,11 +1,11 @@
 sc.false
 
-# Full scheduler state machine in Wand.
-#
-# The C side owns the u64 state block, process_t (the public ABI used by
-# syscall.c / unix.c / procfs.c), the FPU, paging, IRQ registration and the
-# context-switch assembly.  Every scheduling decision and every queue lives
-# here.  No Wand globals: all state is in the block passed by C.
+// Full scheduler state machine in Wand.
+//
+// The C side owns the u64 state block, process_t (the public ABI used by
+// syscall.c / unix.c / procfs.c), the FPU, paging, IRQ registration and the
+// context-switch assembly.  Every scheduling decision and every queue lives
+// here.  No Wand globals: all state is in the block passed by C.
 
 const WS_SLOTS = 64;
 const WS_STRIDE = 32;
@@ -270,9 +270,9 @@ fn ws_tick(u64* S, u32 slice) -> u32 {
     return((u32)ws_hdr_get(S, WS_H_NEED_RESCHED));
 }
 
-# Called by the switch path.  Wakes due sleepers, requeues the outgoing
-# process, reorders the ready queue with the radix policy, and returns the
-# next slot (WS_NONE means "use idle").
+// Called by the switch path.  Wakes due sleepers, requeues the outgoing
+// process, reorders the ready queue with the radix policy, and returns the
+// next slot (WS_NONE means "use idle").
 fn ws_prepare_switch(u64* S, u32 now, u64* keys, u32* slots,
                      u64* tmp_keys, u32* tmp_slots) -> u32 {
     ws_hdr_put(S, WS_H_TICKS, now);

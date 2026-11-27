@@ -430,6 +430,7 @@ iso: $(B)/kernel.bin $(BINS) kom
 	sh -c 'echo "    module2 /modules/chroot.bin chroot" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/netd.bin netd" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/ping.bin ping" >> iso/boot/grub/grub.cfg'
+	sh -c 'for f in iso/modules/*.ko iso/modules/*.wexp; do [ -f "$$f" ] || continue; bn=$$(basename "$$f"); echo "    module2 /modules/$$bn $$bn" >> iso/boot/grub/grub.cfg; done'
 	sh -c 'echo "    boot" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "}" >> iso/boot/grub/grub.cfg'
 	grub-mkrescue -o utms.iso iso/

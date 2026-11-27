@@ -1,6 +1,6 @@
 sc.false
 
-; GEM backing allocator dispatch - Wand. C bad, Wand good.
+// GEM backing allocator dispatch - Wand. C bad, Wand good.
 
 extern fn kmalloc(u64 size) -> u64;
 extern fn kfree(u64 ptr) -> u64;
