@@ -17,6 +17,7 @@ mods=[
  ('CONFIG_PS2_MOUSE','kernel/drivers/input/mouse.c','build/kernel/drivers/input/mouse.o','ps2mouse','c'),
  ('CONFIG_EVDEV','kernel/drivers/input/evdev.w','build/kernel/drivers/input/evdev.o','evdev','w'),
  ('CONFIG_SOUND','kernel/drivers/sound/sound.c','build/kernel/drivers/sound/sound.o','sound','c'),
+ ('CONFIG_USB_XHCI','kernel/drivers/usb/xhci.c','build/kernel/drivers/usb/xhci.o','xhci','c'),
 ]
 ko=[]; wexp=[]; builtin_remove=[]; init_skip=[]
 for conf,src,obj,name,kind in mods:

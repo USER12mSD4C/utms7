@@ -22,7 +22,9 @@ X("evdev",      evdev_init, 0)
 #ifdef CONFIG_UDISK
 X("udisk",      udisk_init,      1)
 #endif
-#ifdef CONFIG_USB
+#if defined(CONFIG_USB) && !CONFIG_USB_XHCI_MODULE && !CONFIG_USB_XHCI_WEXP
+X("usb",        usb_init,        1)
+#elif defined(CONFIG_USB)
 X("usb",        usb_init,        1)
 #endif
 #if defined(CONFIG_SOUND) && !CONFIG_SOUND_MODULE && !CONFIG_SOUND_WEXP
