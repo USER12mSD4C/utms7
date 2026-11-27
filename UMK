@@ -361,8 +361,16 @@ kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(MOD_K
 eoc
 
 # Kconfig
+build/kconfig: tools/kconfig.w
+	mkdir -p build
+	/usr/bin/wand2c tools/kconfig.w -fo -o build/kconfig.o
+	printf '%s\n' 'extern int main(int argc,char**argv); extern void exit(int); void _start(void){register long* rsp asm("rsp"); long argc=*rsp; char** argv=(char**)(rsp+1); exit(main((int)argc,argv));}' > build/kconfig_start.c
+	gcc -c -o build/kconfig_start.o build/kconfig_start.c
+	gcc -nostdlib -no-pie -o build/kconfig build/kconfig_start.o build/kconfig.o -lc
+eoc
+
 menuconfig:
-	python3 tools/menuconfig.py
+	(umk build/kconfig && ./build/kconfig) || python3 tools/menuconfig.py
 	python3 tools/apply_mods.py
 eoc
 
