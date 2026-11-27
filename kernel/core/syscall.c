@@ -251,17 +251,21 @@ typedef struct { u8 buf[PIPE_BUF_SZ]; u32 r,w; int readers,writers; } kpipe_t;
 static kpipe_t kpipes[MAX_PIPES];
 static int kpipe_alloc(void){ for(int i=0;i<MAX_PIPES;i++) if(kpipes[i].readers==0&&kpipes[i].writers==0&&kpipes[i].r==0&&kpipes[i].w==0){ memset(&kpipes[i],0,sizeof(kpipes[i])); kpipes[i].readers=1; kpipes[i].writers=1; return i; } return -1; }
 static long sys_pipe2(trap_frame_t* frame, long pipefd, long flags, long a3, long a4, long a5, long a6) {
-    (void)frame; (void)flags; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
     process_t *p=sched_current(); if(!p) return -1;
     int pi=kpipe_alloc(); if(pi<0) return -24;
     int rfd=-1,wfd=-1;
     for(int i=0;i<32;i++){ if(!p->fds[i].used){ if(rfd<0) rfd=i; else if(wfd<0){wfd=i; break;} } }
     if(rfd<0||wfd<0) return -24;
-    p->fds[rfd].used=1; p->fds[rfd].type=6; p->fds[rfd].data.vnode=(vfs_node_t*)(unsigned long)(pi+1); p->fds[rfd].pos=0;
-    p->fds[wfd].used=1; p->fds[wfd].type=7; p->fds[wfd].data.vnode=(vfs_node_t*)(unsigned long)(pi+1); p->fds[wfd].pos=0;
+    int f = (int)flags;
+    p->fds[rfd].used=1; p->fds[rfd].type=6; p->fds[rfd].data.vnode=(vfs_node_t*)(unsigned long)(pi+1); p->fds[rfd].pos=0; p->fds[rfd].flags=f;
+    p->fds[wfd].used=1; p->fds[wfd].type=7; p->fds[wfd].data.vnode=(vfs_node_t*)(unsigned long)(pi+1); p->fds[wfd].pos=0; p->fds[wfd].flags=f;
     int fds[2]={rfd,wfd};
     if(copy_to_user((void*)pipefd,fds,sizeof(fds))!=0){ p->fds[rfd].used=0; p->fds[wfd].used=0; kpipes[pi].readers=0; kpipes[pi].writers=0; return -14; }
     return 0;
+}
+static long sys_pipe(trap_frame_t* frame, long pipefd, long a2, long a3, long a4, long a5, long a6) {
+    return sys_pipe2(frame, pipefd, 0, a3, a4, a5, a6);
 }
 
 
@@ -2740,6 +2744,7 @@ int syscall_init(void) {
     syscall_table[296] = sys_writev; /* pwritev */
     syscall_table[327] = sys_readv; /* preadv2 best-effort */
     syscall_table[328] = sys_writev; /* pwritev2 best-effort */
+    syscall_table[SYS_pipe] = sys_pipe;
     syscall_table[293] = sys_pipe2;
     syscall_table[292] = sys_dup3;
 
@@ -2793,8 +2798,8 @@ int syscall_init(void) {
     syscall_table[291] = sys_epoll_create1;
     syscall_table[233] = sys_epoll_ctl;
     syscall_table[281] = sys_epoll_pwait;
-    syscall_table[284] = sys_enosys; /* eventfd */
-    syscall_table[290] = sys_eventfd2;
+    syscall_table[284] = sys_eventfd2; /* eventfd */
+    syscall_table[290] = sys_eventfd2; /* eventfd2 */
     syscall_table[53]  = sys_enosys; /* socketpair - maybe later */
     syscall_table[288] = sys_enosys; /* accept4 */
     

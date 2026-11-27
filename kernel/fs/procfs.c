@@ -17,6 +17,8 @@ extern u32 get_ticks(void);
 #define PROC_PID_STATUS  102
 #define PROC_PID_STAT    103
 #define PROC_PID_MAPS    104
+#define PROC_PID_FD_DIR  108
+#define PROC_PID_FD_LINK 109
 #define PROC_I915_DIAG   200
 
 static vfs_fs_ops_t procfs_ops;
@@ -324,6 +326,31 @@ static int procfs_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
     return -1;
 }
 
+static int procfs_pid_fd_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
+    if (!dir || !name || !out) return -1;
+    u32 pid = (u32)(u64)dir->private;
+    int fd = -1;
+    int is_num = 1;
+    for (int i=0; name[i]; i++) { if (name[i]<'0'||name[i]>'9'){is_num=0;break;} fd = (fd<0?0:fd)*10 + (name[i]-'0'); }
+    if (!is_num || fd < 0) return -1;
+    process_t* procs[MAX_PROCESSES];
+    int count = sched_get_processes(procs, MAX_PROCESSES);
+    for (int i=0;i<count;i++) {
+        if (procs[i]->pid == (int)pid) {
+            if (fd >= 32 || !procs[i]->fds[fd].used) return -1;
+            char fdname[16]; snprintf(fdname,sizeof(fdname),"%d",fd);
+            vfs_node_t* c = dir->children;
+            while (c) { if (strcmp(c->name, fdname)==0) { *out=c; return 0; } c=c->next; }
+            vfs_node_t* n = vfs_create_node(fdname, VFS_SYMLINK);
+            if (!n) return -1;
+            n->mode=0777; n->fs=&procfs_ops; n->fs_data=(void*)(u64)PROC_PID_FD_LINK;
+            n->private=(void*)(u64)((pid<<16)|(u32)fd);
+            n->parent=dir; n->next=dir->children; dir->children=n; *out=n; return 0;
+        }
+    }
+    return -1;
+}
+
 static int procfs_pid_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
     if (!dir || !name || !out) return -1;
 
@@ -389,15 +416,20 @@ static int procfs_pid_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out
         n->mode = 0777; n->fs=&procfs_ops; n->fs_data=(void*)(u64)107; n->private=(void*)(u64)pid;
         n->parent=dir; n->next=dir->children; dir->children=n; *out=n; return 0;
     }
+    if (strcmp(name, "fd") == 0) {
+        vfs_node_t* n = vfs_create_node("fd", VFS_DIR);
+        if (!n) return -1;
+        n->mode = 0555; n->fs=&procfs_ops; n->fs_data=(void*)(u64)PROC_PID_FD_DIR; n->private=(void*)(u64)pid;
+        n->parent=dir; n->next=dir->children; dir->children=n; *out=n; return 0;
+    }
 
     return -1;
 }
 
 static int procfs_lookup_dispatch(vfs_node_t* dir, const char* name, vfs_node_t** out) {
     u32 ptype = (u32)(u64)dir->fs_data;
-    if (ptype == PROC_PID_DIR) {
-        return procfs_pid_lookup(dir, name, out);
-    }
+    if (ptype == PROC_PID_DIR) return procfs_pid_lookup(dir, name, out);
+    if (ptype == PROC_PID_FD_DIR) return procfs_pid_fd_lookup(dir, name, out);
     return procfs_lookup(dir, name, out);
 }
 
@@ -445,6 +477,29 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
         if (n < max) { strncpy(entries[n].name, "exe", VFS_MAX_NAME - 1); entries[n].type = VFS_SYMLINK; entries[n].size = 0; n++; }
         if (n < max) { strncpy(entries[n].name, "cwd", VFS_MAX_NAME - 1); entries[n].type = VFS_SYMLINK; entries[n].size = 0; n++; }
         if (n < max) { strncpy(entries[n].name, "root", VFS_MAX_NAME - 1); entries[n].type = VFS_SYMLINK; entries[n].size = 0; n++; }
+        if (n < max) { strncpy(entries[n].name, "fd", VFS_MAX_NAME - 1); entries[n].type = VFS_DIR; entries[n].size = 0; n++; }
+        *count = n;
+        return 0;
+    }
+
+    if (ptype == PROC_PID_FD_DIR) {
+        u32 pid = (u32)(u64)dir->private;
+        process_t* procs[MAX_PROCESSES];
+        int pcount = sched_get_processes(procs, MAX_PROCESSES);
+        for (int i=0;i<pcount;i++) {
+            if (procs[i]->pid == (int)pid) {
+                for (int fd=0; fd<32 && n<max; fd++) {
+                    if (!procs[i]->fds[fd].used) continue;
+                    char fdname[16]; snprintf(fdname,sizeof(fdname),"%d",fd);
+                    strncpy(entries[n].name, fdname, VFS_MAX_NAME - 1);
+                    entries[n].name[VFS_MAX_NAME - 1] = 0;
+                    entries[n].type = VFS_SYMLINK;
+                    entries[n].size = 0;
+                    n++;
+                }
+                break;
+            }
+        }
         *count = n;
         return 0;
     }
@@ -533,6 +588,37 @@ static int procfs_unmount(vfs_node_t* root) {
 static int procfs_readlink(vfs_node_t* node, char* buf, u32 size) {
     if (!node || !buf || size == 0) return -1;
     u32 ptype = (u32)(u64)node->fs_data;
+    if (ptype == PROC_PID_FD_LINK) {
+        u32 val = (u32)(u64)node->private;
+        u32 pid = val >> 16;
+        u32 fd = val & 0xFFFF;
+        process_t* procs[MAX_PROCESSES];
+        int count = sched_get_processes(procs, MAX_PROCESSES);
+        for (int i = 0; i < count; i++) {
+            if (procs[i]->pid == (int)pid) {
+                if ((int)fd >= 32 || !procs[i]->fds[fd].used) return -1;
+                fd_entry_t *e = &procs[i]->fds[fd];
+                char tmpb[128];
+                const char *name = tmpb;
+                if (e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) {
+                    if (e->data.vnode && e->data.vnode->name[0]) {
+                        /* best effort: vnode name only */
+                        snprintf(tmpb, sizeof(tmpb), "/%s", e->data.vnode->name);
+                    } else snprintf(tmpb, sizeof(tmpb), "fd:%u", fd);
+                } else if (e->type == 6) snprintf(tmpb, sizeof(tmpb), "pipe:[%u]", fd);
+                else if (e->type == 7) snprintf(tmpb, sizeof(tmpb), "pipe:[%u]", fd);
+                else if (e->type == 8) snprintf(tmpb, sizeof(tmpb), "anon_inode:[epoll]");
+                else if (e->type == 9) snprintf(tmpb, sizeof(tmpb), "anon_inode:[eventfd]");
+                else if (e->type == 10) snprintf(tmpb, sizeof(tmpb), "anon_inode:[timerfd]");
+                else snprintf(tmpb, sizeof(tmpb), "fd:%u", fd);
+                int n = 0;
+                for (int j=0; name[j] && n < (int)size-1; j++) buf[n++]=name[j];
+                buf[n]='\0';
+                return n;
+            }
+        }
+        return -1;
+    }
     if (ptype == 105 || ptype == 106 || ptype == 107) { /* exe/cwd/root */
         u32 pid = (u32)(u64)node->private;
         process_t* procs[MAX_PROCESSES];

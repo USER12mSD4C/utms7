@@ -1,6 +1,7 @@
 #include "../../include/types.h"
 #include "../core/vfs.h"
 #include "../core/memory.h"
+#include "../core/sched.h"
 #include "../../include/string.h"
 #include "../../include/udisk.h"
 #include "../drivers/storage/disk.h"
@@ -395,6 +396,17 @@ static int devfs_mount(vfs_node_t** root, const char* dev) {
     extern void devfs_register_tty(void);
     devfs_register_basic_devices();
     devfs_register_tty();
+    /* Standard Linux symlinks */
+    vfs_node_t* fdln = vfs_create_node("fd", VFS_SYMLINK);
+    if (fdln) { fdln->mode=0777; fdln->fs=&devfs_ops; strncpy(fdln->symlink,"/proc/self/fd",VFS_MAX_NAME-1); fdln->parent=n; fdln->next=n->children; n->children=fdln; }
+    vfs_node_t* sin = vfs_create_node("stdin", VFS_SYMLINK);
+    if (sin) { sin->mode=0777; sin->fs=&devfs_ops; strncpy(sin->symlink,"/proc/self/fd/0",VFS_MAX_NAME-1); sin->parent=n; sin->next=n->children; n->children=sin; }
+    vfs_node_t* sout = vfs_create_node("stdout", VFS_SYMLINK);
+    if (sout) { sout->mode=0777; sout->fs=&devfs_ops; strncpy(sout->symlink,"/proc/self/fd/1",VFS_MAX_NAME-1); sout->parent=n; sout->next=n->children; n->children=sout; }
+    vfs_node_t* serr = vfs_create_node("stderr", VFS_SYMLINK);
+    if (serr) { serr->mode=0777; serr->fs=&devfs_ops; strncpy(serr->symlink,"/proc/self/fd/2",VFS_MAX_NAME-1); serr->parent=n; serr->next=n->children; n->children=serr; }
+    vfs_node_t* ptmx = vfs_create_node("ptmx", VFS_FILE);
+    if (ptmx) { ptmx->mode=0666; ptmx->fs=&devfs_ops; ptmx->parent=n; ptmx->next=n->children; n->children=ptmx; }
 
     vfs_node_t* dri = vfs_create_node("dri", VFS_DIR);
     if (dri) {
@@ -436,6 +448,23 @@ static int devfs_unmount(vfs_node_t* root) {
     return 0;
 }
 
+static int devfs_readlink(vfs_node_t* node, char* buf, u32 size) {
+    if (!node || node->type != VFS_SYMLINK || !buf || size == 0) return -1;
+    process_t *p = sched_current();
+    int pid = p ? p->pid : 0;
+    const char *t = node->symlink;
+    if (strcmp(node->name, "fd") == 0) { t = "/proc/self/fd"; }
+    else if (strcmp(node->name, "stdin") == 0) { char tmp[32]; snprintf(tmp,sizeof(tmp),"/proc/%d/fd/0",pid); strncpy(node->symlink,tmp,VFS_MAX_NAME-1); node->symlink[VFS_MAX_NAME-1]=0; t=node->symlink; }
+    else if (strcmp(node->name, "stdout") == 0) { char tmp[32]; snprintf(tmp,sizeof(tmp),"/proc/%d/fd/1",pid); strncpy(node->symlink,tmp,VFS_MAX_NAME-1); node->symlink[VFS_MAX_NAME-1]=0; t=node->symlink; }
+    else if (strcmp(node->name, "stderr") == 0) { char tmp[32]; snprintf(tmp,sizeof(tmp),"/proc/%d/fd/2",pid); strncpy(node->symlink,tmp,VFS_MAX_NAME-1); node->symlink[VFS_MAX_NAME-1]=0; t=node->symlink; }
+    if (!t) return -1;
+    u32 n = strlen(t);
+    if (n >= size) n = size - 1;
+    memcpy(buf, t, n);
+    buf[n] = 0;
+    return (int)n;
+}
+
 static vfs_fs_ops_t devfs_ops = {
     .name = "devfs",
     .mount = devfs_mount,
@@ -445,7 +474,7 @@ static vfs_fs_ops_t devfs_ops = {
     .mkdir = NULL,
     .unlink = NULL,
     .symlink = NULL,
-    .readlink = NULL,
+    .readlink = devfs_readlink,
     .read = devfs_block_read,
     .write = devfs_block_write,
     .readdir = devfs_readdir,
