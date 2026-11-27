@@ -374,15 +374,20 @@ static int procfs_pid_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out
     if (strcmp(name, "exe") == 0) {
         vfs_node_t* n = vfs_create_node("exe", VFS_SYMLINK);
         if (!n) return -1;
-        n->mode = 0777;
-        n->fs = &procfs_ops;
-        n->fs_data = (void*)(u64)105;
-        n->private = (void*)(u64)pid;
-        n->parent = dir;
-        n->next = dir->children;
-        dir->children = n;
-        *out = n;
-        return 0;
+        n->mode = 0777; n->fs=&procfs_ops; n->fs_data=(void*)(u64)105; n->private=(void*)(u64)pid;
+        n->parent=dir; n->next=dir->children; dir->children=n; *out=n; return 0;
+    }
+    if (strcmp(name, "cwd") == 0) {
+        vfs_node_t* n = vfs_create_node("cwd", VFS_SYMLINK);
+        if (!n) return -1;
+        n->mode = 0777; n->fs=&procfs_ops; n->fs_data=(void*)(u64)106; n->private=(void*)(u64)pid;
+        n->parent=dir; n->next=dir->children; dir->children=n; *out=n; return 0;
+    }
+    if (strcmp(name, "root") == 0) {
+        vfs_node_t* n = vfs_create_node("root", VFS_SYMLINK);
+        if (!n) return -1;
+        n->mode = 0777; n->fs=&procfs_ops; n->fs_data=(void*)(u64)107; n->private=(void*)(u64)pid;
+        n->parent=dir; n->next=dir->children; dir->children=n; *out=n; return 0;
     }
 
     return -1;
@@ -437,12 +442,9 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
             entries[n].size = 0;
             n++;
         }
-        if (n < max) {
-            strncpy(entries[n].name, "exe", VFS_MAX_NAME - 1);
-            entries[n].type = VFS_SYMLINK;
-            entries[n].size = 0;
-            n++;
-        }
+        if (n < max) { strncpy(entries[n].name, "exe", VFS_MAX_NAME - 1); entries[n].type = VFS_SYMLINK; entries[n].size = 0; n++; }
+        if (n < max) { strncpy(entries[n].name, "cwd", VFS_MAX_NAME - 1); entries[n].type = VFS_SYMLINK; entries[n].size = 0; n++; }
+        if (n < max) { strncpy(entries[n].name, "root", VFS_MAX_NAME - 1); entries[n].type = VFS_SYMLINK; entries[n].size = 0; n++; }
         *count = n;
         return 0;
     }
@@ -531,13 +533,16 @@ static int procfs_unmount(vfs_node_t* root) {
 static int procfs_readlink(vfs_node_t* node, char* buf, u32 size) {
     if (!node || !buf || size == 0) return -1;
     u32 ptype = (u32)(u64)node->fs_data;
-    if (ptype == 105) { /* exe */
+    if (ptype == 105 || ptype == 106 || ptype == 107) { /* exe/cwd/root */
         u32 pid = (u32)(u64)node->private;
         process_t* procs[MAX_PROCESSES];
         int count = sched_get_processes(procs, MAX_PROCESSES);
         for (int i = 0; i < count; i++) {
             if (procs[i]->pid == (int)pid) {
-                const char *name = procs[i]->name[0] ? procs[i]->name : "/init";
+                const char *name;
+                if (ptype == 106) name = "/"; /* cwd best-effort */
+                else if (ptype == 107) name = procs[i]->chroot_path[0] ? procs[i]->chroot_path : "/";
+                else name = procs[i]->name[0] ? procs[i]->name : "/init";
                 int n = 0;
                 if (name[0] != '/') { if (n < (int)size-1) buf[n++]='/'; }
                 for (int j=0; name[j] && n < (int)size-1; j++) buf[n++]=name[j];
