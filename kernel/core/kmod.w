@@ -315,6 +315,7 @@ export fn module_load(u8* path) -> i32 {
     u64 mod = kmalloc(MOD_SIZEOF);
     if (mod == 0) { kfree(text_base); if (data_base!=0){kfree(data_base);} if (bss_base!=0){kfree(bss_base);} kfree(data); return(-1); }
     memset(mod, 0, MOD_SIZEOF);
+    for (u32 ni=0; ni<63; ni++) { u8 c=mem_load_u8((u64)path+ni); mem_store_u8(mod+MOD_NAME+ni,c); if (c==0) { break; } }
     mem_store_u64(mod + MOD_TEXT_BASE, text_base);
     mem_store_u64(mod + MOD_DATA_BASE, data_base);
     mem_store_u64(mod + MOD_BSS_BASE, bss_base);
@@ -338,7 +339,9 @@ export fn module_load(u8* path) -> i32 {
             memcpy(symtab, data + soff2, ssz2);
             u64 lsh = shdrs + (u64)lnk * (u64)shentsize;
             u64 lsoff = mem_load_u64(lsh + SH_OFFSET);
-            strtab = data + lsoff;
+            u64 lssz = mem_load_u64(lsh + SH_SIZE);
+            strtab = kmalloc(lssz);
+            if (strtab != 0) { memcpy(strtab, data + lsoff, lssz); }
             break;
         }
     }
