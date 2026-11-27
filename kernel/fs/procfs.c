@@ -15,6 +15,8 @@ extern u32 get_ticks(void);
 #define PROC_PID_DIR     100
 #define PROC_PID_CMDLINE 101
 #define PROC_PID_STATUS  102
+#define PROC_PID_STAT    103
+#define PROC_PID_MAPS    104
 #define PROC_I915_DIAG   200
 
 static vfs_fs_ops_t procfs_ops;
@@ -140,9 +142,47 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
                     else if (procs[i]->state == 4) state_str = "B";
                     else if (procs[i]->state == 5) state_str = "Z";
                     len = snprintf(tmp, sizeof(tmp),
-                        "Name:\t%s\nState:\t%s\nPid:\t%d\nPPid:\t%d\n",
+                        "Name:\t%s\nState:\t%s\nPid:\t%d\nPPid:\t%d\nUid:\t0 0 0 0\nGid:\t0 0 0 0\n",
                         procs[i]->name, state_str,
                         procs[i]->pid, procs[i]->ppid);
+                    break;
+                }
+            }
+            break;
+        }
+        case PROC_PID_STAT: {
+            u32 pid = (u32)(u64)node->private;
+            process_t* procs[MAX_PROCESSES];
+            int count = sched_get_processes(procs, MAX_PROCESSES);
+            for (int i = 0; i < count; i++) {
+                if (procs[i]->pid == (int)pid) {
+                    char state = 'R';
+                    if (procs[i]->state == 3) state = 'S';
+                    else if (procs[i]->state == 4) state = 'D';
+                    else if (procs[i]->state == 5) state = 'Z';
+                    len = snprintf(tmp, sizeof(tmp),
+                        "%d (%s) %c %d %d %d 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+                        procs[i]->pid, procs[i]->name[0]?procs[i]->name:"unknown", state,
+                        procs[i]->ppid, procs[i]->pid, procs[i]->pid);
+                    break;
+                }
+            }
+            break;
+        }
+        case PROC_PID_MAPS: {
+            u32 pid = (u32)(u64)node->private;
+            process_t* procs[MAX_PROCESSES];
+            int count = sched_get_processes(procs, MAX_PROCESSES);
+            for (int i = 0; i < count; i++) {
+                if (procs[i]->pid == (int)pid) {
+                    u64 heap_s = procs[i]->heap_start ? procs[i]->heap_start : 0x401000;
+                    u64 heap_e = procs[i]->heap_end ? procs[i]->heap_end : heap_s;
+                    len = snprintf(tmp, sizeof(tmp),
+                        "00400000-%08lx r-xp 00000000 00:00 0 %s\n"
+                        "%08lx-%08lx rw-p 00000000 00:00 0 [heap]\n"
+                        "7ffffffde000-7ffffffff000 rw-p 00000000 00:00 0 [stack]\n",
+                        (unsigned long)heap_s, procs[i]->name[0]?procs[i]->name:"/init",
+                        (unsigned long)heap_s, (unsigned long)heap_e);
                     break;
                 }
             }
@@ -245,6 +285,12 @@ static int procfs_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
         *out = n;
         return 0;
     }
+    if (strcmp(name, "self") == 0) {
+        process_t* cur = sched_current();
+        if (!cur) return -1;
+        char pidname[16]; snprintf(pidname, sizeof(pidname), "%d", cur->pid);
+        return procfs_lookup(dir, pidname, out);
+    }
 
     u32 pid = 0;
     int is_num = 1;
@@ -311,8 +357,15 @@ static int procfs_pid_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out
         *out = n;
         return 0;
     }
+    if (strcmp(name, "stat") == 0) {
+        vfs_node_t* n = procfs_make_file("stat", PROC_PID_STAT, dir);
+        if (!n) return -1;
+        n->private = (void*)(u64)pid;
+        *out = n;
+        return 0;
+    }
     if (strcmp(name, "maps") == 0) {
-        vfs_node_t* n = procfs_make_file("maps", 6, dir);
+        vfs_node_t* n = procfs_make_file("maps", PROC_PID_MAPS, dir);
         if (!n) return -1;
         n->private = (void*)(u64)pid;
         *out = n;
@@ -360,6 +413,12 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
             n++;
         }
         if (n < max) {
+            strncpy(entries[n].name, "stat", VFS_MAX_NAME - 1);
+            entries[n].type = VFS_FILE;
+            entries[n].size = 0;
+            n++;
+        }
+        if (n < max) {
             strncpy(entries[n].name, "maps", VFS_MAX_NAME - 1);
             entries[n].type = VFS_FILE;
             entries[n].size = 0;
@@ -378,6 +437,7 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
     if (n < max) { strncpy(entries[n].name, "filesystems", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "stat", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "loadavg", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+    if (n < max) { strncpy(entries[n].name, "self", VFS_MAX_NAME - 1); entries[n].type = VFS_DIR; entries[n].size = 0; n++; }
 
     process_t* procs[MAX_PROCESSES];
     int pcount = sched_get_processes(procs, MAX_PROCESSES);
