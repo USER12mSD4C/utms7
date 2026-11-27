@@ -6,7 +6,7 @@ LD = ld
 MKMOD = tools/mkmod
 
 ASFLAGS = -f elf64
-CFLAGS = -m64 -ffreestanding -nostdlib -Iinclude -fno-stack-protector -mno-red-zone -O2 -g
+CFLAGS = -m64 -ffreestanding -nostdlib -Iinclude -include include/config.h -fno-stack-protector -mno-red-zone -O2 -g
 KCFLAGS = $(CFLAGS) -mno-sse
 UCFLAGS = $(CFLAGS) -msse2
 LDFLAGS = -m elf_x86_64 -T linker.ld -nostdlib
@@ -157,6 +157,15 @@ $(B)/kernel/core/wexp.o: kernel/core/wexp.w
 	mkdir -p $(B)/kernel/core
 	/usr/bin/wand2c $< -fo -o $@
 eoc
+$(B)/kernel/core/kmod.o: kernel/core/kmod.w
+	mkdir -p $(B)/kernel/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+$(B)/kernel/core/kmod_shim.o: kernel/core/kmod_shim.c
+	mkdir -p $(B)/kernel/core
+	$(CC) $(KCFLAGS) -c -o $@ $<
+eoc
+
 $(B)/kernel/core/math_fast.o: kernel/core/math_fast.w
 	mkdir -p $(B)/kernel/core
 	/usr/bin/wand2c $< -fo -o $@
@@ -222,7 +231,7 @@ eoc
 # Object groups
 ARCH = $(B)/kernel/arch/x86_64/entry.o $(B)/kernel/arch/x86_64/isr.o $(B)/kernel/arch/x86_64/syscall_asm.o $(B)/kernel/arch/x86_64/gdt_flush.o $(B)/kernel/arch/x86_64/gdt.o $(B)/kernel/arch/x86_64/idt.o $(B)/kernel/arch/x86_64/paging.o $(B)/kernel/arch/x86_64/irq.o
 
-KRN = $(B)/kernel/core/kernel.o $(B)/kernel/core/sched.o $(B)/kernel/core/memory.o $(B)/kernel/core/lz4.o $(B)/kernel/core/zram.o $(B)/kernel/core/zram_lock.o $(B)/kernel/core/vfs.o $(B)/kernel/core/unix.o $(B)/kernel/core/panic.o $(B)/kernel/core/kmod.o $(B)/kernel/core/wexp.o $(B)/kernel/core/binfmt.o $(B)/kernel/core/elf.o $(B)/kernel/core/syscall.o $(B)/kernel/core/acpi.o $(B)/kernel/core/bootinfo.o $(B)/kernel/core/kchan.o $(B)/kernel/core/ai_tensor.o $(B)/kernel/core/math_fast_sys.o $(B)/kernel/core/sched_core.o $(B)/kernel/core/sched_policy.o $(B)/kernel/core/math_fast.o $(B)/kernel/core/math_ai.o $(B)/kernel/core/softf32.o
+KRN = $(B)/kernel/core/kernel.o $(B)/kernel/core/sched.o $(B)/kernel/core/memory.o $(B)/kernel/core/lz4.o $(B)/kernel/core/zram.o $(B)/kernel/core/zram_lock.o $(B)/kernel/core/vfs.o $(B)/kernel/core/unix.o $(B)/kernel/core/panic.o $(B)/kernel/core/kmod.o $(B)/kernel/core/kmod_shim.o $(B)/kernel/core/wexp.o $(B)/kernel/core/binfmt.o $(B)/kernel/core/elf.o $(B)/kernel/core/syscall.o $(B)/kernel/core/acpi.o $(B)/kernel/core/bootinfo.o $(B)/kernel/core/kchan.o $(B)/kernel/core/ai_tensor.o $(B)/kernel/core/math_fast_sys.o $(B)/kernel/core/sched_core.o $(B)/kernel/core/sched_policy.o $(B)/kernel/core/math_fast.o $(B)/kernel/core/math_ai.o $(B)/kernel/core/softf32.o
 
 STR = $(B)/kernel/drivers/storage/disk.o $(B)/kernel/drivers/storage/ahci.o $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(B)/kernel/drivers/storage/udisk.o $(B)/kernel/drivers/storage/gpt_wand.o
 
@@ -258,10 +267,37 @@ LIBC = $(B)/lib/string.o $(B)/lib/ctype.o $(B)/lib/stdlib.o $(B)/lib/stdio.o $(B
 CRT = $(B)/lib/crt0.o $(LIBC)
 LIB = $(B)/lib/font.o $(B)/lib/zlib.o $(LIBC)
 
-ALL = $(ARCH) $(KRN) $(STR) $(INP) $(GPU) $(PCI) $(USB) $(SND) $(FS) $(NET) $(LIB) $(LCMP) $(ADD)
+
+# Module/wexp config
+CONFIG ?= .config
+MODDIR = modules
+
+$(MODDIR)/%.ko: $(B)/%.o
+	mkdir -p $(dir $@)
+	cp $< $@
+eoc
+
+$(MODDIR)/%.wexp: %.w
+	mkdir -p $(dir $@)
+	/usr/bin/wand2c $< -fw -o $@
+eoc
+
+# Config-driven module objects (y=builtin, m=.ko, w=.wexp)
+# BEGIN MODS (generated)
+MOD_KO = 
+MOD_WEXP = 
+BUILTIN_REMOVE =
+ALL = build/kernel/arch/x86_64/entry.o build/kernel/arch/x86_64/isr.o build/kernel/arch/x86_64/syscall_asm.o build/kernel/arch/x86_64/gdt_flush.o build/kernel/arch/x86_64/gdt.o build/kernel/arch/x86_64/idt.o build/kernel/arch/x86_64/paging.o build/kernel/arch/x86_64/irq.o build/kernel/core/kernel.o build/kernel/core/sched.o build/kernel/core/memory.o build/kernel/core/lz4.o build/kernel/core/zram.o build/kernel/core/zram_lock.o build/kernel/core/vfs.o build/kernel/core/unix.o build/kernel/core/panic.o build/kernel/core/kmod.o build/kernel/core/kmod_shim.o build/kernel/core/wexp.o build/kernel/core/binfmt.o build/kernel/core/elf.o build/kernel/core/syscall.o build/kernel/core/acpi.o build/kernel/core/bootinfo.o build/kernel/core/kchan.o build/kernel/core/ai_tensor.o build/kernel/core/math_fast_sys.o build/kernel/core/sched_core.o build/kernel/core/sched_policy.o build/kernel/core/math_fast.o build/kernel/core/math_ai.o build/kernel/core/softf32.o build/kernel/drivers/storage/disk.o build/kernel/drivers/storage/ahci.o build/kernel/drivers/storage/mbr.o build/kernel/drivers/storage/gpt.o build/kernel/drivers/storage/udisk.o build/kernel/drivers/storage/gpt_wand.o build/kernel/drivers/input/keyboard.o build/kernel/drivers/input/mouse.o build/kernel/drivers/input/keyboard_shim.o build/kernel/drivers/input/mouse_shim.o build/kernel/drivers/input/evdev.o build/kernel/drivers/input/evdev_shim.o build/kernel/drivers/input/kbdmap.o build/kernel/drivers/input/mouse_packet.o build/kernel/drivers/gpu/drm.o build/kernel/drivers/gpu/i915.o build/kernel/drivers/gpu/gem.o build/kernel/drivers/gpu/gem_backing.o build/kernel/drivers/gpu/drm_caps.o build/kernel/drivers/gpu/drm_uapi.o build/kernel/drivers/gpu/i915_bios.o build/kernel/drivers/gpu/i915_dpll.o build/kernel/drivers/gpu/i915_plane.o build/kernel/drivers/gpu/nouveau.o build/kernel/drivers/gpu/nouveau_detect.o build/kernel/drivers/gpu/amdgpu_detect.o build/kernel/drivers/gpu/amdgpu.o build/kernel/drivers/gpu/amdgpu_fw.o build/kernel/drivers/gpu/amdgpu_gem.o build/kernel/drivers/gpu/amdgpu_compute.o build/kernel/drivers/pci/pci.o build/kernel/drivers/pci/pci_shim.o build/kernel/drivers/usb/usb_core.o build/kernel/drivers/usb/usb_hid.o build/kernel/drivers/usb/usb_storage.o build/kernel/drivers/usb/xhci.o build/kernel/drivers/sound/sound.o build/kernel/fs/ufs.o build/kernel/fs/ufs_shim.o build/kernel/fs/fat.o build/kernel/fs/fat32.o build/kernel/fs/ext4.o build/kernel/fs/procfs.o build/kernel/fs/devfs.o build/kernel/fs/devfs_null.o build/kernel/fs/devfs_tty.o build/kernel/drivers/net/netdev.o build/kernel/drivers/net/netdev_shim.o build/kernel/drivers/net/netutil.o build/kernel/drivers/net/e1000.o build/kernel/drivers/net/rtl8139.o build/lib/font.o build/lib/zlib.o build/lib/string.o build/lib/ctype.o build/lib/stdlib.o build/lib/stdio.o build/lib/errno.o build/lib/libc.o build/lib/pthread.o build/linux_compat/pci.o build/linux_compat/interrupt.o build/linux_compat/dma.o build/linux_compat/virtio_gpu.o build/adders/ski.o
+# END MODS
+
+ALL_RAW = $(ARCH) $(KRN) $(STR) $(INP) $(GPU) $(PCI) $(USB) $(SND) $(FS) $(NET) $(LIB) $(LCMP) $(ADD)
 
 # Kernel binary
-$(B)/kernel.bin: $(ALL)
+include/config.h: .config
+	python3 tools/menuconfig.py --defconfig
+eoc
+
+$(B)/kernel.bin: include/config.h $(ALL)
 	mkdir -p $(B)
 	$(LD) $(LDFLAGS) -o $@ $(ALL)
 eoc
@@ -313,15 +349,31 @@ $(B)/bin/ping.bin: $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/
 eoc
 
 # All binaries
-BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/hex.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/cc.bin $(B)/bin/netd.bin $(B)/bin/ping.bin
+BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/hex.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin
 
 # Modules
-kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o
+kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(MOD_KO) $(MOD_WEXP)
 	mkdir -p modules
 	cp $(B)/kernel/drivers/storage/mbr.o modules/mbr.ko
 	cp $(B)/kernel/drivers/storage/gpt.o modules/gpt.ko
+	sh -c 'for f in $(MOD_KO) $(MOD_WEXP); do bn=$$(basename "$$f"); if [ -f "$$f" ] && [ "$$f" != "modules/$$bn" ]; then cp "$$f" modules/; fi; done'
 	echo " MODULES BUILT "
 eoc
+
+# Kconfig
+menuconfig:
+	python3 tools/menuconfig.py
+	python3 tools/apply_mods.py
+eoc
+
+oldconfig:
+	python3 tools/menuconfig.py --defconfig
+	python3 tools/apply_mods.py
+eoc
+
+kconfig: menuconfig
+eoc
+
 
 # ISO
 iso: $(B)/kernel.bin $(BINS) kom
@@ -331,7 +383,6 @@ iso: $(B)/kernel.bin $(BINS) kom
 	cp $(B)/kernel.bin iso/boot/kernel.bin
 	cp $(B)/bin/init.bin iso/modules/init.bin
 	cp $(B)/bin/sfsh.bin iso/modules/sfsh.bin
-	cp $(B)/bin/cc.bin iso/modules/cc.bin
 	cp $(B)/bin/udisk.bin iso/modules/udisk.bin
 	cp $(B)/bin/lsblk.bin iso/modules/lsblk.bin
 	cp $(B)/bin/mount.bin iso/modules/mount.bin
@@ -355,7 +406,6 @@ iso: $(B)/kernel.bin $(BINS) kom
 	sh -c 'echo "    multiboot2 /boot/kernel.bin" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/init.bin init" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/sfsh.bin sfsh" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/cc.bin cc" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/udisk.bin udisk" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/lsblk.bin lsblk" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/mount.bin mount" >> iso/boot/grub/grub.cfg'
@@ -386,7 +436,7 @@ build:
 	call $(B)/kernel.bin
 	call $(B)/bin/init.bin
 	call $(B)/bin/sfsh.bin
-	call $(B)/bin/cc.bin
+	call
 	call $(B)/bin/udisk.bin
 	call $(B)/bin/lsblk.bin
 	call $(B)/bin/mount.bin

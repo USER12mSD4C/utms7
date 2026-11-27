@@ -171,7 +171,7 @@ export fn wexp_load(u8* path, u64 data, u32 size) -> i32 {
             u64 ea=rd64(ed2+ep); ep=ep+8; ep=ep+4; u32 pc=rd32(ed2+ep); ep=ep+4; ep=ep+4; ep=ep+pc*4;
             u64 enm=cstr(data,strtab_offset,strtab_size,en);
             if (enm!=0 && ek==1 && (streq((u8*)enm,"module_init")!=0 || streq((u8*)enm,"init_module")!=0 || streq((u8*)enm,"_start")!=0)) {
-                mem_store_u64(mod+128, image+ea); 
+                mem_store_u64(mod+112, image+ea); 
                 break;
             }
         }

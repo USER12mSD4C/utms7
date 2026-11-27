@@ -5,57 +5,89 @@
 
 /* Kernel features */
 #define CONFIG_AI_SYSCALLS 1
+#define CONFIG_AI_SYSCALLS_MODULE 0
+#define CONFIG_AI_SYSCALLS_WEXP 0
 #define CONFIG_PROCFS 1
+#define CONFIG_PROCFS_MODULE 0
+#define CONFIG_PROCFS_WEXP 0
 #define CONFIG_DEVFS 1
+#define CONFIG_DEVFS_MODULE 0
+#define CONFIG_DEVFS_WEXP 0
 
 /* Drivers - Graphics */
 #define CONFIG_DRM 1
+#define CONFIG_DRM_MODULE 0
+#define CONFIG_DRM_WEXP 0
 #define CONFIG_I915 1
+#define CONFIG_I915_MODULE 0
+#define CONFIG_I915_WEXP 0
 #define CONFIG_AMDGPU 1
-#define CONFIG_AMDGPU_PROBE 1
-#define CONFIG_AMDGPU_DIAG 1
-/* #undef CONFIG_AMDGPU_FIRMWARE */
-/* #undef CONFIG_AMDGPU_GMC */
-/* #undef CONFIG_AMDGPU_GEM_VRAM */
-/* #undef CONFIG_AMDGPU_SDMA */
-/* #undef CONFIG_AMDGPU_COMPUTE */
+#define CONFIG_AMDGPU_MODULE 0
+#define CONFIG_AMDGPU_WEXP 0
 #define CONFIG_NOUVEAU 1
+#define CONFIG_NOUVEAU_MODULE 0
+#define CONFIG_NOUVEAU_WEXP 0
 
 /* Drivers - Input */
 #define CONFIG_PS2_KEYBOARD 1
+#define CONFIG_PS2_KEYBOARD_MODULE 0
+#define CONFIG_PS2_KEYBOARD_WEXP 0
 #define CONFIG_PS2_MOUSE 1
+#define CONFIG_PS2_MOUSE_MODULE 0
+#define CONFIG_PS2_MOUSE_WEXP 0
 #define CONFIG_EVDEV 1
+#define CONFIG_EVDEV_MODULE 0
+#define CONFIG_EVDEV_WEXP 0
 
 /* Drivers - Storage */
 #define CONFIG_AHCI 1
+#define CONFIG_AHCI_MODULE 0
+#define CONFIG_AHCI_WEXP 0
 #define CONFIG_UDISK 1
-#define CONFIG_USB 1
-#define CONFIG_USB_XHCI 1
-#define CONFIG_USB_HID 1
-#define CONFIG_USB_STORAGE 1
-/* #undef CONFIG_USB_EHCI */
-/* #undef CONFIG_USB_OHCI */
-/* #undef CONFIG_USB_UHCI */
+#define CONFIG_UDISK_MODULE 0
+#define CONFIG_UDISK_WEXP 0
 
-/* Drivers - Sound (detection only by default) */
+/* Drivers - USB */
+#define CONFIG_USB 1
+#define CONFIG_USB_MODULE 0
+#define CONFIG_USB_WEXP 0
+#define CONFIG_USB_XHCI 1
+#define CONFIG_USB_XHCI_MODULE 0
+#define CONFIG_USB_XHCI_WEXP 0
+
+/* Drivers - Sound */
 #define CONFIG_SOUND 1
-#define CONFIG_HDA 1
-#define CONFIG_AC97 1
+#define CONFIG_SOUND_MODULE 0
+#define CONFIG_SOUND_WEXP 0
 
 /* Drivers - Net */
 #define CONFIG_NET 1
+#define CONFIG_NET_MODULE 0
+#define CONFIG_NET_WEXP 0
 #define CONFIG_E1000 1
+#define CONFIG_E1000_MODULE 0
+#define CONFIG_E1000_WEXP 0
 #define CONFIG_RTL8139 1
+#define CONFIG_RTL8139_MODULE 0
+#define CONFIG_RTL8139_WEXP 0
 
 /* Filesystems */
 #define CONFIG_UFS 1
+#define CONFIG_UFS_MODULE 0
+#define CONFIG_UFS_WEXP 0
 #define CONFIG_FAT 1
+#define CONFIG_FAT_MODULE 0
+#define CONFIG_FAT_WEXP 0
 #define CONFIG_EXT4 1
+#define CONFIG_EXT4_MODULE 0
+#define CONFIG_EXT4_WEXP 0
 
 /* Debug/Diag */
 #define CONFIG_I915_DIAG 1
-/* Read-only MMIO mapping/snapshot for i915 Gen6 bringup. Default off: no MMIO mapping, no register reads/writes. */
-/* #undef CONFIG_I915_MMIO_READONLY */
+#define CONFIG_I915_DIAG_MODULE 0
+#define CONFIG_I915_DIAG_WEXP 0
 #define CONFIG_SERIAL_LOG 1
+#define CONFIG_SERIAL_LOG_MODULE 0
+#define CONFIG_SERIAL_LOG_WEXP 0
 
 #endif

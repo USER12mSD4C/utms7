@@ -5,48 +5,47 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(ROOT, '.config')
 CONFIG_H = os.path.join(ROOT, 'include', 'config.h')
 
+# (section, name, prompt, kind, default) kind: bool|tristate
 OPTIONS = [
-    ("Kernel features", None),
-    ("CONFIG_AI_SYSCALLS", "AI/math fast-path syscalls (uSYS_sort_*, uSYS_ai_*)", True),
-    ("CONFIG_PROCFS", "procfs (/proc)", True),
-    ("CONFIG_DEVFS", "devfs (/dev)", True),
-    ("Drivers - Graphics", None),
-    ("CONFIG_DRM", "DRM/KMS core", True),
-    ("CONFIG_I915", "Intel i915 Gen6 (T420/HD3000)", True),
-    ("CONFIG_AMDGPU", "AMD GPU (Polaris/RX570 master)", True),
-    ("CONFIG_AMDGPU_PROBE", "AMDGPU safe PCI/MMIO identity probe", True),
-    ("CONFIG_AMDGPU_DIAG", "AMDGPU diag (/proc, verbose identity)", True),
-    ("CONFIG_AMDGPU_FIRMWARE", "AMDGPU firmware loader/validation", False),
-    ("CONFIG_AMDGPU_GMC", "AMDGPU GMC/VRAM/GTT foundation", False),
-    ("CONFIG_AMDGPU_GEM_VRAM", "AMDGPU GEM VRAM/GTT backing", False),
-    ("CONFIG_AMDGPU_SDMA", "AMDGPU SDMA ring skeleton", False),
-    ("CONFIG_AMDGPU_COMPUTE", "AMDGPU compute ring/AI ABI stubs", False),
-    ("CONFIG_NOUVEAU", "Nouveau/NVIDIA (GTX 1050 Ti skeleton, untested)", True),
-    ("Drivers - Input", None),
-    ("CONFIG_PS2_KEYBOARD", "PS/2 keyboard", True),
-    ("CONFIG_PS2_MOUSE", "PS/2 mouse", True),
-    ("CONFIG_EVDEV", "evdev (/dev/input/event*)", True),
-    ("Drivers - Storage", None),
-    ("CONFIG_AHCI", "AHCI/SATA", True),
-    ("CONFIG_UDISK", "UDISK/USB storage", True),
-    ("Drivers - Net", None),
-    ("CONFIG_NET", "Network stack support", True),
-    ("CONFIG_E1000", "Intel e1000 NIC", True),
-    ("CONFIG_RTL8139", "Realtek RTL8139 NIC", True),
-    ("Filesystems", None),
-    ("CONFIG_UFS", "UFS filesystem", True),
-    ("CONFIG_FAT", "FAT filesystem", True),
-    ("CONFIG_EXT4", "ext4 filesystem (read)", True),
-    ("Debug/Diag", None),
-    ("CONFIG_I915_DIAG", "i915/DRM diag (/dev/i915_diag, /proc/i915_diag)", True),
-    ("CONFIG_SERIAL_LOG", "Serial port logging", True),
+    ("Kernel features", None, None, None),
+    ("CONFIG_AI_SYSCALLS", "AI/math fast-path syscalls (uSYS_sort_*, uSYS_ai_*)", "bool", "y"),
+    ("CONFIG_PROCFS", "procfs (/proc)", "tristate", "y"),
+    ("CONFIG_DEVFS", "devfs (/dev)", "tristate", "y"),
+    ("Drivers - Graphics", None, None, None),
+    ("CONFIG_DRM", "DRM/KMS core", "tristate", "y"),
+    ("CONFIG_I915", "Intel i915 Gen6 (T420/HD3000)", "tristate", "y"),
+    ("CONFIG_AMDGPU", "AMD GPU (Polaris/RX570 master)", "tristate", "y"),
+    ("CONFIG_NOUVEAU", "Nouveau/NVIDIA (GTX 1050 Ti skeleton, untested)", "tristate", "n"),
+    ("Drivers - Input", None, None, None),
+    ("CONFIG_PS2_KEYBOARD", "PS/2 keyboard", "tristate", "y"),
+    ("CONFIG_PS2_MOUSE", "PS/2 mouse", "tristate", "y"),
+    ("CONFIG_EVDEV", "evdev (/dev/input/event*)", "tristate", "y"),
+    ("Drivers - Storage", None, None, None),
+    ("CONFIG_AHCI", "AHCI/SATA", "tristate", "y"),
+    ("CONFIG_UDISK", "UDISK/USB storage", "tristate", "y"),
+    ("Drivers - USB", None, None, None),
+    ("CONFIG_USB", "USB core", "tristate", "y"),
+    ("CONFIG_USB_XHCI", "xHCI", "tristate", "y"),
+    ("Drivers - Sound", None, None, None),
+    ("CONFIG_SOUND", "Sound core", "tristate", "y"),
+    ("Drivers - Net", None, None, None),
+    ("CONFIG_NET", "Network stack support", "tristate", "y"),
+    ("CONFIG_E1000", "Intel e1000 NIC", "tristate", "y"),
+    ("CONFIG_RTL8139", "Realtek RTL8139 NIC", "tristate", "y"),
+    ("Filesystems", None, None, None),
+    ("CONFIG_UFS", "UFS filesystem", "tristate", "y"),
+    ("CONFIG_FAT", "FAT filesystem", "tristate", "y"),
+    ("CONFIG_EXT4", "ext4 filesystem (read)", "tristate", "y"),
+    ("Debug/Diag", None, None, None),
+    ("CONFIG_I915_DIAG", "i915/DRM diag (/dev/i915_diag, /proc/i915_diag)", "bool", "y"),
+    ("CONFIG_SERIAL_LOG", "Serial port logging", "bool", "y"),
 ]
 
 def load_config():
     vals = {}
     for o in OPTIONS:
         if o[1] is not None:
-            vals[o[0]] = o[2]
+            vals[o[0]] = o[3]
     if os.path.exists(CONFIG_PATH):
         for line in open(CONFIG_PATH):
             line=line.strip()
@@ -55,17 +54,19 @@ def load_config():
                 k,v = line.split('=',1)
                 k=k.strip(); v=v.strip()
                 if k in vals:
-                    vals[k] = v in ('y','Y','1','true','True')
+                    if v in ('y','m','n','w'): vals[k]=v
+                    elif v in ('1','true','True'): vals[k]='y'
+                    elif v in ('0','false','False'): vals[k]='n'
     return vals
 
 def save_config(vals):
     with open(CONFIG_PATH,'w') as f:
-        f.write('# UTMS7 kernel configuration\n')
+        f.write('# UTMS7 kernel configuration\n# y=builtin, m=module(.ko), w=wexp module, n=disabled\n')
         for o in OPTIONS:
             if o[1] is None:
                 f.write(f'\n# {o[0]}\n')
             else:
-                f.write(f'{o[0]}={"y" if vals.get(o[0], o[2]) else "n"}\n')
+                f.write(f"{o[0]}={vals.get(o[0], o[3])}\n")
     os.makedirs(os.path.dirname(CONFIG_H), exist_ok=True)
     with open(CONFIG_H,'w') as f:
         f.write('/* Generated from .config - do not edit manually */\n')
@@ -74,11 +75,15 @@ def save_config(vals):
             if o[1] is None:
                 f.write(f'\n/* {o[0]} */\n')
             else:
-                v = vals.get(o[0], o[2])
-                if v:
-                    f.write(f'#define {o[0]} 1\n')
+                v = vals.get(o[0], o[3])
+                if v == 'y':
+                    f.write(f'#define {o[0]} 1\n#define {o[0]}_MODULE 0\n#define {o[0]}_WEXP 0\n')
+                elif v == 'm':
+                    f.write(f'/* #undef {o[0]} */\n#define {o[0]}_MODULE 1\n#define {o[0]}_WEXP 0\n')
+                elif v == 'w':
+                    f.write(f'/* #undef {o[0]} */\n#define {o[0]}_MODULE 0\n#define {o[0]}_WEXP 1\n')
                 else:
-                    f.write(f'/* #undef {o[0]} */\n')
+                    f.write(f'/* #undef {o[0]} */\n#define {o[0]}_MODULE 0\n#define {o[0]}_WEXP 0\n')
         f.write('\n#endif\n')
 
 def menu(stdscr):
@@ -95,7 +100,7 @@ def menu(stdscr):
     while True:
         stdscr.erase()
         h,w = stdscr.getmaxyx()
-        title = " UTMS7 menuconfig (arrows/jk: move, space/enter: toggle, s: save, q: quit) "
+        title = " UTMS7 menuconfig (arrows/jk:move space:cycle y/m/w/n s:save q:quit) "
         stdscr.addnstr(0, 0, title.ljust(w), w-1, curses.color_pair(1)|curses.A_BOLD)
         row = 2
         for idx,o in enumerate(items):
@@ -104,7 +109,8 @@ def menu(stdscr):
                 stdscr.addnstr(row, 2, f"--- {o[0]} ---", w-4, curses.A_BOLD|curses.color_pair(3))
             else:
                 sel = selectable[pos] == idx
-                mark = '[*]' if vals.get(o[0], o[2]) else '[ ]'
+                v = vals.get(o[0], o[3])
+                mark = {'y':'[*]','n':'[ ]','m':'[M]','w':'[W]'}.get(v,'[ ]')
                 line = f" {mark} {o[0]:<22} {o[1]}"
                 attr = curses.color_pair(1) if sel else 0
                 stdscr.addnstr(row, 2, line, w-4, attr)
@@ -124,7 +130,12 @@ def menu(stdscr):
             pos = max(pos-1, 0)
         if ch in (ord(' '), ord('\n'), curses.KEY_ENTER, 10, 13):
             o = items[selectable[pos]]
-            vals[o[0]] = not vals.get(o[0], o[2])
+            cur = vals.get(o[0], o[3])
+            if o[2] == 'bool':
+                vals[o[0]] = 'n' if cur == 'y' else 'y'
+            else:
+                order = ['n','y','m','w']
+                vals[o[0]] = order[(order.index(cur)+1) % len(order)] if cur in order else 'y' 
     save_config(vals)
 
 def main():
