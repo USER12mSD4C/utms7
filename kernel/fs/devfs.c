@@ -501,7 +501,7 @@ vfs_node_t* devfs_register_node(const char *path, u32 type, vfs_fs_ops_t *ops, v
         if (!pn) return NULL;
         strncpy(pn->path, path, 63); pn->path[63]=0;
         pn->type=type; pn->ops=ops; pn->private=private; pn->next=pending_node_list; pending_node_list=pn;
-        return (vfs_node_t*)1; /* sentinel: queued */
+        return (vfs_node_t*)1;
     }
     const char* name = path; for(const char* p2=path; *p2; p2++) if(*p2=='/') name=p2+1;
     vfs_node_t* parent = devfs_root_node;

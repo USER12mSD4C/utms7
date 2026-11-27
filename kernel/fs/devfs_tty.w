@@ -56,7 +56,7 @@ export fn devfs_register_tty() -> u64 {
     sb((u64)p_tty,0,'t'); sb((u64)p_tty,1,'t'); sb((u64)p_tty,2,'y'); sb((u64)p_tty,3,0);
     sb((u64)p_console,0,'c'); sb((u64)p_console,1,'o'); sb((u64)p_console,2,'n'); sb((u64)p_console,3,'s'); sb((u64)p_console,4,'o'); sb((u64)p_console,5,'l'); sb((u64)p_console,6,'e'); sb((u64)p_console,7,0);
     init_ops((u64)tty_ops, (u64)tty_name, (u64)tty_read, (u64)tty_write);
-    devfs_register_node((u64)p_tty, 1, (u64)tty_ops, 0);
-    devfs_register_node((u64)p_console, 1, (u64)tty_ops, 0);
+    devfs_register_node("tty", 1, (u64)tty_ops, 0);
+    devfs_register_node("console", 1, (u64)tty_ops, 0);
     return(0);
 }

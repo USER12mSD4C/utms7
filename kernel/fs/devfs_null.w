@@ -59,9 +59,9 @@ export fn devfs_register_basic_devices() -> u64 {
     init_ops((u64)zero_ops, (u64)zero_name, (u64)dev_zero_read, (u64)dev_zero_write);
     init_ops((u64)urandom_ops, (u64)urandom_name, (u64)dev_urandom_read, (u64)dev_urandom_write);
 
-    devfs_register_node((u64)p_null, 1, (u64)null_ops, 0);
-    devfs_register_node((u64)p_zero, 1, (u64)zero_ops, 0);
-    devfs_register_node((u64)p_urandom, 1, (u64)urandom_ops, 0);
-    devfs_register_node((u64)p_random, 1, (u64)urandom_ops, 0);
+    devfs_register_node("null", 1, (u64)null_ops, 0);
+    devfs_register_node("zero", 1, (u64)zero_ops, 0);
+    devfs_register_node("urandom", 1, (u64)urandom_ops, 0);
+    devfs_register_node("random", 1, (u64)urandom_ops, 0);
     return(0);
 }
