@@ -283,6 +283,7 @@ export fn module_load(u8* path) -> i32 {
     u64 text_base = 0; u32 text_size = 0;
     u64 data_base = 0; u32 data_size = 0;
     u64 bss_base = 0; u32 bss_size = 0;
+    u64 rodata_base = 0; u32 rodata_size = 0;
 
     for (u16 i = 0; i < shnum; i++) {
         u64 sh = shdrs + (u64)i * (u64)shentsize;
@@ -307,6 +308,11 @@ export fn module_load(u8* path) -> i32 {
             bss_base = kmalloc(ssz);
             if (bss_base == 0) { if (data_base!=0) { kfree(data_base); } if (text_base!=0) { kfree(text_base); } kfree(data); return(-1); }
             memset(bss_base, 0, ssz);
+        } else if (kstreq(sname, ".rodata") != 0) {
+            rodata_size = (u32)ssz;
+            rodata_base = kmalloc(ssz);
+            if (rodata_base == 0) { if (bss_base!=0){kfree(bss_base);} if (data_base!=0){kfree(data_base);} if (text_base!=0){kfree(text_base);} kfree(data); return(-1); }
+            memcpy(rodata_base, data + soff, ssz);
         }
     }
 
@@ -319,9 +325,11 @@ export fn module_load(u8* path) -> i32 {
     mem_store_u64(mod + MOD_TEXT_BASE, text_base);
     mem_store_u64(mod + MOD_DATA_BASE, data_base);
     mem_store_u64(mod + MOD_BSS_BASE, bss_base);
+    mem_store_u64(mod + MOD_RODATA_BASE, rodata_base);
     mem_store_u32(mod + MOD_TEXT_SIZE, text_size);
     mem_store_u32(mod + MOD_DATA_SIZE, data_size);
     mem_store_u32(mod + MOD_BSS_SIZE, bss_size);
+    mem_store_u32(mod + MOD_RODATA_SIZE, rodata_size);
 
     u64 symtab = 0;
     u64 strtab = 0;
@@ -352,10 +360,25 @@ export fn module_load(u8* path) -> i32 {
     mem_store_u64(mod + MOD_NEXT, g_module_list);
     g_module_list = mod;
 
-    // relocations
+    // relocations - also handle .data/.bss/.rodata section bases
     for (u16 i3 = 0; i3 < shnum; i3++) {
         u64 sh3 = shdrs + (u64)i3 * (u64)shentsize;
         if (mem_load_u32(sh3 + SH_TYPE) != SHT_RELA) { continue; }
+        u32 target_shndx = mem_load_u32(sh3 + SH_INFO);
+        u64 target_sh = shdrs + (u64)target_shndx * (u64)shentsize;
+        u32 target_name_off = mem_load_u32(target_sh + SH_NAME);
+        u64 target_name = shstrtab + (u64)target_name_off;
+        u64 target_base = text_base;
+        if (kstreq(target_name, ".data") != 0) { target_base = data_base; }
+        else if (kstreq(target_name, ".bss") != 0) { target_base = bss_base; }
+        else if (kstreq(target_name, ".rodata") != 0) { target_base = text_base; } // rodata may be in text alloc; fallback
+        // find rodata base if allocated separately
+        for (u16 ri2=0; ri2<shnum; ri2++) {
+            u64 shx = shdrs + (u64)ri2*(u64)shentsize;
+            u32 xno = mem_load_u32(shx+SH_NAME);
+            if (kstreq(shstrtab+(u64)xno,".rodata")!=0 && kstreq(target_name,".rodata")!=0) { target_base = mem_load_u64(mod+MOD_RODATA_BASE); if (target_base==0) { target_base=text_base; } }
+        }
+        if (target_base == 0) { target_base = text_base; }
         u64 r_off = mem_load_u64(sh3 + SH_OFFSET);
         u64 r_sz = mem_load_u64(sh3 + SH_SIZE);
         u32 rcnt = (u32)(r_sz / RA_SIZEOF);
@@ -370,15 +393,34 @@ export fn module_load(u8* path) -> i32 {
             if (sym_idx != 0 && symtab != 0 && strtab != 0) {
                 u64 se = symtab + (u64)sym_idx * ST_SIZEOF;
                 u32 snm = mem_load_u32(se + ST_NAME);
-                sym_addr = resolve_symbol(strtab + (u64)snm);
+                u16 ssh = mem_load_u16(se + ST_SHNDX);
+                u64 sval = mem_load_u64(se + ST_VALUE);
+                if (ssh != SHN_UNDEF) {
+                    // resolve to section base
+                    u64 sb = 0;
+                    if (ssh < shnum) {
+                        u64 sshdr = shdrs + (u64)ssh * (u64)shentsize;
+                        u32 shn = mem_load_u32(sshdr+SH_NAME);
+                        u64 shnm = shstrtab + (u64)shn;
+                        if (kstreq(shnm,".text")!=0) { sb=text_base; }
+                        else if (kstreq(shnm,".data")!=0) { sb=data_base; }
+                        else if (kstreq(shnm,".bss")!=0) { sb=bss_base; }
+                        else if (kstreq(shnm,".rodata")!=0) { sb=mem_load_u64(mod+MOD_RODATA_BASE); if(sb==0){sb=text_base;} }
+                        else { sb=text_base; }
+                    }
+                    sym_addr = sb + sval;
+                } else {
+                    sym_addr = resolve_symbol(strtab + (u64)snm);
+                }
             }
+            u64 tgt = target_base + roff;
             if (rtype == R_X86_64_64) {
-                u64 tgt = text_base + roff;
                 mem_store_u64(tgt, sym_addr + (u64)radd);
             } else if (rtype == R_X86_64_PC32 || rtype == R_X86_64_PLT32) {
-                u64 tgt2 = text_base + roff;
-                i64 val = (i64)sym_addr + radd - (i64)tgt2;
-                mem_store_u32(tgt2, (u32)val);
+                i64 val = (i64)sym_addr + radd - (i64)tgt;
+                mem_store_u32(tgt, (u32)val);
+            } else if (rtype == 10 || rtype == 11) { // R_X86_64_32/32S
+                mem_store_u32(tgt, (u32)(sym_addr + (u64)radd));
             }
         }
     }
