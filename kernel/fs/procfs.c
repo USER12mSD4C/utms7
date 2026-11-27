@@ -371,6 +371,19 @@ static int procfs_pid_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out
         *out = n;
         return 0;
     }
+    if (strcmp(name, "exe") == 0) {
+        vfs_node_t* n = vfs_create_node("exe", VFS_SYMLINK);
+        if (!n) return -1;
+        n->mode = 0777;
+        n->fs = &procfs_ops;
+        n->fs_data = (void*)(u64)105;
+        n->private = (void*)(u64)pid;
+        n->parent = dir;
+        n->next = dir->children;
+        dir->children = n;
+        *out = n;
+        return 0;
+    }
 
     return -1;
 }
@@ -421,6 +434,12 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
         if (n < max) {
             strncpy(entries[n].name, "maps", VFS_MAX_NAME - 1);
             entries[n].type = VFS_FILE;
+            entries[n].size = 0;
+            n++;
+        }
+        if (n < max) {
+            strncpy(entries[n].name, "exe", VFS_MAX_NAME - 1);
+            entries[n].type = VFS_SYMLINK;
             entries[n].size = 0;
             n++;
         }
@@ -509,6 +528,28 @@ static int procfs_unmount(vfs_node_t* root) {
     return 0;
 }
 
+static int procfs_readlink(vfs_node_t* node, char* buf, u32 size) {
+    if (!node || !buf || size == 0) return -1;
+    u32 ptype = (u32)(u64)node->fs_data;
+    if (ptype == 105) { /* exe */
+        u32 pid = (u32)(u64)node->private;
+        process_t* procs[MAX_PROCESSES];
+        int count = sched_get_processes(procs, MAX_PROCESSES);
+        for (int i = 0; i < count; i++) {
+            if (procs[i]->pid == (int)pid) {
+                const char *name = procs[i]->name[0] ? procs[i]->name : "/init";
+                int n = 0;
+                if (name[0] != '/') { if (n < (int)size-1) buf[n++]='/'; }
+                for (int j=0; name[j] && n < (int)size-1; j++) buf[n++]=name[j];
+                buf[n]='\0';
+                return n;
+            }
+        }
+        return -1;
+    }
+    return -1;
+}
+
 static vfs_fs_ops_t procfs_ops = {
     .name = "procfs",
     .mount = procfs_mount,
@@ -518,7 +559,7 @@ static vfs_fs_ops_t procfs_ops = {
     .mkdir = NULL,
     .unlink = NULL,
     .symlink = NULL,
-    .readlink = NULL,
+    .readlink = procfs_readlink,
     .read = procfs_read,
     .write = NULL,
     .readdir = procfs_readdir,
