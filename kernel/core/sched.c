@@ -624,13 +624,13 @@ void sched_tick(void) {
 }
 
 
-int sched_waitpid(u32 pid, int *status) {
+int sched_waitpid(int pid, int *status, int options) {
     if (!sched_initialized) return -1;
 
     while (1) {
         __asm__ volatile ("cli");
         sync_all_to();
-        u32 slot = ws_find_pid(sched_state, pid, 1);
+        u32 slot = ws_find_pid(sched_state, (u32)pid, 1);
         if (slot != WS_NONE_C) {
             u64 kstack = 0;
             u64 cr3 = 0;
@@ -644,6 +644,7 @@ int sched_waitpid(u32 pid, int *status) {
             return (int)pid;
         }
         __asm__ volatile ("sti");
+        if (options & 1) return 0; /* WNOHANG */
         sched_yield();
     }
 }

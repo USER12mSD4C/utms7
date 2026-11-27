@@ -107,7 +107,7 @@ int sched_start(void);
 void sched_yield(void);
 void sched_sleep(u32 ms);
 void sched_exit(int code);
-int sched_waitpid(u32 pid, int* status);
+int sched_waitpid(int pid, int* status, int options);
 int sched_kill(int pid);
 u32 sched_get_pid(void);
 u32 sched_get_ppid(void);

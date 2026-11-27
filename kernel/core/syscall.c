@@ -1076,9 +1076,15 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     return 0;
 }
 
-static long sys_waitpid(trap_frame_t* frame, long pid, long status, long options, long a4, long a5, long a6) {
-    (void)frame; (void)options; (void)a4; (void)a5; (void)a6;
-    return sched_waitpid(pid, (int*)status);
+static long sys_waitpid(trap_frame_t* frame, long pid, long status, long options, long rusage, long a5, long a6) {
+    (void)frame; (void)rusage; (void)a5; (void)a6;
+    int st = 0;
+    int r = sched_waitpid((int)pid, &st, (int)options);
+    if (r > 0 && status && is_user_pointer((void*)status)) {
+        int wst = ((st & 0xff) << 8); /* normal exit */
+        copy_to_user((void*)status, &wst, sizeof(wst));
+    }
+    return r;
 }
 
 static long sys_kill(trap_frame_t* frame, long pid, long sig, long a3, long a4, long a5, long a6) {

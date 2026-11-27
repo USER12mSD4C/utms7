@@ -12,6 +12,11 @@ extern int disk_set_disk(int n);
 extern u64 disk_get_sectors(u8 drive);
 
 static loaded_module_t* module_list = NULL;
+static void* resolve_symbol(const char* name);
+
+loaded_module_t* module_list_head(void){ return module_list; }
+void kmod_register_module(loaded_module_t* m){ if(!m) return; m->next = module_list; module_list = m; }
+void* kmod_resolve_symbol(const char* name){ return resolve_symbol(name); }
 
 typedef struct {
     const char* name;
@@ -86,6 +91,13 @@ int module_load(const char* path) {
     u32 size = 0;
 
     if (vfs_read_entire(path, &data, &size) != 0) return -1;
+
+    if (size >= 4 && data[0]=='P' && data[1]=='4' && data[2]=='6' && data[3]==0) {
+        extern int wexp_load(const char* path, const u8* data, u32 size);
+        int wr = wexp_load(path, data, size);
+        kfree(data);
+        return wr;
+    }
 
     elf64_hdr_t* hdr = (elf64_hdr_t*)data;
     if (*(u32*)hdr->ident != 0x464C457F || hdr->type != 1) {
@@ -210,10 +222,11 @@ int kmod_load_all(void) {
         if (entries[i].type == VFS_DIR) continue;
 
         int len = strlen(entries[i].name);
-        if (len > 3 && strcmp(entries[i].name + len - 3, ".ko") == 0) {
+        int is_ko = (len > 3 && strcmp(entries[i].name + len - 3, ".ko") == 0);
+        int is_wexp = (len > 5 && strcmp(entries[i].name + len - 5, ".wexp") == 0);
+        if (is_ko || is_wexp) {
             char path[256];
             snprintf(path, sizeof(path), "/modules/%s", entries[i].name);
-
             if (module_load(path) == 0) loaded++;
         }
     }

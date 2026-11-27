@@ -218,7 +218,7 @@ eoc
 # Object groups
 ARCH = $(B)/kernel/arch/x86_64/entry.o $(B)/kernel/arch/x86_64/isr.o $(B)/kernel/arch/x86_64/syscall_asm.o $(B)/kernel/arch/x86_64/gdt_flush.o $(B)/kernel/arch/x86_64/gdt.o $(B)/kernel/arch/x86_64/idt.o $(B)/kernel/arch/x86_64/paging.o $(B)/kernel/arch/x86_64/irq.o
 
-KRN = $(B)/kernel/core/kernel.o $(B)/kernel/core/sched.o $(B)/kernel/core/memory.o $(B)/kernel/core/lz4.o $(B)/kernel/core/zram.o $(B)/kernel/core/zram_lock.o $(B)/kernel/core/vfs.o $(B)/kernel/core/unix.o $(B)/kernel/core/panic.o $(B)/kernel/core/kmod.o $(B)/kernel/core/binfmt.o $(B)/kernel/core/elf.o $(B)/kernel/core/syscall.o $(B)/kernel/core/acpi.o $(B)/kernel/core/bootinfo.o $(B)/kernel/core/kchan.o $(B)/kernel/core/ai_tensor.o $(B)/kernel/core/math_fast_sys.o $(B)/kernel/core/sched_core.o $(B)/kernel/core/sched_policy.o $(B)/kernel/core/math_fast.o $(B)/kernel/core/math_ai.o $(B)/kernel/core/softf32.o
+KRN = $(B)/kernel/core/kernel.o $(B)/kernel/core/sched.o $(B)/kernel/core/memory.o $(B)/kernel/core/lz4.o $(B)/kernel/core/zram.o $(B)/kernel/core/zram_lock.o $(B)/kernel/core/vfs.o $(B)/kernel/core/unix.o $(B)/kernel/core/panic.o $(B)/kernel/core/kmod.o $(B)/kernel/core/wexp.o $(B)/kernel/core/binfmt.o $(B)/kernel/core/elf.o $(B)/kernel/core/syscall.o $(B)/kernel/core/acpi.o $(B)/kernel/core/bootinfo.o $(B)/kernel/core/kchan.o $(B)/kernel/core/ai_tensor.o $(B)/kernel/core/math_fast_sys.o $(B)/kernel/core/sched_core.o $(B)/kernel/core/sched_policy.o $(B)/kernel/core/math_fast.o $(B)/kernel/core/math_ai.o $(B)/kernel/core/softf32.o
 
 STR = $(B)/kernel/drivers/storage/disk.o $(B)/kernel/drivers/storage/ahci.o $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(B)/kernel/drivers/storage/udisk.o $(B)/kernel/drivers/storage/gpt_wand.o
 
