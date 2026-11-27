@@ -1345,9 +1345,9 @@ static long sys_getcwd(trap_frame_t* frame, long buf, long size, long a3, long a
     }
 
     unsigned long len = strlen(real_cwd) + 1;
-    if (len > (unsigned long)size) return -1;
-    if (copy_to_user((void*)buf, real_cwd, len) != 0) return -1;
-    return len;
+    if (len > (unsigned long)size) return -34;
+    if (copy_to_user((void*)buf, real_cwd, len) != 0) return -14;
+    return (long)buf;
 }
 
 static long sys_getdents64(trap_frame_t* frame, long fd, long buf_ptr, long count, long a4, long a5, long a6) {
