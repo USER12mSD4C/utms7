@@ -15,6 +15,28 @@ extern u32 pci_dev_bar(u32 idx, u32 bar);
 static pci_dev_t pci_devices[32];
 static int pci_device_count = 0;
 
+#define MAX_DYN_PCI_DRIVERS 32
+static pci_driver_t dyn_pci_drivers[MAX_DYN_PCI_DRIVERS];
+static int dyn_pci_driver_count = 0;
+
+static void pci_probe_one(pci_driver_t* drv, pci_dev_t* d) {
+    if ((drv->vendor_id == PCI_ANY_ID || drv->vendor_id == d->vendor_id) &&
+        (drv->device_id == PCI_ANY_ID || drv->device_id == d->device_id) &&
+        (drv->class_code == PCI_ANY_CLASS || drv->class_code == d->class_code) &&
+        (drv->subclass == 0xFF || drv->subclass == d->subclass)) {
+        print("  Probe "); print(drv->name); print(" on "); printhex(d->vendor_id); print(":"); printhex(d->device_id); print("\n");
+        drv->init(d);
+    }
+}
+
+void pci_register_driver(pci_driver_t* drv) {
+    if (!drv) return;
+    if (dyn_pci_driver_count < MAX_DYN_PCI_DRIVERS) {
+        dyn_pci_drivers[dyn_pci_driver_count++] = *drv;
+    }
+    for (int i = 0; i < pci_device_count; i++) pci_probe_one(drv, &pci_devices[i]);
+}
+
 int pci_init(void) {
     print("PCI: scanning...\n");
     pci_scan();
@@ -41,16 +63,8 @@ int pci_init(void) {
     int driver_count = (int)(((u64)__pci_drivers_end - (u64)__pci_drivers_start) / sizeof(pci_driver_t));
     for (int i = 0; i < pci_device_count; i++) {
         pci_dev_t* d = &pci_devices[i];
-        for (int j = 0; j < driver_count; j++) {
-            pci_driver_t* drv = &drivers_start[j];
-            if ((drv->vendor_id == PCI_ANY_ID || drv->vendor_id == d->vendor_id) &&
-                (drv->device_id == PCI_ANY_ID || drv->device_id == d->device_id) &&
-                (drv->class_code == PCI_ANY_CLASS || drv->class_code == d->class_code) &&
-                (drv->subclass == 0xFF || drv->subclass == d->subclass)) {
-                print("  Probe "); print(drv->name); print(" on "); printhex(d->vendor_id); print(":"); printhex(d->device_id); print("\n");
-                drv->init(d);
-            }
-        }
+        for (int j = 0; j < driver_count; j++) pci_probe_one(&drivers_start[j], d);
+        for (int j = 0; j < dyn_pci_driver_count; j++) pci_probe_one(&dyn_pci_drivers[j], d);
     }
     return 0;
 }

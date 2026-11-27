@@ -284,6 +284,7 @@ export fn module_load(u8* path) -> i32 {
     u64 data_base = 0; u32 data_size = 0;
     u64 bss_base = 0; u32 bss_size = 0;
     u64 rodata_base = 0; u32 rodata_size = 0;
+    u64 pcidrv_base = 0; u32 pcidrv_size = 0;
 
     for (u16 i = 0; i < shnum; i++) {
         u64 sh = shdrs + (u64)i * (u64)shentsize;
@@ -313,6 +314,11 @@ export fn module_load(u8* path) -> i32 {
             rodata_base = kmalloc(ssz);
             if (rodata_base == 0) { if (bss_base!=0){kfree(bss_base);} if (data_base!=0){kfree(data_base);} if (text_base!=0){kfree(text_base);} kfree(data); return(-1); }
             memcpy(rodata_base, data + soff, ssz);
+        } else if (kstreq(sname, ".pci_drivers") != 0) {
+            pcidrv_size = (u32)ssz;
+            pcidrv_base = kmalloc(ssz);
+            if (pcidrv_base == 0) { if (rodata_base!=0){kfree(rodata_base);} if (bss_base!=0){kfree(bss_base);} if (data_base!=0){kfree(data_base);} if (text_base!=0){kfree(text_base);} kfree(data); return(-1); }
+            memcpy(pcidrv_base, data + soff, ssz);
         }
     }
 
@@ -371,13 +377,8 @@ export fn module_load(u8* path) -> i32 {
         u64 target_base = text_base;
         if (kstreq(target_name, ".data") != 0) { target_base = data_base; }
         else if (kstreq(target_name, ".bss") != 0) { target_base = bss_base; }
-        else if (kstreq(target_name, ".rodata") != 0) { target_base = text_base; } // rodata may be in text alloc; fallback
-        // find rodata base if allocated separately
-        for (u16 ri2=0; ri2<shnum; ri2++) {
-            u64 shx = shdrs + (u64)ri2*(u64)shentsize;
-            u32 xno = mem_load_u32(shx+SH_NAME);
-            if (kstreq(shstrtab+(u64)xno,".rodata")!=0 && kstreq(target_name,".rodata")!=0) { target_base = mem_load_u64(mod+MOD_RODATA_BASE); if (target_base==0) { target_base=text_base; } }
-        }
+        else if (kstreq(target_name, ".rodata") != 0) { target_base = mem_load_u64(mod+MOD_RODATA_BASE); if (target_base==0) { target_base=text_base; } }
+        else if (kstreq(target_name, ".pci_drivers") != 0) { target_base = pcidrv_base; }
         if (target_base == 0) { target_base = text_base; }
         u64 r_off = mem_load_u64(sh3 + SH_OFFSET);
         u64 r_sz = mem_load_u64(sh3 + SH_SIZE);
@@ -406,6 +407,7 @@ export fn module_load(u8* path) -> i32 {
                         else if (kstreq(shnm,".data")!=0) { sb=data_base; }
                         else if (kstreq(shnm,".bss")!=0) { sb=bss_base; }
                         else if (kstreq(shnm,".rodata")!=0) { sb=mem_load_u64(mod+MOD_RODATA_BASE); if(sb==0){sb=text_base;} }
+                        else if (kstreq(shnm,".pci_drivers")!=0) { sb=pcidrv_base; }
                         else { sb=text_base; }
                     }
                     sym_addr = sb + sval;

@@ -17,10 +17,10 @@ extern fn mem_load_u32(u64 addr) -> u32;
 const PCI_ADDR = 0xCF8;
 const PCI_DATA = 0xCFC;
 const MAX_DEVS = 32;
-; dev layout: bus,slot,func,pad,vendor,device,class,subclass,progif,header,intr,pad,bar[6]=40 bytes
+// dev layout: bus,slot,func,pad,vendor,device,class,subclass,progif,header,intr,pad,bar[6]=40 bytes
 const DEV_SIZE = 40;
 
-extern fn pci_state_ptr() -> u64; ; [count:u32, pad, devs...]
+extern fn pci_state_ptr() -> u64; // [count:u32,pad,devs...]
 
 fn dev_ptr(u32 i) -> u64 { return(pci_state_ptr() + 4 + (u64)i * DEV_SIZE); }
 fn get_count() -> u32 { return(mem_load_u32(pci_state_ptr())); }

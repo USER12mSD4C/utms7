@@ -45,6 +45,7 @@ typedef struct {
     }
 
 int pci_init(void);
+void pci_register_driver(pci_driver_t* drv);
 pci_dev_t* pci_find_device(u16 vendor, u16 device);
 void pci_scan_network(void);
 u32 pci_read_config(u8 bus, u8 slot, u8 func, u8 offset);
