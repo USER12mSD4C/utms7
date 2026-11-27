@@ -990,3 +990,20 @@ int vfs_list_mounts(char *buf, int max) {
     if (len < max) buf[len] = '\0';
     return len;
 }
+
+int vfs_get_fs_names(char *buf, int max) {
+    if (!buf || max <= 0) return 0;
+    int len = 0;
+    for (int i = 0; i < fs_count && len < max - 1; i++) {
+        if (!fs_list[i] || !fs_list[i]->name) continue;
+        char line[64];
+        int nodev = (strcmp(fs_list[i]->name, "procfs") == 0 || strcmp(fs_list[i]->name, "devfs") == 0 || strcmp(fs_list[i]->name, "ramfs") == 0);
+        int n = snprintf(line, sizeof(line), "%s\t%s\n", nodev ? "nodev" : "", fs_list[i]->name);
+        if (n <= 0) continue;
+        if (n > max - 1 - len) n = max - 1 - len;
+        memcpy(buf + len, line, n);
+        len += n;
+    }
+    if (len < max) buf[len] = '\0';
+    return len;
+}

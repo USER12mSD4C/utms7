@@ -56,6 +56,12 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
             len = snprintf(tmp, sizeof(tmp), "UTMS7 0.2 x86_64\n");
             break;
         }
+        case 8: { /* filesystems */
+            extern int vfs_get_fs_names(char *buf, int max);
+            len = vfs_get_fs_names(tmp, (int)sizeof(tmp));
+            if (len <= 0) len = snprintf(tmp, sizeof(tmp), "nodev\tramfs\nnodev\tprocfs\nnodev\tdevfs\n\tufs\n\tfat32\n\text4\n");
+            break;
+        }
         case PROC_ZRAMINFO: {
             zram_stats_t zs;
             zram_get_stats(&zs);
@@ -192,6 +198,12 @@ static int procfs_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
     }
     if (strcmp(name, "zraminfo") == 0) {
         vfs_node_t* n = procfs_make_file("zraminfo", PROC_ZRAMINFO, dir);
+        if (!n) return -1;
+        *out = n;
+        return 0;
+    }
+    if (strcmp(name, "filesystems") == 0) {
+        vfs_node_t* n = procfs_make_file("filesystems", 8, dir);
         if (!n) return -1;
         *out = n;
         return 0;
@@ -338,6 +350,7 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
     if (n < max) { strncpy(entries[n].name, "version", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "zraminfo", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "mounts", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+    if (n < max) { strncpy(entries[n].name, "filesystems", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
 
     process_t* procs[MAX_PROCESSES];
     int pcount = sched_get_processes(procs, MAX_PROCESSES);
