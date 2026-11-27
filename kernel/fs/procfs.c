@@ -601,9 +601,13 @@ static int procfs_readlink(vfs_node_t* node, char* buf, u32 size) {
                 char tmpb[128];
                 const char *name = tmpb;
                 if (e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) {
-                    if (e->data.vnode && e->data.vnode->name[0]) {
-                        /* best effort: vnode name only */
-                        snprintf(tmpb, sizeof(tmpb), "/%s", e->data.vnode->name);
+                    if (e->data.vnode) {
+                        char pbuf[128];
+                        if (vfs_node_path(e->data.vnode, pbuf, sizeof(pbuf)) == 0 && pbuf[0]) {
+                            strncpy(tmpb, pbuf, sizeof(tmpb)-1); tmpb[sizeof(tmpb)-1]=0;
+                        } else if (e->data.vnode->name[0]) {
+                            snprintf(tmpb, sizeof(tmpb), "/%s", e->data.vnode->name);
+                        } else snprintf(tmpb, sizeof(tmpb), "fd:%u", fd);
                     } else snprintf(tmpb, sizeof(tmpb), "fd:%u", fd);
                 } else if (e->type == 6) snprintf(tmpb, sizeof(tmpb), "pipe:[%u]", fd);
                 else if (e->type == 7) snprintf(tmpb, sizeof(tmpb), "pipe:[%u]", fd);

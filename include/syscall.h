@@ -224,3 +224,10 @@ typedef syscall_frame_t trap_frame_t;
 #define SYS_fsync 74
 #define SYS_fdatasync 75
 #endif
+
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0x800
+#endif
+#ifndef EAGAIN
+#define EAGAIN 11
+#endif

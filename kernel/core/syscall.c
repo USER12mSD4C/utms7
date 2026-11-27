@@ -19,6 +19,13 @@
 #include "../../include/io.h"
 
 #define MAX_FDS 32
+#ifndef O_NONBLOCK
+#define O_CLOEXEC 0x80000
+#define O_NONBLOCK 0x800
+#endif
+#ifndef EAGAIN
+#define EAGAIN 11
+#endif
 
 #define MSR_STAR       0xC0000081
 #define MSR_LSTAR      0xC0000082
@@ -332,8 +339,15 @@ static long sys_write(trap_frame_t* frame, long fd, long buf, long count, long a
     if (p->fds[fd].type == 7) {
         int pi = (int)(unsigned long)p->fds[fd].data.vnode - 1; if(pi<0||pi>=MAX_PIPES) return -1;
         kpipe_t* pp=&kpipes[pi]; u64 put=0;
-        while(put < (u64)count){ u32 next=(pp->w+1)%PIPE_BUF_SZ; if(next==pp->r){ if(pp->readers==0) return (long)put; sched_yield(); continue; }
-            u8 ch; if(copy_from_user(&ch,(u8*)buf+put,1)!=0) return -14; pp->buf[pp->w]=ch; pp->w=next; put++; }
+        while(put < (u64)count){ 
+            u32 next=(pp->w+1)%PIPE_BUF_SZ; 
+            if(next==pp->r){ 
+                if(pp->readers==0) return -32; /* EPIPE */
+                if(p->fds[fd].flags & O_NONBLOCK) return put>0 ? (long)put : -EAGAIN;
+                sched_yield(); continue; 
+            }
+            u8 ch; if(copy_from_user(&ch,(u8*)buf+put,1)!=0) return -14; pp->buf[pp->w]=ch; pp->w=next; put++; 
+        }
         return (long)put;
     }
     if (p->fds[fd].type == 9) {
@@ -385,13 +399,23 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
     if (p->fds[fd].type == 6) {
         int pi = (int)(unsigned long)p->fds[fd].data.vnode - 1; if(pi<0||pi>=MAX_PIPES) return -1;
         kpipe_t* pp=&kpipes[pi]; u64 got=0; u8* out=(u8*)buf;
-        while(got < (u64)count){ if(pp->r==pp->w){ if(got>0) break; if(pp->writers==0) break; sched_yield(); continue; }
-            u8 ch=pp->buf[pp->r]; pp->r=(pp->r+1)%PIPE_BUF_SZ; if(copy_to_user(out+got,&ch,1)!=0) return -14; got++; }
+        while(got < (u64)count){ 
+            if(pp->r==pp->w){ 
+                if(got>0) break; 
+                if(pp->writers==0) break; 
+                if(p->fds[fd].flags & O_NONBLOCK) return got>0 ? (long)got : -EAGAIN;
+                sched_yield(); continue; 
+            }
+            u8 ch=pp->buf[pp->r]; pp->r=(pp->r+1)%PIPE_BUF_SZ; if(copy_to_user(out+got,&ch,1)!=0) return -14; got++; 
+        }
         return (long)got;
     }
     if (p->fds[fd].type == 9) {
         if ((u64)count < 8) return -22;
-        while (p->fds[fd].pos == 0) { sched_yield(); if (p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128+sig);} }
+        if (p->fds[fd].pos == 0) {
+            if (p->fds[fd].flags & O_NONBLOCK) return -EAGAIN;
+            while (p->fds[fd].pos == 0) { sched_yield(); if (p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128+sig);} }
+        }
         u64 val = p->fds[fd].pos; p->fds[fd].pos = 0;
         if (copy_to_user((void*)buf, &val, 8) != 0) return -14;
         return 8;
@@ -2636,9 +2660,14 @@ static long sys_fcntl(trap_frame_t* frame, long fd, long cmd, long arg, long a4,
     if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -9;
     if (cmd == F_GETFL) return p->fds[fd].flags;
     if (cmd == F_SETFL) { p->fds[fd].flags = (int)arg; return 0; }
-    if (cmd == 0 || cmd == 1030) { /* F_DUPFD, F_DUPFD_CLOEXEC */
+    if (cmd == 0) { /* F_DUPFD */
         int start = (int)arg; if (start < 0) start = 0;
-        for (int i=start;i<MAX_FDS;i++) if(!p->fds[i].used){ p->fds[i]=p->fds[fd]; p->fds[i].used=1; return i; }
+        for (int i=start;i<MAX_FDS;i++) if(!p->fds[i].used){ p->fds[i]=p->fds[fd]; p->fds[i].used=1; p->fds[i].flags &= ~O_CLOEXEC; return i; }
+        return -24;
+    }
+    if (cmd == 1030) { /* F_DUPFD_CLOEXEC */ 
+        int start = (int)arg; if(start<0) start=0;
+        for(int i=start;i<MAX_FDS;i++) if(!p->fds[i].used){ p->fds[i]=p->fds[fd]; p->fds[i].used=1; p->fds[i].flags |= O_CLOEXEC; return i; }
         return -24;
     }
     if (cmd == 1 || cmd == 2) return 0; /* F_GETFD/F_SETFD */
