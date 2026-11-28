@@ -11,7 +11,7 @@ extern fn memcpy(u64 dst, u64 src, u64 n) -> u64;
 extern fn memcmp(u64 a, u64 b, u64 n) -> i32;
 extern fn strcmp(u64 a, u64 b) -> i32;
 extern fn strlen(u64 s) -> u32;
-extern fn snprintf(u64 buf, u64 size, u64 fmt, u64 a1) -> i32;
+
 extern fn print(u8* s) -> i32;
 extern fn vfs_read_entire(u64 path, u64 data_out, u64 size_out) -> i32;
 extern fn vfs_resolve_path(u64 path) -> u64;
@@ -630,10 +630,23 @@ export fn kmod_load_all() -> i32 {
         }
         if (is_ko != 0 || is_wexp != 0) {
             u64 pbuf = kmalloc(256);
-            if (pbuf == 0) { continue; }
-            snprintf(pbuf, 256, "/modules/%s", name);
-            i32 lr = module_load((u8*)pbuf);
-            kfree(pbuf);
+            if (pbuf != 0) {
+                mem_store_u8(pbuf + 0, 47); mem_store_u8(pbuf + 1, 109); mem_store_u8(pbuf + 2, 111); mem_store_u8(pbuf + 3, 100);
+                mem_store_u8(pbuf + 4, 117); mem_store_u8(pbuf + 5, 108); mem_store_u8(pbuf + 6, 101); mem_store_u8(pbuf + 7, 115);
+                mem_store_u8(pbuf + 8, 47);
+                u32 pi = 9;
+                u32 ni = 0;
+                while (pi < 255) {
+                    u8 ch2 = mem_load_u8(name + (u64)ni);
+                    mem_store_u8(pbuf + (u64)pi, ch2);
+                    if (ch2 == 0) { break; }
+                    pi = pi + 1;
+                    ni = ni + 1;
+                }
+                mem_store_u8(pbuf + 255, 0);
+                module_load((u8*)pbuf);
+                kfree(pbuf);
+            }
         }
     }
     kfree(entries);

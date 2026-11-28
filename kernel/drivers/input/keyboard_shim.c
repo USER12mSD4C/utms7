@@ -2,6 +2,7 @@
 #include "../../../include/io.h"
 #include "../../arch/x86_64/idt.h"
 #include "../../core/sched.h"
+extern void print_char(char c);
 
 extern void sched_do_switch_yield(void);
 extern int sched_signal_current(int sig);
@@ -59,12 +60,13 @@ void keyboard_wake_waiters(void) { sched_wakeup_irq((void*)&keyboard_wait_channe
 
 void keyboard_wait_data(void) {
     __asm__ volatile("cli");
-    if (kbd_state.head == kbd_state.tail) {
+    if (kbd_state.head == kbd_state.tail && !(inb(0x3FD) & 1)) {
         process_t* p = sched_current();
         if (p) {
             p->state = PROC_BLOCKED;
             p->waiting_for = (struct process*)&keyboard_wait_channel;
             __asm__ volatile("sti");
+            /* wake on next PIT tick or interrupt; timeout-style yield */
             sched_do_switch_yield();
             return;
         }
@@ -75,6 +77,14 @@ void keyboard_wait_data(void) {
 void keyboard_handler(void) {
     u8 sc = inb(KBD_DATA);
     kbd_handle_scancode(sc);
+}
+
+static void serial_handler(void) {
+    while (inb(0x3FD) & 1) {
+        u8 c = inb(0x3F8);
+        if (c == '\r') c = '\n';
+        keyboard_inject_char(c);
+    }
 }
 
 int keyboard_init(void) {
@@ -98,14 +108,33 @@ int keyboard_init(void) {
     (void)kbd_flush_output();
     idt_register_irq(1, keyboard_handler);
     irq_unmask(1);
+    /* init COM1 for serial console input */
+    outb(0x3F9, 0x00);
+    outb(0x3FB, 0x80);
+    outb(0x3F8, 0x01);
+    outb(0x3F9, 0x00);
+    outb(0x3FB, 0x03);
+    outb(0x3FC, 0x0B);
+    outb(0x3F9, 0x01);
+    idt_register_irq(4, serial_handler);
+    irq_unmask(4);
     kbd_shim_set_leds(0);
     return 0;
 }
 
-int keyboard_data_ready(void) { return kbd_state.head != kbd_state.tail; }
+static inline int serial_data_ready(void) { return inb(0x3FD) & 1; }
+
+int keyboard_data_ready(void) { return kbd_state.head != kbd_state.tail || serial_data_ready(); }
 
 u8 keyboard_getc(void) {
-    while (kbd_state.head == kbd_state.tail) keyboard_wait_data();
+    while (kbd_state.head == kbd_state.tail) {
+        if (serial_data_ready()) {
+            u8 c = inb(0x3F8);
+            if (c == '\r') c = '\n';
+            return c;
+        }
+        keyboard_wait_data();
+    }
     u8 c = kbd_buffer[kbd_state.tail];
     kbd_state.tail = (kbd_state.tail + 1) % KEY_BUFFER_SIZE;
     return c;

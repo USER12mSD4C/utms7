@@ -248,7 +248,8 @@ static long sys_partition_delete(trap_frame_t* frame, long dev, long a2, long a3
 
 static long sys_exit(trap_frame_t* frame, long code, long a2, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    sched_exit(code);
+    process_t* p=sched_current();
+    sched_exit((int)code);
     return 0;
 }
 
@@ -334,7 +335,15 @@ static long sys_eventfd2(trap_frame_t*f,long initval,long flags,long a3,long a4,
 static long sys_write(trap_frame_t* frame, long fd, long buf, long count, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS) return -1;
+    if (!p->fds[fd].used) {
+        if (fd == 1 || fd == 2) {
+            char temp[256]; long left=count, offset=0;
+            while (left>0){ long chunk=left<255?left:255; if(copy_from_user(temp,(void*)((char*)buf+offset),chunk)!=0) return -14; for(long i=0;i<chunk;i++) print_char(temp[i]); offset+=chunk; left-=chunk; }
+            return count;
+        }
+        return -1;
+    }
     if (!is_user_pointer((void*)buf)) return -1;
     if (p->fds[fd].type == 7) {
         int pi = (int)(unsigned long)p->fds[fd].data.vnode - 1; if(pi<0||pi>=MAX_PIPES) return -1;
@@ -394,7 +403,15 @@ static void signal_check(process_t *p) {
 static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS) return -1;
+    if (!p->fds[fd].used) {
+        if (fd == 1 || fd == 2) {
+            char temp[256]; long left=count, offset=0;
+            while (left>0){ long chunk=left<255?left:255; if(copy_from_user(temp,(void*)((char*)buf+offset),chunk)!=0) return -14; for(long i=0;i<chunk;i++) print_char(temp[i]); offset+=chunk; left-=chunk; }
+            return count;
+        }
+        return -1;
+    }
     if (!is_user_pointer((void*)buf)) return -1;
     if (p->fds[fd].type == 6) {
         int pi = (int)(unsigned long)p->fds[fd].data.vnode - 1; if(pi<0||pi>=MAX_PIPES) return -1;
@@ -438,10 +455,10 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
     if (fd == 0 && p->fds[0].data.vnode == NULL) {
         long read_count = 0;
         u8 *user_buf = (u8*)buf;
-
         while (read_count < count) {
             while (!keyboard_data_ready()) {
                 if (read_count > 0) return read_count;
+                if (p->fds[fd].flags & O_NONBLOCK) return read_count > 0 ? read_count : -EAGAIN;
                 if (p->pending_signal) {
                     int sig = p->pending_signal;
                     p->pending_signal = 0;
@@ -453,13 +470,14 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
             u8 tmp = (u8)c;
             if (copy_to_user(user_buf + read_count, &tmp, 1) != 0) return -1;
             read_count++;
+            if (tmp == '\n' || tmp == '\r' || tmp == 4) break;
         }
         return read_count;
     }
 
-    if (p->fds[fd].type != 0) return -1;
+    if (p->fds[fd].type != 0) { if(fd==2) {print("[w badtype fd2 t="); printnum((u64)p->fds[fd].type); print("]");} return -1; }
     vfs_node_t* node = p->fds[fd].data.vnode;
-    if (!node) return -1;
+    if (!node) { if(fd==2) print("[w nonode fd2]"); return -1; }
     u8* tmp_buf = kmalloc(count);
     if (!tmp_buf) return -1;
     int res = vfs_read(node, tmp_buf, count, p->fds[fd].pos);
@@ -925,6 +943,10 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
             return -1;
         }
     }
+    {
+        const char* bname = strrchr(resolved_path, '/'); bname = bname ? bname + 1 : resolved_path;
+        strncpy(p->name, bname, 15); p->name[15]=0;
+    }
 
     u64* new_pml4 = create_address_space();
     if (!new_pml4) {
@@ -1084,6 +1106,10 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     p->user_rsp = rsp;
     p->heap_start = (max_vaddr + 4095) & ~4095ULL;
     p->heap_end = p->heap_start;
+    p->fs_base = 0;
+    p->gs_base = 0;
+    __asm__ volatile("wrmsr" : : "c"(0xC0000100), "a"(0u), "d"(0u));
+    __asm__ volatile("wrmsr" : : "c"(0xC0000102), "a"(0u), "d"(0u));
 
     frame->rax = 0;
     frame->rcx = target_rip;
@@ -1517,7 +1543,18 @@ static long sys_partition_umount(trap_frame_t* frame, long a1, long a2, long a3,
 static long sys_socket(trap_frame_t* frame, long domain, long type, long protocol, long a4, long a5, long a6) {
     (void)frame; (void)type; (void)protocol; (void)a4; (void)a5; (void)a6;
     if (domain == 1) return unix_socket_create();
-    return -1;
+    return -97;
+}
+
+static long sys_socketpair(trap_frame_t* frame, long domain, long type, long protocol, long sv, long a5, long a6) {
+    (void)frame; (void)type; (void)protocol; (void)a5; (void)a6;
+    if (domain != 1) return -97;
+    if (!is_user_pointer((void*)sv)) return -14;
+    int kfds[2]={-1,-1};
+    int r = unix_socketpair(kfds);
+    if (r < 0) return r;
+    if (copy_to_user((void*)sv, kfds, sizeof(kfds)) != 0) return -14;
+    return 0;
 }
 
 static long sys_connect(trap_frame_t* frame, long fd, long addr, long addrlen, long a4, long a5, long a6) {
@@ -1626,6 +1663,7 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
     (void)frame; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
     if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
+    if (request == 0x5421) { /* FIONBIO */ return 0; }
 
     if (fd == 0 || fd == 1 || fd == 2) {
         if (request == TCGETS) {
@@ -1651,6 +1689,24 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
         if (request == 0x540F) { /* TIOCGPGRP */ int pg=1; if(copy_to_user((void*)arg,&pg,4)!=0) return -14; return 0; }
         if (request == 0x5410) { return 0; /* TIOCSPGRP */ }
         if (request == 0x541B) { /* FIONREAD */ int n=keyboard_data_ready()?1:0; if(copy_to_user((void*)arg,&n,4)!=0) return -14; return 0; }
+        if (request == 0x802C542A) { /* TCGETS2 */ 
+            if (!is_user_pointer((void*)arg)) return -14;
+            /* struct termios2: 4+4+4+4+1+19 = 44 bytes approx; zero it and fill basics */
+            u8 t2[44]; memset(t2,0,44);
+            /* c_iflag,c_oflag,c_cflag,c_lflag at 0,4,8,12; c_line at 16; c_cc at 17; speeds at 36,40 */
+            u32 *u=(u32*)t2; u[0]=global_termios.c_iflag; u[1]=global_termios.c_oflag; u[2]=global_termios.c_cflag; u[3]=global_termios.c_lflag;
+            t2[16]=0; memcpy(t2+17, global_termios.c_cc, 19);
+            u32 speed=15; u[9]=speed; u[10]=speed; /* c_ispeed,c_ospeed */
+            if (copy_to_user((void*)arg, t2, 44) != 0) return -14;
+            return 0;
+        }
+        if (request == 0x402C542B || request == 0x402C542C || request == 0x402C542D) { /* TCSETS2* */
+            if (!is_user_pointer((void*)arg)) return -14;
+            u8 t2[44]; if (copy_from_user(t2,(void*)arg,44)!=0) return -14;
+            u32 *u=(u32*)t2; global_termios.c_iflag=u[0]; global_termios.c_oflag=u[1]; global_termios.c_cflag=u[2]; global_termios.c_lflag=u[3];
+            memcpy(global_termios.c_cc, t2+17, 19);
+            return 0;
+        }
         return 0;
     }
 
@@ -1681,6 +1737,27 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
             if (ret == 0 && arg) { if (copy_to_user((void*)arg, mac, 6) != 0) return -14; }
             return ret;
         }
+        /* terminal ioctls on devfs tty/console nodes */
+        if (request == TCGETS || request == 0x802C542A) {
+            if (!is_user_pointer((void*)arg)) return -14;
+            if (request == TCGETS) { if (copy_to_user((void*)arg,&global_termios,sizeof(global_termios))!=0) return -14; return 0; }
+            u8 t2[44]; memset(t2,0,44); u32 *u=(u32*)t2; u[0]=global_termios.c_iflag; u[1]=global_termios.c_oflag; u[2]=global_termios.c_cflag; u[3]=global_termios.c_lflag; t2[16]=0; memcpy(t2+17,global_termios.c_cc,19); u[9]=15; u[10]=15;
+            if (copy_to_user((void*)arg,t2,44)!=0) return -14; return 0;
+        }
+        if (request == TCSETS || request == TCSETSW || request == TCSETSF || request == 0x402C542B || request == 0x402C542C || request == 0x402C542D) {
+            if (!is_user_pointer((void*)arg)) return -14;
+            if (request == TCSETS || request == TCSETSW || request == TCSETSF) { if(copy_from_user(&global_termios,(void*)arg,sizeof(global_termios))!=0) return -14; return 0; }
+            u8 t2[44]; if(copy_from_user(t2,(void*)arg,44)!=0) return -14; u32 *u=(u32*)t2; global_termios.c_iflag=u[0]; global_termios.c_oflag=u[1]; global_termios.c_cflag=u[2]; global_termios.c_lflag=u[3]; memcpy(global_termios.c_cc,t2+17,19); return 0;
+        }
+        if (request == TIOCGWINSZ) {
+            if (!is_user_pointer((void*)arg)) return -14;
+            struct winsize ws; ws.ws_row=drm_dev.text_rows; ws.ws_col=drm_dev.text_cols; ws.ws_xpixel=drm_dev.primary_fb.width; ws.ws_ypixel=drm_dev.primary_fb.height;
+            if (copy_to_user((void*)arg,&ws,sizeof(ws))!=0) return -14; return 0;
+        }
+        if (request == 0x540F) { int pg=1; if(copy_to_user((void*)arg,&pg,4)!=0) return -14; return 0; }
+        if (request == 0x5410) return 0;
+        if (request == 0x541B) { int n=keyboard_data_ready()?1:0; if(copy_to_user((void*)arg,&n,4)!=0) return -14; return 0; }
+        if (request == 0x5401 || request == 0x5413 || request == 0x5414) return 0; /* TCGETS/tty ioctls - ignore unknown tty */
         if (vn->fs && vn->fs->ioctl) return vfs_ioctl(vn, request, arg);
         return -25; /* ENOTTY */
     }
@@ -1863,6 +1940,25 @@ static long sys_get_robust_list(trap_frame_t* frame, long pid, long head_ptr,
     if (head_ptr && copy_to_user((void*)head_ptr, &p->robust_list, 8) != 0) return -14;
     if (len_ptr  && copy_to_user((void*)len_ptr, &len, 8) != 0) return -14;
     return 0;
+}
+
+static long sys_sigaltstack(trap_frame_t* frame, long ss, long old_ss,
+                            long a3, long a4, long a5, long a6) {
+    (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
+    /* minimal stub: report no altstack */
+    if (old_ss) {
+        u64 zero[3] = {0, 2, 0}; /* ss_sp, ss_flags=SS_DISABLE, ss_size */
+        if (copy_to_user((void*)old_ss, zero, sizeof(zero)) != 0) return -14;
+    }
+    (void)ss;
+    return 0;
+}
+
+static long sys_getpgrp(trap_frame_t* frame, long a1, long a2, long a3,
+                        long a4, long a5, long a6) {
+    (void)frame; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    process_t *p = sched_current();
+    return p ? (long)p->pgid : -1;
 }
 
 static long sys_getrandom(trap_frame_t* frame, long buf, long count, long flags,
@@ -2191,15 +2287,15 @@ static long sys_readv(trap_frame_t* frame, long fd, long iov, long iovcnt, long 
 
 static long sys_writev(trap_frame_t* frame, long fd, long iov, long iovcnt, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
-    if (iovcnt <= 0 || iovcnt > 1024) return -1;
-    if (!is_user_pointer((void*)iov)) return -1;
+    if (iovcnt <= 0 || iovcnt > 1024) return -22;
+    if (!is_user_pointer((void*)iov)) return -14;
 
     struct { u64 base; u64 len; } *user_iov = (void*)iov;
     long total = 0;
 
     for (int i = 0; i < iovcnt; i++) {
         struct { u64 base; u64 len; } ent;
-        if (copy_from_user(&ent, &user_iov[i], sizeof(ent)) != 0) return -1;
+        if (copy_from_user(&ent, &user_iov[i], sizeof(ent)) != 0) return -14;
         if (ent.len == 0) continue;
 
         long ret = sys_write(frame, fd, ent.base, ent.len, 0, 0, 0);
@@ -2264,14 +2360,15 @@ static long sys_poll(trap_frame_t* frame, long fds, long nfds, long timeout, lon
     if (nfds > 32) nfds = 32;
     if (nfds < 0) return -22;
     if (nfds > 0 && copy_from_user(kfds, (void*)fds, nfds * sizeof(struct sys_pollfd)) != 0) return -14;
-    for (int pass=0; pass<2; pass++) {
+    u64 start = sched_uptime_ms();
+    for (;;) {
         int ready = 0;
         for (int i = 0; i < nfds; i++) {
             kfds[i].revents = 0;
             int fd = kfds[i].fd;
             if (fd < 0) continue;
             if (p && fd >= 0 && fd < MAX_FDS && p->fds[fd].used) {
-                if (p->fds[fd].type == 6) { int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if((kfds[i].events&1) && pi>=0&&pi<MAX_PIPES && (kpipes[pi].r!=kpipes[pi].w || kpipes[pi].writers==0)){kfds[i].revents|=1; ready++;} continue; }
+                if (p->fds[fd].type == 6) { int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if((kfds[i].events&1) && pi>=0&&pi<MAX_PIPES && (kpipes[pi].r!=kpipes[pi].w || kpipes[pi].writers==0)){kfds[i].revents|=1; ready++;} if((kfds[i].events&4)){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 7) { if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 9) { if((kfds[i].events&1) && p->fds[fd].pos!=0){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 10){ if(kfds[i].events&1){kfds[i].revents|=1; ready++;} continue; }
@@ -2285,12 +2382,17 @@ static long sys_poll(trap_frame_t* frame, long fds, long nfds, long timeout, lon
             if (fd == 0 && (kfds[i].events & 1) && keyboard_data_ready()) { kfds[i].revents |= 1; ready++; }
             if ((fd == 1 || fd == 2) && (kfds[i].events & 4)) { kfds[i].revents |= 4; ready++; }
         }
-        if (ready > 0 || timeout == 0 || pass == 1) {
+        if (ready > 0) {
             if (nfds > 0 && copy_to_user((void*)fds, kfds, nfds * sizeof(struct sys_pollfd)) != 0) return -14;
             return ready;
         }
-        int sleep_ms = (timeout > 10) ? 10 : (timeout > 0 ? (int)timeout : 1);
-        sched_sleep(sleep_ms);
+        if (timeout == 0) break;
+        if (timeout > 0) {
+            u64 now = sched_uptime_ms();
+            if ((long)(now - start) >= timeout) break;
+        }
+        if (p && p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128+sig); }
+        sched_sleep(10);
     }
     if (nfds > 0 && copy_to_user((void*)fds, kfds, nfds * sizeof(struct sys_pollfd)) != 0) return -14;
     return 0;
@@ -2518,6 +2620,15 @@ static long sys_getgid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,l
 static long sys_geteuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
 static long sys_getegid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
 static long sys_gettid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; process_t* p=sched_current(); return p?p->pid:1;}
+static long sys_tgkill(trap_frame_t* f,long tgid,long tid,long sig,long a4,long a5,long a6){
+    (void)f;(void)a4;(void)a5;(void)a6;
+    process_t* p=sched_current();
+    if(!p) return -3;
+    if((u32)tgid!=p->pid && (u32)tid!=p->pid) return -3;
+    if(sig==0) return 0;
+    if(sig>0 && sig<64){ p->pending_signal=(int)sig; return 0; }
+    return -22;
+}
 
 static long sys_sync(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
@@ -2807,6 +2918,7 @@ int syscall_init(void) {
     syscall_table[SYS_getgid] = sys_getgid;
     syscall_table[SYS_geteuid] = sys_geteuid;
     syscall_table[SYS_getegid] = sys_getegid;
+    syscall_table[SYS_tgkill] = sys_tgkill;
     syscall_table[SYS_gettid] = sys_gettid;
     syscall_table[SYS_getcwd] = sys_getcwd;
     syscall_table[SYS_uname] = sys_uname;
@@ -2857,6 +2969,8 @@ int syscall_init(void) {
     syscall_table[SYS_faccessat]       = sys_faccessat;
     syscall_table[SYS_faccessat2]      = sys_faccessat;
     syscall_table[SYS_rseq]            = sys_enosys;
+    syscall_table[SYS_sigaltstack]     = sys_sigaltstack;
+    syscall_table[SYS_getpgrp]         = sys_getpgrp;
     syscall_table[289] = sys_signalfd4;
     syscall_table[287] = sys_timerfd_gettime;
     syscall_table[286] = sys_timerfd_settime;
@@ -2891,7 +3005,7 @@ int syscall_init(void) {
     syscall_table[281] = sys_epoll_pwait;
     syscall_table[284] = sys_eventfd2; /* eventfd */
     syscall_table[290] = sys_eventfd2; /* eventfd2 */
-    syscall_table[SYS_socketpair]  = sys_enosys; /* TODO */
+    syscall_table[SYS_socketpair]  = sys_socketpair;
     
     syscall_table[SYS_madvise]         = sys_stub_zero;
     syscall_table[321] = sys_enosys; /* bpf */
@@ -2947,7 +3061,7 @@ static int syscall_trace_count = 0;
 /* Debug trace is intentionally short: printing thousands of syscall lines
  * over serial dominates boot/smoke time ("why so slow? even the output?").
  * Raise locally when a full trace is needed. */
-#define SYSCALL_TRACE_LIMIT 256
+#define SYSCALL_TRACE_LIMIT 200
 
 long syscall_handler_c(trap_frame_t* frame, long num) {
     long a1 = frame->rdi;
@@ -2957,21 +3071,19 @@ long syscall_handler_c(trap_frame_t* frame, long num) {
     long a5 = frame->r8;
     long a6 = frame->r9;
 
-    if (syscall_trace_count < SYSCALL_TRACE_LIMIT) {
-        syscall_trace_count++;
-        process_t* cp=sched_current();
-        print("[sys "); print(cp?cp->name:"?"); print("] "); printnum((u64)num);
-        print(" a1="); printhex((u64)a1); print("\n");
-    }
-
     if (num < 0 || num >= SYSCALL_TABLE_SIZE || !syscall_table[num]) {
-        if (syscall_trace_count < SYSCALL_TRACE_LIMIT) { print("[sys] ENOSYS "); printnum((u64)num); print("\n"); }
         frame->rax = -38;
         return -38;
     }
-
     long ret = syscall_table[num](frame, a1, a2, a3, a4, a5, a6);
-    if (syscall_trace_count < SYSCALL_TRACE_LIMIT) { print("  -> "); printhex((u64)ret); print("\n"); }
+    process_t* cp = sched_current();
+    if (cp && cp->pending_signal) {
+        int sig = cp->pending_signal;
+        cp->pending_signal = 0;
+        if (sig == 9 || sig == 6 || sig == 11 || sig == 15 || sig == 2 || sig == 8 || sig == 4 || sig == 7) {
+            sched_exit(128 + sig);
+        }
+    }
     frame->rax = ret;
     return ret;
 }

@@ -79,9 +79,6 @@ u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias
             if (ph->offset + n <= size) {
                 memcpy(interp, data + ph->offset, n);
                 interp[n] = 0;
-                print("[elf] PT_INTERP: ");
-                print(interp);
-                print("\n");
             }
             continue;
         }

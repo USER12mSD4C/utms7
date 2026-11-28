@@ -106,6 +106,7 @@ int spawn_userspace_init(void);
 int sched_start(void);
 void sched_yield(void);
 void sched_sleep(u32 ms);
+u64 sched_uptime_ms(void);
 void sched_exit(int code);
 int sched_waitpid(int pid, int* status, int options);
 int sched_kill(int pid);

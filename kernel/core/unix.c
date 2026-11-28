@@ -218,6 +218,23 @@ int unix_recv(int fd, void *buf, int len) {
     return read_count;
 }
 
+int unix_socketpair(int fds[2]) {
+    process_t *p = sched_current();
+    if (!p) return -1;
+    unix_socket_t *a = alloc_socket();
+    unix_socket_t *b = alloc_socket();
+    if (!a || !b) { if(a) a->id=0; if(b) b->id=0; return -1; }
+    a->connected = 1; b->connected = 1;
+    a->peer = b; b->peer = a;
+    int fd0=-1, fd1=-1;
+    for (int i=0;i<32;i++) if(!p->fds[i].used){ if(fd0<0) fd0=i; else { fd1=i; break; } }
+    if (fd0<0 || fd1<0) { a->id=0; b->id=0; return -1; }
+    p->fds[fd0].used=1; p->fds[fd0].type=FD_TYPE_UNIX; p->fds[fd0].data.unix_sock=a;
+    p->fds[fd1].used=1; p->fds[fd1].type=FD_TYPE_UNIX; p->fds[fd1].data.unix_sock=b;
+    fds[0]=fd0; fds[1]=fd1;
+    return 0;
+}
+
 int unix_close(int fd) {
     process_t *p = sched_current();
     if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;

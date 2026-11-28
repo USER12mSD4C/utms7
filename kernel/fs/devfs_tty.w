@@ -8,6 +8,7 @@ extern fn mem_load_u8(u64 addr) -> u8;
 extern fn mem_store_u8(u64 addr, u8 val) -> u64;
 extern fn mem_store_u64(u64 addr, u64 val) -> u64;
 extern fn devfs_register_node(u64 path, u32 type, u64 ops, u64 priv) -> u64;
+extern fn inb(u16 port) -> u8;
 
 u64[20] tty_ops;
 u8[8] tty_name;
@@ -18,7 +19,15 @@ u8[256] wbuf;
 export fn tty_read(u64 n, u64 buf, u64 size, u64 off) -> i32 {
     n=n; off=off;
     if (size == 0) { return(0); }
-    while (keyboard_data_ready() == 0) { sched_yield(); }
+    while (keyboard_data_ready() == 0) {
+        if ((inb(0x3FD) & 1) != 0) {
+            u8 sc = inb(0x3F8);
+            if (sc == 13) { sc = 10; }
+            mem_store_u8(buf, sc);
+            return(1);
+        }
+        sched_yield();
+    }
     u8 c = keyboard_getc();
     if (c == 0) { return(0); }
     mem_store_u8(buf, c);

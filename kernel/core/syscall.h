@@ -21,6 +21,8 @@
 #define SYS_faccessat       269
 #define SYS_faccessat2      439
 #define SYS_rseq            334
+#define SYS_sigaltstack     131
+#define SYS_getpgrp         111
 #define SYS_madvise         28
 
 #define SYS_munmap          11
@@ -66,6 +68,7 @@
 #define SYS_getegid         108
 #define SYS_getppid         110
 #define SYS_setpgid         109
+#define SYS_tgkill         234
 #define SYS_gettid          186
 #define SYS_getdents64      217
 #define SYS_clock_gettime   228

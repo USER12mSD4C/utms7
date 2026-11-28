@@ -2,31 +2,22 @@
 #include "../../lib/libc.h"
 
 int main(void) {
-    printf("[INIT]: Userspace init started (PID %d)\n", getpid());
-    printf("[INIT]: starting UFS...\n");
     /* stage dynamic loader/libs for Linux binaries */
     mkdir("/lib64",0755); mkdir("/lib",0755); mkdir("/bin",0755); mkdir("/modules",0755);
-    {int f=open("/dev/null",0,0); printf("[INIT] /dev/null=%d\n",f); if(f>=0) close(f);}
-    {int f=open("/init",0,0); printf("[INIT] /init=%d\n",f); if(f>=0) close(f);}
-    {int f=open("/ld-linux.so.2",0,0); printf("[INIT] /ld=%d\n",f); if(f>=0) close(f);}
-    {int f=open("/hello_dyn.bin",0,0); printf("[INIT] /hello=%d\n",f); if(f>=0) close(f);}
     {
-        const char* mods[]={"/ld-linux.so.2","/modules/ld-linux.so.2",0};
+        const char* mods[]={"/ld-linux-x86-64.so.2","/modules/ld-linux-x86-64.so.2","/ld-linux.so.2","/modules/ld-linux.so.2","/ld-linux-x86-64.so.2.bin","/modules/ld-linux-x86-64.so.2.bin",0};
         int f=-1; for(int i=0;mods[i]&&!((f=open(mods[i],0,0))>=0);i++);
-        printf("[INIT] ld-mod=%d\n",f);
-        if(f>=0){char buf[4096]; int o=open("/lib64/ld-linux-x86-64.so.2",1|64|512,0755); int tot=0,r; if(o>=0){while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f); printf("[INIT] ld-bytes=%d\n",tot);}
+        if(f>=0){char buf[4096]; int o=open("/lib64/ld-linux-x86-64.so.2",1|64|512,0755); int tot=0,r; if(o>=0){while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f);}
     }
     {
         const char* mods[]={"/libc.so.6","/modules/libc.so.6",0};
         int f=-1; for(int i=0;mods[i]&&!((f=open(mods[i],0,0))>=0);i++);
-        printf("[INIT] libc-mod=%d\n",f);
-        if(f>=0){char buf[4096]; int o=open("/lib64/libc.so.6",1|64|512,0755); int tot=0,r; if(o>=0){while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f); printf("[INIT] libc-bytes=%d\n",tot);}
+        if(f>=0){char buf[4096]; int o=open("/lib64/libc.so.6",1|64|512,0755); int tot=0,r; if(o>=0){while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f);}
     }
     {
-        const char* mods[]={"/libgcc_s.so.1","/modules/libgcc_s.so.1",0};
+        const char* mods[]={"/libgcc_s.so.1","/modules/libgcc_s.so.1","/libgcc_s.so.1.bin","/modules/libgcc_s.so.1.bin",0};
         int f=-1; for(int i=0;mods[i]&&!((f=open(mods[i],0,0))>=0);i++);
-        printf("[INIT] libgcc-mod=%d\n",f);
-        if(f>=0){char buf[4096]; int o=open("/lib64/libgcc_s.so.1",1|64|512,0755); int tot=0,r; if(o>=0){while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f); printf("[INIT] libgcc-bytes=%d\n",tot);}
+        if(f>=0){char buf[4096]; int o=open("/lib64/libgcc_s.so.1",1|64|512,0755); int tot=0,r; if(o>=0){while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f);}
     }
     {
         const char* mods[]={"/hello_dyn.bin","/modules/hello_dyn.bin",0};
@@ -36,15 +27,15 @@ int main(void) {
 
     {
         int chk=open("/bin/wand2c",0,0);
-        if(chk>=0){ close(chk); printf("[INIT] wand2c=installed\n"); }
+        if(chk>=0){ close(chk); }
         else {
             const char* mods[]={"/wand2c.bin","/modules/wand2c.bin","/wand2c",0};
             int f=-1; for(int i=0;mods[i]&&!((f=open(mods[i],0,0))>=0);i++);
-            printf("[INIT] wand2c-mod=%d\n",f);
-            if(f>=0){char buf[4096]; int o=open("/bin/wand2c",1|64|512,0755); int tot=0,r; if(o>=0){while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f); printf("[INIT] wand2c-bytes=%d\n",tot);}
+            if(f>=0){char buf[4096]; int o=open("/bin/wand2c",1|64|512,0755); int tot=0,r; if(o>=0){while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f);}
         }
     }
     mkdir("/tmp",0755);
+    mkdir("/root",0755);
     mkdir("/libw",0755); mkdir("/libw/ulibw.86",0755);
     /* install wand2c ulibw from modules if present (legacy fallback) */
     {
@@ -57,7 +48,41 @@ int main(void) {
             int f=open(src,0,0); if(f>=0){ char buf[1024]; int o=open(dst,1|64|512,0644); if(o>=0){int r; while((r=read(f,buf,1024))>0) write(o,buf,r); close(o);} close(f); }
         }
     }
-    /* install busybox applets */
+    /* install busybox from module/ISO path */
+    {
+        struct stat stbb;
+        if (stat("/bin/busybox",&stbb)!=0) {
+            const char* srcs[]={"/modules/busybox","/busybox","/modules/busybox.bin","/busybox.bin",0};
+            for(int i=0;srcs[i];i++){
+                int f=open(srcs[i],0,0);
+                if(f>=0){
+                    char buf[4096]; int o=open("/bin/busybox",1|64|512,0755); int tot=0,r;
+                    if(o>=0){ while((r=read(f,buf,4096))>0){ write(o,buf,r); tot+=r; } close(o); }
+                    close(f);
+                    break;
+                }
+            }
+        }
+    }
+    /* install sfc coreutils from ISO module dir */
+    {
+        const char* cmds[]={"sfsh","ls","cat","cp","mv","rm","mkdir","rmdir","touch","ln","chmod","chown","stat","pwd","echo","head","tail","wc","tr","cut","sort","uniq","seq","env","date","uname","whoami","id","basename","dirname","readlink","realpath","sleep","true","false","mktemp","tee","find","grep","printf","du","df","dmesg","clear",0};
+        int sfc_ok=0;
+        for(int i=0;cmds[i];i++){
+            char src[128], src2[128], dst[64]; int p=0;
+            const char* pre="/modules/sfc/"; while(pre[p]){src[p]=pre[p];p++;}
+            int j=0; while(cmds[i][j]) src[p++]=cmds[i][j++]; src[p]=0;
+            p=0; const char* pre2="/sfc/"; while(pre2[p]){src2[p]=pre2[p];p++;}
+            j=0; while(cmds[i][j]) src2[p++]=cmds[i][j++]; src2[p]=0;
+            dst[0]='/';dst[1]='b';dst[2]='i';dst[3]='n';dst[4]='/'; j=0; while(cmds[i][j] && j<50){dst[5+j]=cmds[i][j];j++;} dst[5+j]=0;
+            struct stat st; if(stat(dst,&st)==0) continue;
+            int f=open(src,0,0);
+            const char* used=src;
+            if(f<0){ f=open(src2,0,0); used=src2; }
+            if(f>=0){ char buf[4096]; int o=open(dst,1|64|512,0755); if(o>=0){ int r; while((r=read(f,buf,4096))>0) write(o,buf,r); close(o); sfc_ok++; } close(f); }
+        }
+    }
+    /* install busybox applets as fallback */
     {
         int bb=open("/bin/busybox",0,0);
         if(bb>=0){ close(bb);
@@ -67,16 +92,13 @@ int main(void) {
                 "less","more","vi","sh","ash","pwd","env","test","[","true","false",
                 "uname","ps","kill","sleep","date","du","df","mount","umount","hexdump","od","stat",
                 "tar","gzip","gunzip","xz","unxz","wget","ping","ifconfig","ip","netstat","nslookup","telnet",
-                "clear","reset","stty","dmesg","uname","hostname","id","whoami","which","basename","dirname",
+                "clear","reset","stty","dmesg","hostname","id","whoami","which","basename","dirname",
                 "cut","tr","strings","diff","patch","expr","seq","yes","mktemp","readlink","realpath",0};
             for(int i=0;applets[i];i++){
                 char dst[64]; dst[0]='/';dst[1]='b';dst[2]='i';dst[3]='n';dst[4]='/'; int j=0; while(applets[i][j] && j<50){dst[5+j]=applets[i][j]; j++;} dst[5+j]=0;
-                /* skip if already exists as real file */
-                struct stat st;
-                if(stat(dst,&st)==0) continue;
+                struct stat st; if(stat(dst,&st)==0) continue;
                 symlink("/bin/busybox",dst);
             }
-            /* provide vim as vi alias via busybox */
             {struct stat st; if(stat("/bin/vim",&st)!=0) symlink("/bin/busybox","/bin/vim");}
         }
     }
@@ -99,20 +121,43 @@ int main(void) {
     set_color(0x0A, 0x00);
     printf("OK\n");
     set_color(0x07, 0x00);
+
+    /* Stage CRinit if provided as module */
+    {
+        struct stat st;
+        if (stat("/bin/crinit",&st)!=0) {
+            const char* srcs[]={"/modules/crinit","/crinit","/modules/crinit.bin","/crinit.bin",0};
+            for(int i=0;srcs[i];i++){ int f=open(srcs[i],0,0); if(f>=0){ char buf[4096]; int o=open("/bin/crinit",1|64|512,0755); if(o>=0){int r,tot=0; while((r=read(f,buf,4096))>0){write(o,buf,r);tot+=r;} close(o);} close(f); break; } }
+        }
+        if (stat("/bin/crinit",&st)==0) {
+        }
+    }
+
+    /* SFC smoke: test direct commands then shell */
+    {
+        struct stat st;
+    }
+    {
+        char *envp[]={(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=linux",(char*)"LD_LIBRARY_PATH=/lib64:/lib",0};
+        int pid=fork();
+        if(pid==0){ char*av[]={(char*)"/bin/echo",(char*)"SFC_ECHO_OK",0}; execve(av[0],av,envp); _exit(127);} 
+        else if(pid>0){ int st; waitpid(pid,&st,0); }
+        pid=fork();
+        if(pid==0){ char*av[]={(char*)"/bin/ls",(char*)"/bin",0}; execve(av[0],av,envp); _exit(127);} 
+        else if(pid>0){ int st; waitpid(pid,&st,0); }
+    }
     while (1) {
-        printf("[INIT]: Starting net daemon...");
         int netd_pid = fork();
         if (netd_pid == 0) {
             char *netd_argv[] = { "/bin/netd", NULL };
             execve("/bin/netd", netd_argv, NULL);
             _exit(-1);
         }
-        printf("OK\n");
-        printf("[INIT]: Spawning userspace shell...");
         int pid = fork();
         if (pid == 0) {
             char *argv[] = { "/bin/sfsh", NULL };
-            int eret = execve("/bin/sfsh", argv, NULL);
+            char *envp[] = {(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=linux",(char*)"LD_LIBRARY_PATH=/lib64:/lib",(char*)"WAND_LIB_PATH=/libw",0};
+            int eret = execve("/bin/sfsh", argv, envp);
             set_color(0x0C, 0x00);
             printf("Failed to execute /bin/sfsh (ret=%d)\n", eret);
             _exit(-1);

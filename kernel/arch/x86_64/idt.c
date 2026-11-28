@@ -117,6 +117,14 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
     }
 
     if ((cs & 3) == 0 || sched_get_pid() <= 1) {
+        process_t* kcp=sched_current();
+        if (kcp && kcp->user_rsp && (cs & 3) == 0 && (num == 6 || num == 13 || num == 14)) {
+            /* likely user-mode fault delivered on kernel stack/cs; kill process */
+            print("KUSER FAULT pid="); printnum(kcp->pid); print(" name="); print(kcp->name);
+            print(" v="); printnum(num); print(" rip="); printhex(rip); print("\n");
+            sched_exit(128 + (num==14?11: (num==13?11:4)));
+            return;
+        }
         print("FAULT v="); printnum(num);
         print(" err="); printhex((u64)error_code);
         print(" cr2="); printhex(cr2);
@@ -132,6 +140,8 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
 
     print("USER FAULT: pid=");
     printnum(sched_get_pid());
+    process_t* _cp=sched_current();
+    if(_cp){ print(" name="); print(_cp->name); }
     print(" vector=");
     printnum(num);
     print(" err=");

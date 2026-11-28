@@ -174,6 +174,12 @@ static void vg_poll_used(void) {
     }
 }
 
+static inline int vg_can_block(void) {
+    u64 rflags;
+    __asm__ volatile("pushfq; popq %0" : "=r"(rflags));
+    return (rflags & 0x200) != 0;
+}
+
 static int vg_ctrl(const void* out, u32 out_len, u32 in_len, void* resp_out) {
     int slot = -1;
     for (u32 i = 0; i < VG_MAX_REQ; i++) {
@@ -202,13 +208,15 @@ static int vg_ctrl(const void* out, u32 out_len, u32 in_len, void* resp_out) {
     vg_avail->idx++;
     *(volatile u16*)(vg_notify + (u64)vg_notify_off_ctrl * vg_notify_mult) = 0;
 
+    int can_block = vg_can_block();
     u32 deadline = get_ticks() + 50;
     u64 spins = 0;
+    u64 spin_limit = can_block ? 200000000ULL : 2000000ULL;
     while (!slot_done[slot]) {
         vg_poll_used();
         if (slot_done[slot]) break;
-        if (++spins > 200000000ULL) break;
-        if ((i32)(get_ticks() - deadline) > 0) break;
+        if (++spins > spin_limit) break;
+        if (can_block && (i32)(get_ticks() - deadline) > 0) break;
         __asm__ volatile("pause");
     }
 
@@ -216,7 +224,7 @@ static int vg_ctrl(const void* out, u32 out_len, u32 in_len, void* resp_out) {
 
     if (!slot_done[slot]) {
         slot_busy[slot] = 0;
-        vg_reset_queue();
+        if (can_block) vg_reset_queue();
         return -1;
     }
 
@@ -298,6 +306,7 @@ static void vg_deferred(void) {
 }
 
 static void vg_flush_hook_wrapper(void) {
+    if (!vg_can_block()) return;
     vg_flush_now();
 }
 

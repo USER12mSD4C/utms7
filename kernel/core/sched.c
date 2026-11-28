@@ -176,6 +176,10 @@ u64 get_ticks_internal(void) {
     return pit_ticks;
 }
 
+u64 sched_uptime_ms(void) {
+    return (u64)pit_ticks * 1000 / PIT_TARGET_HZ;
+}
+
 u32 get_ticks(void) {
     if (!tsc_calibrated || tsc_freq_hz == 0) return pit_ticks;
     u64 tsc_now;
@@ -698,7 +702,6 @@ int sched_start(void) {
         print("SCHED: not initialized\n");
         return -1;
     }
-    print("SCHED: running\n");
     while (1) {
         __asm__ volatile("sti; hlt");
         if (sched_need_resched) {
@@ -759,9 +762,23 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
 
     for (int i = 0; i < 32; i++) {
         child->fds[i] = parent->fds[i];
+        if (!child->fds[i].used) continue;
+        if ((child->fds[i].type == FD_TYPE_FILE || child->fds[i].type == FD_TYPE_DRM) &&
+            child->fds[i].data.vnode) {
+            child->fds[i].data.vnode->refcount++;
+        } else if (child->fds[i].type == FD_TYPE_KCHAN && child->fds[i].data.vnode) {
+            typedef struct { int refcount; } kchan_ref_t;
+            ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
+        }
     }
 
     memcpy(child->fpu_context, parent->fpu_context, 512);
+    child->fs_base = parent->fs_base;
+    child->gs_base = parent->gs_base;
+    child->sig_mask = parent->sig_mask;
+    child->robust_list = parent->robust_list;
+    memcpy(child->sig_handlers, parent->sig_handlers, sizeof(parent->sig_handlers));
+    memcpy(child->sig_disp, parent->sig_disp, sizeof(parent->sig_disp));
 
     child->fs_base = parent->fs_base;
 
@@ -853,7 +870,6 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
 
     u64 max_vaddr = 0;
     u64 entry = binfmt_load(elf_data, elf_size, pml4, &max_vaddr);
-    print("SCHED_CREATE: name="); print(name); print(" entry="); printhex(entry); print("\n");
     if (entry == 0) {
         free_address_space(pml4);
         p->state = PROC_UNUSED;
@@ -1165,9 +1181,23 @@ int sched_fork(void *frame_ptr) {
 
     for (int i = 0; i < 32; i++) {
         child->fds[i] = parent->fds[i];
+        if (!child->fds[i].used) continue;
+        if ((child->fds[i].type == FD_TYPE_FILE || child->fds[i].type == FD_TYPE_DRM) &&
+            child->fds[i].data.vnode) {
+            child->fds[i].data.vnode->refcount++;
+        } else if (child->fds[i].type == FD_TYPE_KCHAN && child->fds[i].data.vnode) {
+            typedef struct { int refcount; } kchan_ref_t;
+            ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
+        }
     }
 
     memcpy(child->fpu_context, parent->fpu_context, 512);
+    child->fs_base = parent->fs_base;
+    child->gs_base = parent->gs_base;
+    child->sig_mask = parent->sig_mask;
+    child->robust_list = parent->robust_list;
+    memcpy(child->sig_handlers, parent->sig_handlers, sizeof(parent->sig_handlers));
+    memcpy(child->sig_disp, parent->sig_disp, sizeof(parent->sig_disp));
 
     child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
     if (!child->kstack) {
@@ -1294,23 +1324,18 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
     child->user_rip = parent_rip;
     child->user_rsp = child_stack ? child_stack : parent->user_rsp;
 
-    if (clone_files) {
-        for (int i = 0; i < 32; i++) {
-            child->fds[i] = parent->fds[i];
-            if (child->fds[i].used &&
-                (child->fds[i].type == FD_TYPE_FILE || child->fds[i].type == FD_TYPE_DRM) &&
-                child->fds[i].data.vnode) {
-                child->fds[i].data.vnode->refcount++;
-            } else if (child->fds[i].used && child->fds[i].type == FD_TYPE_KCHAN &&
-                       child->fds[i].data.vnode) {
-                /* kchan endpoint refcount lives in the endpoint struct; data.vnode aliases it. */
-                typedef struct { int refcount; } kchan_ref_t;
-                ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
-            }
+    for (int i = 0; i < 32; i++) {
+        child->fds[i] = parent->fds[i];
+        if (!child->fds[i].used) continue;
+        if ((child->fds[i].type == FD_TYPE_FILE || child->fds[i].type == FD_TYPE_DRM) &&
+            child->fds[i].data.vnode) {
+            child->fds[i].data.vnode->refcount++;
+        } else if (child->fds[i].type == FD_TYPE_KCHAN && child->fds[i].data.vnode) {
+            typedef struct { int refcount; } kchan_ref_t;
+            ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
         }
-    } else {
-        for (int i = 0; i < 32; i++) child->fds[i].used = 0;
     }
+    (void)clone_files;
 
     memcpy(child->fpu_context, parent->fpu_context, 512);
 

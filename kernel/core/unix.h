@@ -34,5 +34,6 @@ int unix_connect(int fd, const char *path);
 int unix_send(int fd, const void *buf, int len);
 int unix_recv(int fd, void *buf, int len);
 int unix_close(int fd);
+int unix_socketpair(int fds[2]);
 
 #endif

@@ -16,6 +16,7 @@
 #define SYS_pread64         17
 #define SYS_pwrite64        18
 #define SYS_getcwd          79
+#define SYS_tgkill         234
 #define SYS_gettid          186
 #define SYS_uname           63
 
@@ -59,6 +60,7 @@
 #define SYS_getppid         110
 #define SYS_setpgid         109
 #define SYS_arch_prctl      158
+#define SYS_tgkill         234
 #define SYS_gettid          186
 #define SYS_futex           202
 #define SYS_getdents64      217

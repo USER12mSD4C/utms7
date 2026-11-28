@@ -139,12 +139,22 @@ int keyboard_init(void) {
     return 0;
 }
 
+static int serial_data_ready(void) {
+    return inb(0x3FD) & 1;
+}
+
 int keyboard_data_ready(void) {
-    return kbd_head != kbd_tail;
+    if (kbd_head != kbd_tail) return 1;
+    return serial_data_ready();
 }
 
 u8 keyboard_getc(void) {
     while (kbd_head == kbd_tail) {
+        if (serial_data_ready()) {
+            u8 c = inb(0x3F8);
+            if (c == '\r') c = '\n';
+            return c;
+        }
         sched_yield();
     }
     u8 c = kbd_buffer[kbd_tail];
