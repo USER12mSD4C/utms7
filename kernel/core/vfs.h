@@ -93,6 +93,7 @@ struct vfs_mount {
 
 int vfs_init(void);
 int vfs_register_fs(vfs_fs_ops_t* ops);
+vfs_fs_ops_t* vfs_get_ramfs_ops(void);
 vfs_node_t* vfs_create_node(const char* name, u32 type);
 vfs_node_t* vfs_root(void);
 vfs_node_t* vfs_resolve_path(const char* path);

@@ -331,6 +331,9 @@ static vfs_fs_ops_t ramfs_ops = {
     .format = NULL
 };
 
+/* Filesystem ops for anonymous in-memory file nodes (memfd, temporary files). */
+vfs_fs_ops_t* vfs_get_ramfs_ops(void) { return &ramfs_ops; }
+
 static vfs_mount_t* find_mount(const char* path, const char** rel) {
     int best = -1;
     u32 best_len = 0;

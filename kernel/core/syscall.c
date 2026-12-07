@@ -2483,6 +2483,7 @@ static long sys_memfd_create(trap_frame_t* frame, long namep, long flags, long a
     if (is_user_pointer((void*)namep)) copy_string_from_user(name, (const char*)namep, 63);
     vfs_node_t* n = vfs_create_node(name, VFS_FILE);
     if (!n) return -12;
+    n->fs = vfs_get_ramfs_ops();
     process_t* p = sched_current();
     if (!p) { kfree(n); return -1; }
     for (int fd=0; fd<MAX_FDS; fd++) {

@@ -6,6 +6,7 @@ sc.false
 
 extern fn syscall(u64 num, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) -> i64;
 extern fn write(i32 fd, u8* buf, u64 n) -> i64;
+extern fn read(i32 fd, u8* buf, u64 n) -> i64;
 extern fn mem_store_u64(u64 addr, u64 val) -> u64;
 
 const SYS_read = 0;
@@ -14,7 +15,13 @@ const SYS_close = 3;
 const SYS_mmap = 9;
 const SYS_mprotect = 10;
 const SYS_munmap = 11;
+const SYS_poll = 7;
+const SYS_lseek = 8;
+const SYS_brk = 12;
 const SYS_rt_sigaction = 13;
+const SYS_dup = 32;
+const SYS_dup2 = 33;
+const SYS_nanosleep = 35;
 const SYS_pipe = 22;
 const SYS_sched_yield = 24;
 const SYS_getpid = 39;
@@ -27,6 +34,11 @@ const SYS_tgkill = 234;
 const SYS_gettid = 186;
 const SYS_epoll_pwait = 281;
 const SYS_epoll_create1 = 291;
+const SYS_getdents64 = 217;
+const SYS_clock_gettime = 228;
+const SYS_getrandom = 318;
+const SYS_memfd_create = 319;
+const SYS_statx = 332;
 
 const PROT_READ = 1;
 const PROT_WRITE = 2;
@@ -49,6 +61,12 @@ const CLONE_FILES = 0x400;
 const CLONE_SIGHAND = 0x800;
 const CLONE_THREAD = 0x10000;
 const CLONE_SYSVSEM = 0x40000;
+
+i32[2] tpf;
+u8[64] tbuf;
+u8[64] tbuf2;
+u8[256] stxbuf;
+u8[16] tsbuf;
 
 u32 failures = 0;
 u32 futex_word = 0;
@@ -267,12 +285,93 @@ fn test_signal() -> u64 {
     return(0);
 }
 
+fn test_poll_dup() -> u64 {
+    if (syscall(SYS_pipe, (u64)tpf, 0, 0, 0, 0, 0) != 0) { return(bad("pipe poll")); }
+    st32(tbuf, 0, (u32)tpf[0]);
+    st32(tbuf, 4, 1);
+    i64 r = syscall(SYS_poll, (u64)tbuf, 1, 0, 0, 0, 0);
+    check(r == 0, "poll empty timeout");
+    write(tpf[1], "z", 1);
+    st32(tbuf, 4, 1);
+    r = syscall(SYS_poll, (u64)tbuf, 1, 1000, 0, 0, 0);
+    check(r == 1 && ((ld32(tbuf, 4) >> 16) & 1) != 0, "poll readable");
+    i64 nfd = syscall(SYS_dup, (u64)tpf[1], 0, 0, 0, 0, 0);
+    check(nfd >= 3, "dup");
+    check(write((i32)nfd, "q", 1) == 1, "dup write");
+    check(read(tpf[0], tbuf2, 2) == 2, "dup data");
+    i64 d2 = syscall(SYS_dup2, (u64)nfd, (u64)tpf[1], 0, 0, 0, 0);
+    check(d2 == (i64)tpf[1], "dup2");
+    syscall(SYS_close, (u64)nfd, 0, 0, 0, 0, 0);
+    syscall(SYS_close, (u64)tpf[0], 0, 0, 0, 0, 0);
+    syscall(SYS_close, (u64)tpf[1], 0, 0, 0, 0, 0);
+    return(0);
+}
+
+fn test_getdents() -> u64 {
+    i64 fd = syscall(SYS_open, (u64)"/", 0, 0, 0, 0, 0);
+    if (fd < 0) { return(bad("open / for getdents")); }
+    i64 n = syscall(SYS_getdents64, (u64)fd, (u64)tbuf, 64, 0, 0, 0);
+    check(n > 0, "getdents64");
+    if (n > 0) { check(ld64(tbuf, 0) != 0 && tbuf[19] != 0, "getdents entry"); }
+    syscall(SYS_close, (u64)fd, 0, 0, 0, 0, 0);
+    return(0);
+}
+
+fn test_statx_clock() -> u64 {
+    i64 r = syscall(SYS_statx, 0xFFFFFFFFFFFFFF9C, (u64)"/", 0, 0x7FF, (u64)stxbuf, 0);
+    check(r == 0, "statx");
+    u32 mode = ld32(stxbuf, 28);
+    check((mode & 0xF000) == 0x4000, "statx dir mode");
+    r = syscall(SYS_clock_gettime, 1, (u64)tsbuf, 0, 0, 0, 0);
+    check(r == 0, "clock_gettime");
+    check(ld64(tsbuf, 0) > 0 || ld64(tsbuf, 8) > 0, "clock time nonzero");
+    st64(tsbuf, 0, 0);
+    st64(tsbuf, 8, 20000000);
+    r = syscall(SYS_nanosleep, (u64)tsbuf, 0, 0, 0, 0, 0);
+    check(r == 0, "nanosleep");
+    return(0);
+}
+
+fn test_random_memfd() -> u64 {
+    i64 r = syscall(SYS_getrandom, (u64)tbuf, 16, 0, 0, 0, 0);
+    check(r == 16, "getrandom");
+    i64 fd = syscall(SYS_memfd_create, (u64)"abitest", 0, 0, 0, 0, 0);
+    check(fd >= 3, "memfd_create");
+    if (fd >= 3) {
+        check(write((i32)fd, "memfd", 5) == 5, "memfd write");
+        syscall(SYS_lseek, (u64)fd, 0, 0, 0, 0, 0);
+        i64 n = read((i32)fd, tbuf2, 5);
+        check(n == 5 && tbuf2[0] == 'm' && tbuf2[4] == 'd', "memfd read");
+        syscall(SYS_close, (u64)fd, 0, 0, 0, 0, 0);
+    }
+    return(0);
+}
+
+fn test_brk() -> u64 {
+    i64 cur = syscall(SYS_brk, 0, 0, 0, 0, 0, 0);
+    check(cur > 0, "brk query");
+    i64 nb = syscall(SYS_brk, (u64)cur + 4096, 0, 0, 0, 0, 0);
+    check(nb >= cur, "brk grow");
+    if (nb >= cur + 4096) {
+        u8* p = (u8*)(u64)cur;
+        p[0] = 0x5A;
+        check(p[0] == 0x5A, "brk page rw");
+        syscall(SYS_brk, (u64)cur, 0, 0, 0, 0, 0);
+    }
+    return(0);
+}
+
 export fn main(i32 argc, u64 argv) -> i32 {
     argc = argc; argv = argv;
     puts("ABITEST begin\n");
     test_mmap();
     test_epoll();
     test_futex();
+    test_poll_dup();
+    test_getdents();
+    test_statx_clock();
+    test_random_memfd();
+    test_brk();
     test_signal();
     if (failures == 0) { puts("ABITEST PASS\n"); return(0); }
     puts("ABITEST FAIL\n");
