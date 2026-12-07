@@ -25,6 +25,20 @@
 
 #define PCH_PP_STATUS    0xC7200
 #define PCH_PP_CONTROL   0xC7204
+/* Panel power sequencing bits (Linux display/intel_pps_regs.h) */
+#define   PANEL_UNLOCK_MASK   0xFFFF0000u
+#define   PANEL_UNLOCK_REGS   0xABCD0000u
+#define   EDP_BLC_ENABLE      (1u << 2)
+#define   PANEL_POWER_RESET   (1u << 1)
+#define   PANEL_POWER_ON      (1u << 0)
+#define   PP_ON               (1u << 31)
+#define   PP_READY            (1u << 30)
+#define   PP_SEQUENCE_STATE_MASK 0xFu
+#define   PP_SEQ_STATE_ON_IDLE   0x8u
+#define DPLL_A           0x06014
+#define   DPLL_VCO_ENABLE (1u << 31)
+#define PIPE_ENABLE      (1u << 31)
+#define PLANE_ENABLE     (1u << 31)
 #define PIPEACONF        0x70008
 #define PIPEASRC         0x6001C
 #define DSPASURF         0x7019C
@@ -284,22 +298,23 @@ static void i915_record_pci_state(pci_dev_t* dev) {
     sc.pci_command = pci_read_config(dev->bus, dev->slot, dev->func, 0x04) & 0xFFFFu;
 }
 
-static int i915_mmio_map_readonly(void) {
-#ifdef CONFIG_I915_MMIO_READONLY
+static int i915_mmio_map(void) {
     if (!sc.detected || sc.mmio_mapped || !sc.mmio_phys) return sc.mmio_mapped ? 0 : -1;
     if ((sc.bar0_raw & 0x1u) != 0) {
         print("  i915: BAR0 is I/O space, refusing MMIO map\n");
         return -1;
     }
-    /* Gen6 assumption: 4MB GTTMMADR, map first 2MB MMIO window read-only. */
+    /* Gen6 assumption: 4MB GTTMMADR, map first 2MB MMIO window. Writable only
+     * when the read-only guard is disabled. */
     if (sc.bar0_size < I915_MMIO_MAP_SIZE) {
         print("  i915: BAR0 size implausible for Gen6 MMIO map\n");
         return -1;
     }
+    int writable = !i915_mmio_readonly_enabled();
     for (u64 off = 0; off < I915_MMIO_MAP_SIZE; off += 0x1000) {
-        /* Read-only mapping: no PAGE_WRITABLE. Uncached for MMIO. */
-        if (paging_map(sc.mmio_phys + off, sc.mmio_phys + off,
-                       PAGE_PRESENT | PAGE_PWT | PAGE_PCD) != 0) {
+        u64 flags = PAGE_PRESENT | PAGE_PWT | PAGE_PCD;
+        if (writable) flags |= PAGE_WRITABLE;
+        if (paging_map(sc.mmio_phys + off, sc.mmio_phys + off, flags) != 0) {
             print("  i915: MMIO paging_map failed\n");
             sc.mmio_virt = NULL;
             sc.mmio_mapped = 0;
@@ -308,13 +323,10 @@ static int i915_mmio_map_readonly(void) {
     }
     sc.mmio_virt = (void*)(u64)sc.mmio_phys;
     sc.mmio_mapped = 1;
-    sc.mmio_readonly = 1;
+    sc.mmio_readonly = writable ? 0 : 1;
     sc.programming_enabled = 0;
     sc.initialized = 0;
     return 0;
-#else
-    return -1;
-#endif
 }
 
 static void i915_snapshot_display_state(void) {
@@ -350,6 +362,81 @@ static void i915_snapshot_display_state(void) {
     sc.snapshot_valid = 1;
 }
 
+/* ---- Gen6 display init sequence ----
+ * Order follows the Linux i915 display enable path:
+ *   i9xx_enable_dpll()          -> DPLL VCO
+ *   intel_enable_pipe()         -> PIPEACONF
+ *   intel_enable_primary_plane()-> DSPACNTR
+ *   intel_pps_on()              -> panel power + backlight (intel_pps_regs.h)
+ * Only runs when the read-only MMIO guard is disabled; otherwise it is a
+ * no-op so the driver stays read-only on untested hardware.
+ */
+static int i915_experimental_modeset_enabled(void);
+
+static int i915_wait_reg(u32 reg, u32 mask, u32 val, u32 timeout_iters) {
+    while (timeout_iters--) {
+        if ((i915_read32(reg) & mask) == val) return 0;
+        __asm__ volatile("pause");
+    }
+    return -1;
+}
+
+static int i915_program_display(void) {
+    if (i915_mmio_readonly_enabled()) return -1;
+    if (!sc.mmio_mapped || !sc.mmio_virt) return -1;
+    if (!i915_experimental_modeset_enabled()) return -1;
+    return 0;
+}
+
+static int i915_panel_power_on(void) {
+    u32 pp = i915_read32(PCH_PP_CONTROL);
+    pp = (pp & ~PANEL_UNLOCK_MASK) | PANEL_UNLOCK_REGS;
+    pp &= ~PANEL_POWER_RESET;
+    pp |= PANEL_POWER_ON;
+    i915_write32_force(PCH_PP_CONTROL, pp);
+    if (i915_wait_reg(PCH_PP_STATUS, PP_ON | PP_SEQUENCE_STATE_MASK,
+                      PP_ON | PP_SEQ_STATE_ON_IDLE, 1000000) != 0) return -1;
+    pp |= EDP_BLC_ENABLE;
+    i915_write32_force(PCH_PP_CONTROL, pp);
+    return 0;
+}
+
+static int i915_panel_power_off(void) {
+    u32 pp = i915_read32(PCH_PP_CONTROL);
+    pp = (pp & ~PANEL_UNLOCK_MASK) | PANEL_UNLOCK_REGS;
+    pp &= ~(EDP_BLC_ENABLE | PANEL_POWER_ON);
+    pp |= PANEL_POWER_RESET;
+    i915_write32_force(PCH_PP_CONTROL, pp);
+    return i915_wait_reg(PCH_PP_STATUS, PP_ON, 0, 1000000);
+}
+
+static int i915_display_enable_seq(void) {
+    if (i915_program_display() != 0) return -1;
+    int rc = 0;
+    u32 dpll = i915_read32(DPLL_A);
+    if (!(dpll & DPLL_VCO_ENABLE)) {
+        i915_write32_force(DPLL_A, dpll | DPLL_VCO_ENABLE);
+        if (i915_wait_reg(DPLL_A, DPLL_VCO_ENABLE, DPLL_VCO_ENABLE, 10000) != 0) rc = -1;
+    }
+    u32 pipe = i915_read32(PIPEACONF);
+    if (!(pipe & PIPE_ENABLE)) i915_write32_force(PIPEACONF, pipe | PIPE_ENABLE);
+    u32 plane = i915_read32(DSPACNTR);
+    if (!(plane & PLANE_ENABLE)) i915_write32_force(DSPACNTR, plane | PLANE_ENABLE);
+    if (i915_panel_power_on() != 0) rc = -1;
+    if (rc == 0) sc.initialized = 1;
+    return rc;
+}
+
+static int i915_display_disable_seq(void) {
+    if (i915_program_display() != 0) return -1;
+    i915_write32_force(DSPACNTR, i915_read32(DSPACNTR) & ~PLANE_ENABLE);
+    i915_write32_force(PIPEACONF, i915_read32(PIPEACONF) & ~PIPE_ENABLE);
+    int rc = i915_panel_power_off();
+    i915_write32_force(DPLL_A, i915_read32(DPLL_A) & ~DPLL_VCO_ENABLE);
+    sc.initialized = 0;
+    return rc;
+}
+
 int i915_init(pci_dev_t* dev) {
     if (!dev || dev->vendor_id != INTEL_VENDOR) return -1;
     if (dev->class_code != 0x03) return -1;
@@ -369,23 +456,27 @@ int i915_init(pci_dev_t* dev) {
     print("\n");
     print("  i915: BAR0 size assumed 4MB (2MB MMIO+2MB GGTT), read-only plausibility only\n");
 
-    /* Default path: no MMIO mapping, no GTT, no display programming. */
-#ifdef CONFIG_I915_MMIO_READONLY
-    if (i915_mmio_map_readonly() == 0) {
+    /* Map MMIO; writability depends on CONFIG_I915_MMIO_READONLY. */
+    if (i915_mmio_map() == 0) {
         i915_snapshot_display_state();
         i915_read_gmch_info();
         i915_read_stolen_info();
-        print("  i915: MMIO mapped read-only, snapshot captured, programming disabled\n");
+        if (sc.mmio_readonly) {
+            print("  i915: MMIO mapped read-only, snapshot captured, programming disabled\n");
+        } else {
+            print("  i915: MMIO mapped writable, programming enabled by config\n");
+        }
         print("  i915: gtt="); printhex(sc.gtt_size);
         print(" stolen="); printhex(sc.stolen_base);
         print("-"); printhex(sc.stolen_base + sc.stolen_size);
         print("\n");
+        if (!sc.mmio_readonly) {
+            if (i915_display_enable_seq() == 0) print("  i915: display enable sequence applied\n");
+            else print("  i915: display enable sequence failed or timed out\n");
+        }
     } else {
-        print("  i915: MMIO readonly map unavailable, staying in safe probe mode\n");
+        print("  i915: MMIO map unavailable, staying in safe probe mode\n");
     }
-#else
-    print("  i915: safe probe, no MMIO/GGTT programming (CONFIG_I915_MMIO_READONLY off)\n");
-#endif
     sc.initialized = 0;
     sc.programming_enabled = 0;
     return 0;

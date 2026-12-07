@@ -93,7 +93,7 @@ $(B)/apps/core/drmsmoke.o: apps/core/drmsmoke.w
 	/usr/bin/wand2c $< -fo -o $@
 eoc
 
-$(B)/bin/drmsmoke.bin: $(B)/apps/core/drmsmoke.o $(B)/apps/core/drmsmoke_shim.o $(CRT)
+$(B)/bin/drmsmoke.bin: $(B)/apps/core/drmsmoke.o $(B)/apps/core/drmsmoke_shim.o $(CRT) force
 	mkdir -p $(B)/bin
 	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/core/drmsmoke.o $(B)/apps/core/drmsmoke_shim.o
 eoc
@@ -103,7 +103,7 @@ $(B)/apps/wayland/wlmini.o: apps/wayland/wlmini.w
 	/usr/bin/wand2c $< -fo -o $@
 eoc
 
-$(B)/bin/wlmini.bin: $(B)/apps/wayland/wlmini.o $(CRT)
+$(B)/bin/wlmini.bin: $(B)/apps/wayland/wlmini.o $(CRT) force
 	mkdir -p $(B)/bin
 	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/wayland/wlmini.o
 eoc
