@@ -53,6 +53,20 @@ const CLONE_SYSVSEM = 0x40000;
 u32 failures = 0;
 u32 futex_word = 0;
 u32 futex_woken = 0;
+u64 sig_flag = 0;
+u64 sig_seen = 0;
+
+fn on_sig(u64 signum) -> u64 {
+    sig_seen = signum;
+    sig_flag = 1;
+    return(0);
+}
+
+fn sig_restorer() -> u64 {
+    syscall(15, 0, 0, 0, 0, 0, 0);
+    syscall(60, 127, 0, 0, 0, 0, 0);
+    return(0);
+}
 
 fn puts(u8* s) -> u64 {
     u32 n = 0;
@@ -219,9 +233,13 @@ fn test_futex() -> u64 {
 }
 
 fn test_signal() -> u64 {
-    u8[16] act;
+    u8[32] act;
     u64 i = 0;
-    while (i < 16) { act[i] = 0; i = i + 1; }
+    while (i < 32) { act[i] = 0; i = i + 1; }
+    // The shell's fork wrapper may leave all signals blocked; start clean.
+    u8[8] zmask;
+    st64(zmask, 0, 0);
+    syscall(14, 2, (u64)zmask, 0, 8, 0, 0);
     st64(act, 0, 1); // SIG_IGN
     i64 r = syscall(SYS_rt_sigaction, 10, (u64)act, 0, 8, 0, 0); // SIGUSR1
     check(r == 0, "rt_sigaction");
@@ -230,6 +248,22 @@ fn test_signal() -> u64 {
     r = syscall(SYS_tgkill, (u64)pid, (u64)tid, 10, 0, 0, 0);
     check(r == 0, "tgkill");
     check(1, "signal SIG_IGN survived");
+
+    // real handler delivery + rt_sigreturn
+    i = 0;
+    while (i < 32) { act[i] = 0; i = i + 1; }
+    st64(act, 0, (u64)on_sig);
+    st64(act, 8, 0x04000000); // SA_RESTORER
+    st64(act, 16, (u64)sig_restorer);
+    st64(act, 24, 0);
+    r = syscall(SYS_rt_sigaction, 10, (u64)act, 0, 8, 0, 0);
+    check(r == 0, "rt_sigaction handler");
+    sig_flag = 0;
+    sig_seen = 0;
+    r = syscall(SYS_tgkill, (u64)pid, (u64)tid, 10, 0, 0, 0);
+    check(r == 0, "tgkill handler");
+    check(sig_flag == 1, "signal handler ran");
+    check(sig_seen == 10, "signal handler arg");
     return(0);
 }
 

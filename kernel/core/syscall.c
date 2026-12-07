@@ -2225,6 +2225,9 @@ static long sys_rt_sigaction(trap_frame_t* frame, long sig, long act, long oldac
         u64 handler;
         if (copy_from_user(&handler, (void*)act, 8) != 0) return -14; /* EFAULT */
         p->sig_handlers[sig] = handler;
+        u64 restorer = 0;
+        if (copy_from_user(&restorer, (void*)(act + 16), 8) != 0) return -14;
+        p->sig_restorer = restorer;
         if (sig < 32) p->sig_disp[sig] = (handler == 1) ? 1 : 0; /* SIG_IGN */
     }
     if (oldact) {
@@ -2238,6 +2241,7 @@ static long sys_rt_sigprocmask(trap_frame_t* frame, long how, long set, long old
                                long sigsetsize, long a5, long a6) {
     (void)frame; (void)a5; (void)a6;
     process_t *p = sched_current();
+
     if (!p || sigsetsize != 8) return -22;
     if (set) {
         u64 mask;
@@ -3189,6 +3193,8 @@ static long sys_fstatfs(trap_frame_t* frame, long fd, long buf, long a3, long a4
     return sys_statfs(frame,0,buf,0,0,0,0);
 }
 
+static long sys_rt_sigreturn(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6);
+
 int syscall_init(void) {
     for (int i = 0; i < SYSCALL_TABLE_SIZE; i++) syscall_table[i] = NULL;
 
@@ -3315,6 +3321,7 @@ int syscall_init(void) {
     /* Linux compatibility syscalls for glibc */
     syscall_table[SYS_mprotect]        = sys_mprotect;
     syscall_table[SYS_rt_sigaction]    = sys_rt_sigaction;
+    syscall_table[15]                 = sys_rt_sigreturn;
     syscall_table[SYS_rt_sigprocmask]  = sys_rt_sigprocmask;
     syscall_table[SYS_set_robust_list] = sys_set_robust_list;
     syscall_table[SYS_get_robust_list] = sys_get_robust_list;
@@ -3455,6 +3462,48 @@ static int sc_trace_target(process_t* p) {
     return strcmp(p->name,"ls")==0 || strcmp(p->name,"sfsh")==0 || strcmp(p->name,"sleep")==0;
 }
 
+static long sys_rt_sigreturn(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    process_t* p = sched_current();
+    if (!p || p->sig_frame == 0) return -1;
+    trap_frame_t saved;
+    if (copy_from_user(&saved, (void*)p->sig_frame, sizeof(saved)) != 0) return -1;
+    p->sig_mask = p->sig_oldmask;
+    p->sig_frame = 0;
+    long rax = (long)saved.rax;
+    memcpy(frame, &saved, sizeof(saved));
+    frame->rax = (u64)rax;
+    return rax;
+}
+
+/*
+ * Set up a signal handler invocation on the user stack:
+ *   [base]      = restorer address (handler returns into it)
+ *   [base+8]    = saved syscall frame
+ *   [base+136]  = saved signal mask
+ * All signals are blocked while the handler runs; rt_sigreturn restores
+ * both the frame and the mask.
+ */
+static void deliver_signal(process_t* p, trap_frame_t* frame, int sig) {
+    u64 handler = p->sig_handlers[sig];
+    if (handler == 1) return; /* SIG_IGN */
+    if (handler == 0) { sched_exit(128 + sig); return; }
+    u64 restorer = p->sig_restorer;
+    if (restorer == 0) { sched_exit(128 + sig); return; }
+    u64 rsp = frame->user_rsp;
+    u64 base = ((rsp - 320) & ~0xFULL) - 8;
+    if (copy_to_user((void*)base, &restorer, 8) != 0) { sched_exit(128 + sig); return; }
+    if (copy_to_user((void*)(base + 8), frame, sizeof(*frame)) != 0) { sched_exit(128 + sig); return; }
+    u64 oldmask = p->sig_mask;
+    if (copy_to_user((void*)(base + 8 + sizeof(*frame)), &oldmask, 8) != 0) { sched_exit(128 + sig); return; }
+    p->sig_oldmask = oldmask;
+    p->sig_frame = base + 8;
+    p->sig_mask = ~0ULL;
+    frame->rdi = (u64)sig;
+    frame->rcx = handler;
+    frame->user_rsp = base;
+}
+
 long syscall_handler_c(trap_frame_t* frame, long num) {
     long a1 = frame->rdi;
     long a2 = frame->rsi;
@@ -3500,15 +3549,17 @@ long syscall_handler_c(trap_frame_t* frame, long num) {
         }
     }
 
+    // The return value must be in the frame before signal delivery: the
+    // saved frame becomes the handler's return context.
+    frame->rax = ret;
     process_t* cp = sched_current();
     if (cp && cp->pending_signal) {
         int sig = cp->pending_signal;
-        cp->pending_signal = 0;
-        if (sig == 9 || sig == 6 || sig == 11 || sig == 15 || sig == 2 || sig == 8 || sig == 4 || sig == 7) {
-            sched_exit(128 + sig);
+        if (sig > 0 && sig < 64 && !(cp->sig_mask & (1ULL << (sig - 1)))) {
+            cp->pending_signal = 0;
+            deliver_signal(cp, frame, sig);
         }
     }
-    frame->rax = ret;
     return ret;
 }
 

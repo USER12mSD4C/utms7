@@ -69,6 +69,9 @@ typedef struct process {
     u64 robust_list;          /* set_robust_list pointer */
     u64 sig_handlers[64];     /* rt_sigaction handlers (0 = default) */
     u64 sig_mask;             /* rt_sigprocmask current mask */
+    u64 sig_restorer;         /* sa_restorer from rt_sigaction */
+    u64 sig_frame;            /* saved trap frame while a handler runs */
+    u64 sig_oldmask;          /* mask to restore in rt_sigreturn */
     u64 sigaltstack_sp;
     u64 sigaltstack_size;
     u32 sigaltstack_flags;

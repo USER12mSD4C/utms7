@@ -783,6 +783,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
     child->sigaltstack_flags = parent->sigaltstack_flags;
     memcpy(child->sig_handlers, parent->sig_handlers, sizeof(parent->sig_handlers));
     memcpy(child->sig_disp, parent->sig_disp, sizeof(parent->sig_disp));
+    child->sig_restorer = parent->sig_restorer;
 
     child->fs_base = parent->fs_base;
 
@@ -1209,6 +1210,7 @@ int sched_fork(void *frame_ptr) {
     child->sigaltstack_flags = parent->sigaltstack_flags;
     memcpy(child->sig_handlers, parent->sig_handlers, sizeof(parent->sig_handlers));
     memcpy(child->sig_disp, parent->sig_disp, sizeof(parent->sig_disp));
+    child->sig_restorer = parent->sig_restorer;
 
     child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
     if (!child->kstack) {
