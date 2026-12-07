@@ -308,7 +308,7 @@ static long sys_epoll_create1(trap_frame_t*f,long flags,long a2,long a3,long a4,
 static long sys_epoll_ctl(trap_frame_t*f,long epfd,long op,long fd,long event,long a5,long a6){
     (void)f;(void)a5;(void)a6; process_t*p=sched_current(); if(!p||epfd<0||epfd>=MAX_FDS||!p->fds[epfd].used||p->fds[epfd].type!=8) return -9;
     int ei=(int)(unsigned long)p->fds[epfd].data.vnode-1; if(ei<0||ei>=MAX_EPOLL) return -9; epoll_t*e=&epolls[ei];
-    struct { u32 events; u64 data; } ev; if(event && copy_from_user(&ev,(void*)event,sizeof(ev))!=0) return -14;
+    struct __attribute__((packed)) { u32 events; u64 data; } ev; if(event && copy_from_user(&ev,(void*)event,sizeof(ev))!=0) return -14;
     if(op==1){ /* ADD */ for(int i=0;i<MAX_EPOLL_EVENTS;i++) if(!e->items[i].used){ e->items[i].used=1; e->items[i].fd=(int)fd; e->items[i].events=ev.events; e->items[i].data=ev.data; e->n++; return 0; } return -24; }
     if(op==2||op==3){ for(int i=0;i<MAX_EPOLL_EVENTS;i++) if(e->items[i].used && e->items[i].fd==(int)fd){ if(op==2){ e->items[i].used=0; e->n--; } else { e->items[i].events=ev.events; e->items[i].data=ev.data; } return 0; } return -2; }
     return -22;
@@ -317,7 +317,7 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
     (void)f;(void)sigmask;(void)a6; process_t*p=sched_current(); if(!p||epfd<0||epfd>=MAX_FDS||!p->fds[epfd].used||p->fds[epfd].type!=8) return -9;
     int ei=(int)(unsigned long)p->fds[epfd].data.vnode-1; if(ei<0||ei>=MAX_EPOLL) return -9; epoll_t*e=&epolls[ei];
     if(maxevents<=0) return -22; if(maxevents>MAX_EPOLL_EVENTS) maxevents=MAX_EPOLL_EVENTS;
-    struct { u32 events; u64 data; } out[MAX_EPOLL_EVENTS];
+    struct __attribute__((packed)) { u32 events; u64 data; } out[MAX_EPOLL_EVENTS];
     int ready=0;
     for(int i=0;i<MAX_EPOLL_EVENTS && ready<maxevents;i++){
         if(!e->items[i].used) continue;
