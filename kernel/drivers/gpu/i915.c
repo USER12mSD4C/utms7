@@ -14,6 +14,15 @@
 #define I915_MMIO_MAP_SIZE      0x200000u /* Stage 0/1: map MMIO only, read-only */
 #define I915_GGTT_APERTURE_SIZE 0x200000u
 
+/* PCI config: GMCH control, mirrored on the GPU device (Linux: include/drm/intel/i915_drm.h) */
+#define SNB_GMCH_CTRL       0x50
+#define   SNB_GMCH_GGMS_SHIFT 8   /* GTT graphics memory size */
+#define   SNB_GMCH_GGMS_MASK  0x3
+/* MMIO: Gen6 stolen memory window (Linux i915_reg.h) */
+#define GEN6_DSMBASE        0x1080C0u /* stolen base (data stolen memory) */
+#define GEN6_GSMBASE        0x108100u /* stolen top  (graphics stolen memory) */
+#define   GEN6_BDSM_MASK    0xFFF00000u
+
 #define PCH_PP_STATUS    0xC7200
 #define PCH_PP_CONTROL   0xC7204
 #define PIPEACONF        0x70008
@@ -21,8 +30,7 @@
 #define DSPASURF         0x7019C
 #define DSPASTRIDE       0x70188
 #define DSPACNTR         0x70180
-#define GTT_SIZE         (4 * 1024 * 1024)
-#define STOLEN_MEM_SIZE  (32 * 1024 * 1024)
+#define STOLEN_MEM_SIZE  (32 * 1024 * 1024) /* max stolen bytes handed out by our GEM */
 #ifndef PAGE_PWT
 #define PAGE_PWT 0x08
 #endif
@@ -80,6 +88,7 @@ typedef struct {
     u64 stolen_base;
     u64 stolen_size;
     u64 stolen_cursor;
+    u64 gtt_size;
     int detected;
     int mmio_mapped;
     int mmio_readonly;
@@ -126,19 +135,40 @@ int i915_mmio_readonly_enabled(void) {
 #endif
 }
 
+static void i915_read_gmch_info(void) {
+    /* Linux gen6_get_total_gtt_size(): GMCH control is mirrored on the GPU
+     * device at PCI config 0x50 (SNB_GMCH_CTRL). */
+    u16 gmch = (u16)pci_read_config(sc.pci->bus, sc.pci->slot, sc.pci->func, SNB_GMCH_CTRL);
+    u32 ggms = (gmch >> SNB_GMCH_GGMS_SHIFT) & SNB_GMCH_GGMS_MASK;
+    sc.gtt_size = (u64)ggms << 20;
+    if (sc.gtt_size == 0 || sc.gtt_size > I915_GGTT_APERTURE_SIZE)
+        sc.gtt_size = I915_GGTT_APERTURE_SIZE;
+}
+
 static void i915_read_stolen_info(void) {
-    u32 bgsm = pci_read_config(sc.pci->bus, sc.pci->slot, sc.pci->func, 0xB0);
-    u32 bdsm = pci_read_config(sc.pci->bus, sc.pci->slot, sc.pci->func, 0xB4);
-    sc.stolen_base = (u64)(bdsm & 0xFFF00000);
-    sc.stolen_size = (u64)((bgsm & 0xFFF00000) - (bdsm & 0xFFF00000));
-    if (sc.stolen_size > STOLEN_MEM_SIZE) sc.stolen_size = STOLEN_MEM_SIZE;
+    /* Linux i915_reg.h / gem/i915_gem_stolen.c: DSM base is GEN6_DSMBASE and
+     * the top of the stolen region is GEN6_GSMBASE (32-bit on Gen6). */
+    if (!sc.mmio_mapped) return;
+    u32 dsm = i915_read32(GEN6_DSMBASE) & GEN6_BDSM_MASK;
+    u32 gsm = i915_read32(GEN6_GSMBASE) & GEN6_BDSM_MASK;
+    if (dsm && gsm > dsm) {
+        sc.stolen_base = (u64)dsm;
+        sc.stolen_size = (u64)(gsm - dsm);
+        if (sc.stolen_size > STOLEN_MEM_SIZE) sc.stolen_size = STOLEN_MEM_SIZE;
+    } else {
+        sc.stolen_base = 0;
+        sc.stolen_size = 0;
+    }
     sc.stolen_cursor = 0;
 }
 
 static void i915_setup_gtt(void) {
-    /* Gen6/SNB: GTTMMADR is BAR0 (4MB). MMIO is first 2MB, GGTT is last 2MB. */
+    /* Gen6/SNB: GTTMMADR is BAR0 (4MB). MMIO is the first 2MB, the GGTT is
+     * the second 2MB window (Linux gen6_gttadr_offset()). */
+    if (sc.gtt_size == 0) sc.gtt_size = I915_GGTT_APERTURE_SIZE;
+    if (sc.gtt_size > I915_GGTT_APERTURE_SIZE) sc.gtt_size = I915_GGTT_APERTURE_SIZE;
     sc.gtt_phys = sc.mmio_phys + 0x200000;
-    for (u64 off = 0; off < GTT_SIZE / 2; off += 0x1000) {
+    for (u64 off = 0; off < sc.gtt_size; off += 0x1000) {
         paging_map(sc.gtt_phys + off, sc.gtt_phys + off,
                    PAGE_PRESENT | PAGE_WRITABLE | PAGE_PWT | PAGE_PCD);
     }
@@ -149,6 +179,8 @@ static u32 i915_gtt_bind(u64 phys, u64 size, u32 gtt_offset) {
     if (!sc.gtt_virt) return 0xFFFFFFFFu;
     u64 pages = (size + 0xFFF) >> 12;
     u32 start = gtt_offset >> 12;
+    u64 entries = sc.gtt_size >> 2; /* 32-bit Gen6 PTEs */
+    if (entries && (u64)start + pages > entries) return 0xFFFFFFFFu;
     volatile u32* gtt = (volatile u32*)sc.gtt_virt;
     for (u64 i = 0; i < pages; i++) {
         u64 paddr = (phys + (i << 12)) & ~0xFFFULL;
@@ -341,7 +373,13 @@ int i915_init(pci_dev_t* dev) {
 #ifdef CONFIG_I915_MMIO_READONLY
     if (i915_mmio_map_readonly() == 0) {
         i915_snapshot_display_state();
+        i915_read_gmch_info();
+        i915_read_stolen_info();
         print("  i915: MMIO mapped read-only, snapshot captured, programming disabled\n");
+        print("  i915: gtt="); printhex(sc.gtt_size);
+        print(" stolen="); printhex(sc.stolen_base);
+        print("-"); printhex(sc.stolen_base + sc.stolen_size);
+        print("\n");
     } else {
         print("  i915: MMIO readonly map unavailable, staying in safe probe mode\n");
     }
@@ -466,6 +504,11 @@ int i915_get_diag(char *out, int max) {
         (sc.pci_command & 0x2) ? 1 : 0);
     if (n < 0 || n >= max) return n;
 
+    int g = snprintf(out + n, (u32)(max - n),
+        "i915: gtt_size=%llx stolen_base=%llx stolen_size=%llx cursor=%llx\n",
+        (unsigned long long)sc.gtt_size, (unsigned long long)sc.stolen_base,
+        (unsigned long long)sc.stolen_size, (unsigned long long)sc.stolen_cursor);
+    if (g > 0) n += g;
     if (!sc.mmio_mapped || !sc.snapshot_valid) {
         int m = snprintf(out + n, (u32)(max - n),
             "i915: snapshot unavailable (CONFIG_I915_MMIO_READONLY=%d)\n",
