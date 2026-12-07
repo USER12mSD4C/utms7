@@ -1,6 +1,5 @@
 #include "../kernel/drivers/gpu/drm.h"
 #include "../kernel/core/memory.h"
-#include "../kernel/fs/ufs.h"
 #include "../kernel/drivers/storage/disk.h"
 #include "../kernel/arch/x86_64/gdt.h"
 #include "../kernel/arch/x86_64/idt.h"

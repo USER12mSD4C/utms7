@@ -2,7 +2,6 @@
 #include "syscall.h"
 #include "sched.h"
 #include "../arch/x86_64/idt.h"
-#include "../fs/ufs.h"
 #include "../fs/devfs.h"
 #include "../drivers/gpu/drm.h"
 #include "../drivers/input/keyboard.h"

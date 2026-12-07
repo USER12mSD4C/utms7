@@ -41,6 +41,7 @@ const ENOTEMPTY = 39;
 const EFBIG = 27;
 const EMLINK = 31;
 const EPERM = 1;
+const ENOTSUP = 95;
 const EACCES = 13;
 
 const M_SB = 0;
@@ -52,6 +53,7 @@ const M_NEXT_FREE_BLOCK = 280;
 const M_NEXT_FREE_INODE = 284;
 const M_SB_DIRTY = 288;
 const M_LOCK = 292;
+const M_LOCK64 = 392;
 const M_BLK_BUF = 296;
 const M_INODE_BUF = 304;
 const M_CACHE_META = 312;
@@ -68,7 +70,7 @@ const M_ICACHE_CLOCK = 368;
 const M_UID = 372;
 const M_GID = 376;
 const M_MOUNT_FLAGS = 380;
-const M_SIZE = 392;
+const M_SIZE = 400;
 
 const UFS_ICACHE_SLOTS = 64;
 const ICE_INO = 0;
@@ -155,29 +157,14 @@ extern fn get_ticks() -> u32;
 extern fn vfs_read(u64 node, u64 buf, u64 size, u64 offset) -> i32;
 extern fn vfs_write(u64 node, u64 buf, u64 size, u64 offset) -> i32;
 
-extern fn ufs_node_type(u64 n) -> u32;
-extern fn ufs_node_size(u64 n) -> u64;
-extern fn ufs_node_set_mode(u64 n, u32 v) -> u64;
-extern fn ufs_node_set_size(u64 n, u64 v) -> u64;
-extern fn ufs_node_private(u64 n) -> u64;
-extern fn ufs_node_fs_data(u64 n) -> u64;
-extern fn ufs_node_set_private(u64 n, u64 v) -> u64;
-extern fn ufs_node_set_fs_data(u64 n, u64 v) -> u64;
-extern fn ufs_node_set_fs(u64 n, u64 fs) -> u64;
-extern fn ufs_node_set_parent(u64 n, u64 p) -> u64;
-extern fn ufs_vfs_create_node(u64 name, u32 typ) -> u64;
-extern fn ufs_vfs_resolve_path(u64 path) -> u64;
-extern fn ufs_get_ops() -> u64;
-extern fn ufs_empty_name() -> u64;
-
-extern fn ufs_strlen(u64 s) -> u64;
-extern fn ufs_memset(u64 p, i32 c, u64 n) -> u64;
-extern fn ufs_memcpy(u64 d, u64 s, u64 n) -> u64;
-extern fn ufs_strcmp(u64 a, u64 b) -> i32;
-extern fn ufs_strncpy(u64 d, u64 s, u64 n) -> u64;
-extern fn ufs_spin_lock(u64 lock_ptr) -> u64;
-extern fn ufs_spin_unlock(u64 lock_ptr) -> u64;
-extern fn ufs_dirent_fill(u64 ent_ptr, u64 name, u32 typ, u64 size) -> u64;
+extern fn vfs_create_node(u64 name, u32 typ) -> u64;
+extern fn vfs_resolve_path(u64 path) -> u64;
+extern fn vfs_register_fs(u64 ops) -> i32;
+extern fn strlen(u64 s) -> u64;
+extern fn memset(u64 p, i32 c, u64 n) -> u64;
+extern fn memcpy(u64 d, u64 s, u64 n) -> u64;
+extern fn strcmp(u64 a, u64 b) -> i32;
+extern fn strncpy(u64 d, u64 s, u64 n) -> u64;
 
 extern fn mem_load_u8(u64 addr) -> u8;
 extern fn mem_store_u8(u64 addr, u8 val) -> u64;
@@ -188,8 +175,45 @@ extern fn mem_store_u32(u64 addr, u32 val) -> u64;
 extern fn mem_load_u64(u64 addr) -> u64;
 extern fn mem_store_u64(u64 addr, u64 val) -> u64;
 
-fn m_lock(u64 m) -> u64 { ufs_spin_lock(m + M_LOCK); return(0); }
-fn m_unlock(u64 m) -> u64 { ufs_spin_unlock(m + M_LOCK); return(0); }
+// vfs_node_t field offsets (mirror of kernel/core/vfs.h, x86_64, sizeof 624).
+const VN_TYPE = 256;
+const VN_MODE = 260;
+const VN_SIZE = 264;
+const VN_PARENT = 544;
+const VN_FS = 568;
+const VN_PRIVATE = 576;
+const VN_FS_DATA = 584;
+
+u64[26] ufs_ops;
+
+fn ufs_node_type(u64 n) -> u32 { if (n == 0) { return(0); } return(mem_load_u32(n + (u64)VN_TYPE)); }
+fn ufs_node_size(u64 n) -> u64 { if (n == 0) { return(0); } return(mem_load_u64(n + (u64)VN_SIZE)); }
+fn ufs_node_set_mode(u64 n, u32 v) -> u64 { if (n != 0) { mem_store_u32(n + (u64)VN_MODE, v); } return(0); }
+fn ufs_node_set_size(u64 n, u64 v) -> u64 { if (n != 0) { mem_store_u64(n + (u64)VN_SIZE, v); } return(0); }
+fn ufs_node_private(u64 n) -> u64 { if (n == 0) { return(0); } return(mem_load_u64(n + (u64)VN_PRIVATE)); }
+fn ufs_node_fs_data(u64 n) -> u64 { if (n == 0) { return(0); } return(mem_load_u64(n + (u64)VN_FS_DATA)); }
+fn ufs_node_set_private(u64 n, u64 v) -> u64 { if (n != 0) { mem_store_u64(n + (u64)VN_PRIVATE, v); } return(0); }
+fn ufs_node_set_fs_data(u64 n, u64 v) -> u64 { if (n != 0) { mem_store_u64(n + (u64)VN_FS_DATA, v); } return(0); }
+fn ufs_node_set_fs(u64 n, u64 fs) -> u64 { if (n != 0) { mem_store_u64(n + (u64)VN_FS, fs); } return(0); }
+fn ufs_node_set_parent(u64 n, u64 par) -> u64 { if (n != 0) { mem_store_u64(n + (u64)VN_PARENT, par); } return(0); }
+fn ufs_get_ops() -> u64 { return((u64)ufs_ops); }
+fn ufs_empty_name() -> u64 { return((u64)""); }
+fn ufs_spin_lock(u64 lock_ptr) -> u64 {
+    while (atomic_cas((u64*)lock_ptr, 0, 1) != 0) { }
+    return(0);
+}
+fn ufs_spin_unlock(u64 lock_ptr) -> u64 { atomic_store((u64*)lock_ptr, 0); return(0); }
+fn ufs_dirent_fill(u64 ent, u64 name, u32 typ, u64 sz) -> u64 {
+    if (ent == 0) { return(0); }
+    memset(ent, 0, 256);
+    if (name != 0) { strncpy(ent, name, 255); }
+    mem_store_u32(ent + 256, typ);
+    mem_store_u64(ent + 264, sz);
+    return(0);
+}
+
+fn m_lock(u64 m) -> u64 { ufs_spin_lock(m + M_LOCK64); return(0); }
+fn m_unlock(u64 m) -> u64 { ufs_spin_unlock(m + M_LOCK64); return(0); }
 fn sb_u32(u64 m, u32 off) -> u32 { return(mem_load_u32(m + M_SB + (u64)off)); }
 fn sb_set_u32(u64 m, u32 off, u32 v) -> u64 { mem_store_u32(m + M_SB + (u64)off, v); return(0); }
 fn m_u32(u64 m, u32 off) -> u32 { return(mem_load_u32(m + off)); }
@@ -267,7 +291,7 @@ fn cache_read(u64 m, u32 b, u64 buf) -> i32 {
     if (data != 0) {
         i32 idx = cache_find(m, b);
         if (idx != (i32)0xFFFFFFFF) {
-            ufs_memcpy(buf, data + (u64)(u32)idx * UFS_BLOCK_SIZE, UFS_BLOCK_SIZE);
+            memcpy(buf, data + (u64)(u32)idx * UFS_BLOCK_SIZE, UFS_BLOCK_SIZE);
             u32 clk = m_u32(m, M_CACHE_CLOCK) + 1;
             m_set_u32(m, M_CACHE_CLOCK, clk);
             mem_store_u32(meta + (u64)(u32)idx * CE_SIZEOF + CE_LAST_USE, clk);
@@ -280,7 +304,7 @@ fn cache_read(u64 m, u32 b, u64 buf) -> i32 {
     if (data != 0) {
         i32 idx2 = cache_evict(m);
         if (idx2 != (i32)0xFFFFFFFF) {
-            ufs_memcpy(data + (u64)(u32)idx2 * UFS_BLOCK_SIZE, buf, UFS_BLOCK_SIZE);
+            memcpy(data + (u64)(u32)idx2 * UFS_BLOCK_SIZE, buf, UFS_BLOCK_SIZE);
             u64 e = meta + (u64)(u32)idx2 * CE_SIZEOF;
             mem_store_u32(e + CE_BLOCK, b);
             mem_store_u16(e + CE_DIRTY, 0);
@@ -338,7 +362,7 @@ fn write_block(u64 m, u32 b, u64 buf) -> i32 {
         i32 idx = cache_find(m, b);
         if (idx == (i32)0xFFFFFFFF) { idx = cache_evict(m); }
         if (idx != (i32)0xFFFFFFFF) {
-            ufs_memcpy(data + (u64)(u32)idx * UFS_BLOCK_SIZE, buf, UFS_BLOCK_SIZE);
+            memcpy(data + (u64)(u32)idx * UFS_BLOCK_SIZE, buf, UFS_BLOCK_SIZE);
             u64 e = meta + (u64)(u32)idx * CE_SIZEOF;
             mem_store_u32(e + CE_BLOCK, b);
             mem_store_u16(e + CE_DIRTY, 1);
@@ -378,8 +402,8 @@ fn write_superblock(u64 m) -> i32 {
     u64 sbp = m + M_SB;
     mem_store_u32(sbp + SB_CHECKSUM, calc_sb_checksum(sbp));
     u64 blk = m_u64(m, M_BLK_BUF);
-    ufs_memset(blk, 0, UFS_BLOCK_SIZE);
-    ufs_memcpy(blk, sbp, SB_SIZE);
+    memset(blk, 0, UFS_BLOCK_SIZE);
+    memcpy(blk, sbp, SB_SIZE);
     i32 rc = write_block(m, 0, blk);
     if (rc == 0) {
         u32 backup = sb_u32(m, SB_BACKUP_SB);
@@ -415,7 +439,7 @@ fn read_inode_disk(u64 m, u32 ino, u64 out) -> i32 {
     u32 off = ((ino - 1) % inodes_per_block) * IN_SIZEOF;
     u64 ibuf = m_u64(m, M_INODE_BUF);
     if (read_block(m, block, ibuf) != 0) { return(-1); }
-    ufs_memcpy(out, ibuf + (u64)off, IN_SIZEOF);
+    memcpy(out, ibuf + (u64)off, IN_SIZEOF);
     u32 features = sb_u32(m, SB_FEATURES);
     if ((features & UFS_FEATURE_INODE_CSUM) != 0) {
         u32 got = mem_load_u32(out + IN_CHECKSUM);
@@ -434,7 +458,7 @@ fn write_inode_disk(u64 m, u32 ino, u64 inp) -> i32 {
     if (read_block(m, block, ibuf) != 0) { return(-1); }
     u32 features = sb_u32(m, SB_FEATURES);
     if ((features & UFS_FEATURE_INODE_CSUM) != 0) { mem_store_u32(inp + IN_CHECKSUM, calc_inode_checksum(inp)); }
-    ufs_memcpy(ibuf + (u64)off, inp, IN_SIZEOF);
+    memcpy(ibuf + (u64)off, inp, IN_SIZEOF);
     return(write_block(m, block, ibuf));
 }
 
@@ -485,7 +509,7 @@ fn alloc_block(u64 m) -> u32 {
                     sb_set_u32(m, SB_FREE_BLOCKS, sb_u32(m, SB_FREE_BLOCKS) - 1);
                     m_set_u32(m, M_NEXT_FREE_BLOCK, b + 1);
                     m_set_u32(m, M_SB_DIRTY, 1);
-                    ufs_memset(bb, 0, UFS_BLOCK_SIZE);
+                    memset(bb, 0, UFS_BLOCK_SIZE);
                     write_block(m, b, bb);
                     return(b);
                 }
@@ -535,7 +559,7 @@ fn alloc_inode(u64 m) -> u32 {
         if (read_block(m, bblk, bb) != 0) { continue; }
         u64 ip = bb + (u64)j * IN_SIZEOF;
         if (mem_load_u16(ip + IN_MODE) == 0) {
-            ufs_memset(ip, 0, IN_SIZEOF);
+            memset(ip, 0, IN_SIZEOF);
             write_block(m, bblk, bb);
             sb_set_u32(m, SB_FREE_INODES, sb_u32(m, SB_FREE_INODES) - 1);
             m_set_u32(m, M_NEXT_FREE_INODE, ino + 1);
@@ -551,7 +575,7 @@ fn free_inode(u64 m, u32 ino) -> u64 {
     if (ino > sb_u32(m, SB_INODE_COUNT)) { return(0); }
     u64 inp = m_u64(m, M_INODE_BUF);
     if (read_inode(m, ino, inp) != 0) { return(0); }
-    ufs_memset(inp, 0, IN_SIZEOF);
+    memset(inp, 0, IN_SIZEOF);
     write_inode(m, ino, inp);
     sb_set_u32(m, SB_FREE_INODES, sb_u32(m, SB_FREE_INODES) + 1);
     if (ino < m_u32(m, M_NEXT_FREE_INODE)) { m_set_u32(m, M_NEXT_FREE_INODE, ino); }
@@ -593,7 +617,7 @@ fn free_inode_blocks(u64 m, u32 ino) -> u64 {
     if (read_inode(m, ino, in_ptr) != 0) { return(0); }
     u64 tmp = kmalloc(IN_SIZEOF);
     if (tmp == 0) { return(0); }
-    ufs_memcpy(tmp, in_ptr, IN_SIZEOF);
+    memcpy(tmp, in_ptr, IN_SIZEOF);
     for (u32 i = 0; i < 8; i++) {
         u32 len = ext_len(tmp, i);
         u32 start = ext_start(tmp, i);
@@ -606,7 +630,7 @@ fn free_inode_blocks(u64 m, u32 ino) -> u64 {
 fn dirent_name_ptr(u64 ent) -> u64 { return(ent + DE_NAME); }
 
 fn name_eq(u64 ent, u64 name) -> i32 {
-    i32 c = ufs_strcmp(dirent_name_ptr(ent), name);
+    i32 c = strcmp(dirent_name_ptr(ent), name);
     if (c == 0) { return(1); }
     return(0);
 }
@@ -666,10 +690,10 @@ fn add_to_dir(u64 m, u32 dir_ino, u32 ino, u64 name, u8 typ) -> i32 {
             if (mem_load_u32(ent + DE_INODE) == 0) {
                 mem_store_u32(ent + DE_INODE, ino);
                 mem_store_u8(ent + DE_TYPE, typ);
-                ufs_memset(ent + DE_NAME, 0, 56);
-                ufs_strncpy(ent + DE_NAME, name, 55);
+                memset(ent + DE_NAME, 0, 56);
+                strncpy(ent + DE_NAME, name, 55);
                 mem_store_u8(ent + DE_NAME + 55, 0);
-                mem_store_u8(ent + DE_NAME_LEN, (u8)ufs_strlen(ent + DE_NAME));
+                mem_store_u8(ent + DE_NAME_LEN, (u8)strlen(ent + DE_NAME));
                 write_block(m, b, bb);
                 u32 slot_end = i * UFS_BLOCK_SIZE + (j + 1) * DE_SIZEOF;
                 if (slot_end > size) {
@@ -684,13 +708,13 @@ fn add_to_dir(u64 m, u32 dir_ino, u32 ino, u64 name, u8 typ) -> i32 {
     }
     u32 nb = alloc_block(m);
     if (nb == 0) { kfree(dir); return(-1); }
-    ufs_memset(bb, 0, UFS_BLOCK_SIZE);
+    memset(bb, 0, UFS_BLOCK_SIZE);
     mem_store_u32(bb + DE_INODE, ino);
     mem_store_u8(bb + DE_TYPE, typ);
-    ufs_memset(bb + DE_NAME, 0, 56);
-    ufs_strncpy(bb + DE_NAME, name, 55);
+    memset(bb + DE_NAME, 0, 56);
+    strncpy(bb + DE_NAME, name, 55);
     mem_store_u8(bb + DE_NAME + 55, 0);
-    mem_store_u8(bb + DE_NAME_LEN, (u8)ufs_strlen(bb + DE_NAME));
+    mem_store_u8(bb + DE_NAME_LEN, (u8)strlen(bb + DE_NAME));
     if (write_block(m, nb, bb) != 0) { free_block(m, nb); kfree(dir); return(-1); }
     if (append_block(dir, nb) != 0) { free_block(m, nb); kfree(dir); return(-1); }
     u32 slot_end2 = (blocks * UFS_BLOCK_SIZE) + DE_SIZEOF;
@@ -770,7 +794,7 @@ fn ufs_w_lookup(u64 dir, u64 name, u64 out_ptr) -> i32 {
     u32 typ = VFS_FILE;
     if ((mode & 0xF000) == (u16)UFS_INODE_DIR) { typ = VFS_DIR; }
     else { if ((mode & 0xF000) == (u16)UFS_INODE_SYMLINK) { typ = VFS_SYMLINK; } }
-    u64 node = ufs_vfs_create_node(name, typ);
+    u64 node = vfs_create_node(name, typ);
     if (node == 0) { kfree(in_ptr); m_unlock(m); return(-1); }
     ufs_node_set_mode(node, (u32)mode);
     ufs_node_set_size(node, (u64)mem_load_u32(in_ptr + IN_SIZE));
@@ -796,7 +820,7 @@ fn ufs_w_create(u64 dir, u64 name, u32 mode) -> i32 {
     if (ino == 0) { m_unlock(m); return(0 - (i32)ENOSPC); }
     u64 in_ptr = kmalloc(IN_SIZEOF);
     if (in_ptr == 0) { free_inode(m, ino); m_unlock(m); return(0 - (i32)ENOSPC); }
-    ufs_memset(in_ptr, 0, IN_SIZEOF);
+    memset(in_ptr, 0, IN_SIZEOF);
     mem_store_u16(in_ptr + IN_MODE, (u16)(UFS_INODE_FILE | (mode & 0777)));
     mem_store_u16(in_ptr + IN_NLINK, 1);
     u32 now = get_ticks();
@@ -821,7 +845,7 @@ fn ufs_w_mkdir(u64 dir, u64 name, u32 mode) -> i32 {
     if (ino == 0) { m_unlock(m); return(-1); }
     u64 in_ptr = kmalloc(IN_SIZEOF);
     if (in_ptr == 0) { free_inode(m, ino); m_unlock(m); return(-1); }
-    ufs_memset(in_ptr, 0, IN_SIZEOF);
+    memset(in_ptr, 0, IN_SIZEOF);
     mem_store_u16(in_ptr + IN_MODE, (u16)(UFS_INODE_DIR | (mode & 0777)));
     mem_store_u16(in_ptr + IN_NLINK, 2);
     u32 now = get_ticks();
@@ -832,7 +856,7 @@ fn ufs_w_mkdir(u64 dir, u64 name, u32 mode) -> i32 {
     mem_store_u32(in_ptr + IN_SIZE, 2 * DE_SIZEOF);
     mem_store_u32(in_ptr + IN_BLOCKS, ((2 * DE_SIZEOF) + 511) / 512);
     u64 bb = m_u64(m, M_BLK_BUF);
-    ufs_memset(bb, 0, UFS_BLOCK_SIZE);
+    memset(bb, 0, UFS_BLOCK_SIZE);
     mem_store_u32(bb + DE_INODE, ino);
     mem_store_u8(bb + DE_TYPE, 2);
     mem_store_u8(bb + DE_NAME, 46); mem_store_u8(bb + DE_NAME + 1, 0);
@@ -936,7 +960,7 @@ fn ufs_w_read(u64 node, u64 buf, u64 size, u64 offset) -> i32 {
         if (read_block(m, b, bb) != 0) { break; }
         u64 chunk = (u64)UFS_BLOCK_SIZE - (u64)start_off;
         if (chunk > to_copy - copied) { chunk = to_copy - copied; }
-        ufs_memcpy(buf + copied, bb + (u64)start_off, chunk);
+        memcpy(buf + copied, bb + (u64)start_off, chunk);
         copied = copied + chunk;
         start_block = start_block + 1;
         start_off = 0;
@@ -970,7 +994,7 @@ fn ufs_w_write(u64 node, u64 buf, u64 size, u64 offset) -> i32 {
         if (read_block(m, b, bb) != 0) { break; }
         u64 chunk = (u64)UFS_BLOCK_SIZE - (u64)start_off;
         if (chunk > size - written) { chunk = size - written; }
-        ufs_memcpy(bb + (u64)start_off, buf + written, chunk);
+        memcpy(bb + (u64)start_off, buf + written, chunk);
         if (write_block(m, b, bb) != 0) { break; }
         written = written + chunk;
         start_block = start_block + 1;
@@ -1030,7 +1054,7 @@ fn ufs_w_truncate(u64 node, u64 size) -> i32 {
             if (b != 0) {
                 if (read_block(m, b, bb) == 0) {
                     u32 tail = (u32)(size % UFS_BLOCK_SIZE);
-                    ufs_memset(bb + (u64)tail, 0, (u64)(UFS_BLOCK_SIZE - tail));
+                    memset(bb + (u64)tail, 0, (u64)(UFS_BLOCK_SIZE - tail));
                     write_block(m, b, bb);
                 }
             }
@@ -1245,20 +1269,20 @@ fn ufs_w_symlink(u64 dir, u64 name, u64 target) -> i32 {
     if (ino == 0) { m_unlock(m); return(-1); }
     u64 in_ptr = kmalloc(IN_SIZEOF);
     if (in_ptr == 0) { free_inode(m, ino); m_unlock(m); return(-1); }
-    ufs_memset(in_ptr, 0, IN_SIZEOF);
+    memset(in_ptr, 0, IN_SIZEOF);
     mem_store_u16(in_ptr + IN_MODE, (u16)(UFS_INODE_SYMLINK | 0777));
     mem_store_u16(in_ptr + IN_NLINK, 1);
     u32 now = get_ticks();
     mem_store_u32(in_ptr + IN_ATIME, now); mem_store_u32(in_ptr + IN_MTIME, now); mem_store_u32(in_ptr + IN_CTIME, now);
-    u64 tlen = ufs_strlen(target);
+    u64 tlen = strlen(target);
     mem_store_u32(in_ptr + IN_SIZE, (u32)tlen);
     u32 b = alloc_block(m);
     if (b == 0) { kfree(in_ptr); free_inode(m, ino); m_unlock(m); return(-1); }
     u64 bb = m_u64(m, M_BLK_BUF);
-    ufs_memset(bb, 0, UFS_BLOCK_SIZE);
+    memset(bb, 0, UFS_BLOCK_SIZE);
     u64 copylen = tlen;
     if (copylen > UFS_BLOCK_SIZE - 1) { copylen = UFS_BLOCK_SIZE - 1; }
-    ufs_memcpy(bb, target, copylen);
+    memcpy(bb, target, copylen);
     mem_store_u8(bb + copylen, 0);
     write_block(m, b, bb);
     ext_set(in_ptr, 0, b, 1);
@@ -1288,7 +1312,7 @@ fn ufs_w_readlink(u64 node, u64 buf, u32 size) -> i32 {
     u32 fsize = mem_load_u32(in_ptr + IN_SIZE);
     u32 to_copy = fsize;
     if (to_copy >= size) { to_copy = size - 1; }
-    ufs_memcpy(buf, bb, (u64)to_copy);
+    memcpy(buf, bb, (u64)to_copy);
     mem_store_u8(buf + (u64)to_copy, 0);
     kfree(in_ptr);
     m_unlock(m);
@@ -1371,7 +1395,7 @@ fn icache_evict(u64 m) -> i32 {
             if (read_block(m, block, ibuf) == 0) {
                 u32 features = sb_u32(m, SB_FEATURES);
                 if ((features & UFS_FEATURE_INODE_CSUM) != 0) { mem_store_u32(ip + IN_CHECKSUM, calc_inode_checksum(ip)); }
-                ufs_memcpy(ibuf + (u64)off, ip, IN_SIZEOF);
+                memcpy(ibuf + (u64)off, ip, IN_SIZEOF);
                 write_block(m, block, ibuf);
             }
             mem_store_u16(be + ICE_DIRTY, 0);
@@ -1387,7 +1411,7 @@ fn icache_get(u64 m, u32 ino, u64 out) -> i32 {
     if (meta != 0) {
         i32 idx = icache_find(m, ino);
         if (idx != (i32)0xFFFFFFFF) {
-            ufs_memcpy(out, data + (u64)(u32)idx * IN_SIZEOF, IN_SIZEOF);
+            memcpy(out, data + (u64)(u32)idx * IN_SIZEOF, IN_SIZEOF);
             u32 clk = m_u32(m, M_ICACHE_CLOCK) + 1;
             m_set_u32(m, M_ICACHE_CLOCK, clk);
             mem_store_u32(meta + (u64)(u32)idx * ICE_SIZEOF + ICE_LAST_USE, clk);
@@ -1398,7 +1422,7 @@ fn icache_get(u64 m, u32 ino, u64 out) -> i32 {
     if (meta != 0) {
         i32 idx2 = icache_evict(m);
         if (idx2 != (i32)0xFFFFFFFF) {
-            ufs_memcpy(data + (u64)(u32)idx2 * IN_SIZEOF, out, IN_SIZEOF);
+            memcpy(data + (u64)(u32)idx2 * IN_SIZEOF, out, IN_SIZEOF);
             u64 e = meta + (u64)(u32)idx2 * ICE_SIZEOF;
             mem_store_u32(e + ICE_INO, ino);
             mem_store_u16(e + ICE_DIRTY, 0);
@@ -1418,7 +1442,7 @@ fn icache_put(u64 m, u32 ino, u64 inp) -> i32 {
         i32 idx = icache_find(m, ino);
         if (idx == (i32)0xFFFFFFFF) { idx = icache_evict(m); }
         if (idx != (i32)0xFFFFFFFF) {
-            ufs_memcpy(data + (u64)(u32)idx * IN_SIZEOF, inp, IN_SIZEOF);
+            memcpy(data + (u64)(u32)idx * IN_SIZEOF, inp, IN_SIZEOF);
             u64 e = meta + (u64)(u32)idx * ICE_SIZEOF;
             mem_store_u32(e + ICE_INO, ino);
             mem_store_u16(e + ICE_DIRTY, 1);
@@ -1465,10 +1489,10 @@ fn mount_common(u64 m) -> i32 {
                 if (vfs_read(m_u64(m, M_DEV_NODE), bb, UFS_BLOCK_SIZE, off) == (i32)UFS_BLOCK_SIZE) {
                     u64 bak = kmalloc(SB_SIZE);
                     if (bak != 0) {
-                        ufs_memcpy(bak, bb, SB_SIZE);
+                        memcpy(bak, bb, SB_SIZE);
                         if (mem_load_u32(bak + SB_MAGIC) == UFS_MAGIC) {
                             if (mem_load_u32(bak + SB_CHECKSUM) == calc_sb_checksum(bak)) {
-                                ufs_memcpy(sbp, bak, SB_SIZE);
+                                memcpy(sbp, bak, SB_SIZE);
                                 recovered = 1;
                             }
                         }
@@ -1497,14 +1521,14 @@ fn mount_common(u64 m) -> i32 {
     u64 cmeta = kmalloc((u64)UFS_CACHE_BLOCKS * CE_SIZEOF);
     m_set_u64(m, M_CACHE_DATA, cdata);
     m_set_u64(m, M_CACHE_META, cmeta);
-    if (cdata != 0) { ufs_memset(cdata, 0, (u64)UFS_CACHE_BLOCKS * UFS_BLOCK_SIZE); }
-    if (cmeta != 0) { ufs_memset(cmeta, 0, (u64)UFS_CACHE_BLOCKS * CE_SIZEOF); }
+    if (cdata != 0) { memset(cdata, 0, (u64)UFS_CACHE_BLOCKS * UFS_BLOCK_SIZE); }
+    if (cmeta != 0) { memset(cmeta, 0, (u64)UFS_CACHE_BLOCKS * CE_SIZEOF); }
     u64 idata = kmalloc((u64)UFS_ICACHE_SLOTS * IN_SIZEOF);
     u64 imeta = kmalloc((u64)UFS_ICACHE_SLOTS * ICE_SIZEOF);
     m_set_u64(m, M_ICACHE_DATA, idata);
     m_set_u64(m, M_ICACHE_META, imeta);
-    if (idata != 0) { ufs_memset(idata, 0, (u64)UFS_ICACHE_SLOTS * IN_SIZEOF); }
-    if (imeta != 0) { ufs_memset(imeta, 0, (u64)UFS_ICACHE_SLOTS * ICE_SIZEOF); }
+    if (idata != 0) { memset(idata, 0, (u64)UFS_ICACHE_SLOTS * IN_SIZEOF); }
+    if (imeta != 0) { memset(imeta, 0, (u64)UFS_ICACHE_SLOTS * ICE_SIZEOF); }
     m_set_u32(m, M_CACHE_CLOCK, 0);
     m_set_u32(m, M_ICACHE_CLOCK, 0);
     m_set_u32(m, M_RA_LAST_BLOCK, 0xFFFFFFFF);
@@ -1518,12 +1542,12 @@ fn mount_common(u64 m) -> i32 {
 }
 
 fn ufs_w_mount(u64 root_out, u64 dev) -> i32 {
-    u64 dev_node = ufs_vfs_resolve_path(dev);
+    u64 dev_node = vfs_resolve_path(dev);
     if (dev_node == 0) { return(-1); }
     if (ufs_node_type(dev_node) != VFS_BLOCK_DEVICE) { return(-1); }
     u64 m = kmalloc(M_SIZE);
     if (m == 0) { return(-1); }
-    ufs_memset(m, 0, M_SIZE);
+    memset(m, 0, M_SIZE);
     m_set_u64(m, M_DEV_NODE, dev_node);
     u64 bb = kmalloc(UFS_BLOCK_SIZE);
     u64 ib = kmalloc(UFS_BLOCK_SIZE);
@@ -1532,7 +1556,7 @@ fn ufs_w_mount(u64 root_out, u64 dev) -> i32 {
     m_set_u64(m, M_BLK_BUF, bb);
     m_set_u64(m, M_INODE_BUF, ib);
     if (vfs_read(dev_node, bb, UFS_BLOCK_SIZE, 0) != (i32)UFS_BLOCK_SIZE) { kfree(ib); kfree(bb); kfree(m); return(-1); }
-    ufs_memcpy(m + M_SB, bb, SB_SIZE);
+    memcpy(m + M_SB, bb, SB_SIZE);
     i32 rc = mount_common(m);
     if (rc != 0) {
         u64 cd = m_u64(m, M_CACHE_DATA); if (cd != 0) { kfree(cd); }
@@ -1541,7 +1565,7 @@ fn ufs_w_mount(u64 root_out, u64 dev) -> i32 {
         u64 im = m_u64(m, M_ICACHE_META); if (im != 0) { kfree(im); }
         kfree(ib); kfree(bb); kfree(m); return(rc);
     }
-    u64 root = ufs_vfs_create_node(ufs_empty_name(), VFS_DIR);
+    u64 root = vfs_create_node(ufs_empty_name(), VFS_DIR);
     if (root == 0) {
         u64 cd2 = m_u64(m, M_CACHE_DATA); if (cd2 != 0) { kfree(cd2); }
         u64 cm2 = m_u64(m, M_CACHE_META); if (cm2 != 0) { kfree(cm2); }
@@ -1563,7 +1587,7 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
     u32 inodes_per_block = UFS_BLOCK_SIZE / IN_SIZEOF;
     u32 inode_blocks = (inode_count + inodes_per_block - 1) / inodes_per_block;
     u64 sbp = m + M_SB;
-    ufs_memset(sbp, 0, SB_SIZE);
+    memset(sbp, 0, SB_SIZE);
     mem_store_u32(sbp + SB_MAGIC, UFS_MAGIC);
     mem_store_u32(sbp + SB_VERSION, UFS_VERSION);
     mem_store_u32(sbp + SB_TOTAL_BLOCKS, total_blocks);
@@ -1582,7 +1606,7 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
     m_set_u32(m, M_SB_DIRTY, 0);
 
     u64 bb = m_u64(m, M_BLK_BUF);
-    ufs_memset(bb, 0, UFS_BLOCK_SIZE);
+    memset(bb, 0, UFS_BLOCK_SIZE);
     u32 data_start = mem_load_u32(sbp + SB_DATA_START);
     for (u32 i = 0; i < data_start; i++) { if (write_block(m, i, bb) != 0) { return(-1); } }
     for (u32 j = 0; j < data_start; j++) { bitmap_set(m, j, 1); }
@@ -1591,7 +1615,7 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
     if (root_block == 0) { return(-1); }
     u64 in_ptr = kmalloc(IN_SIZEOF);
     if (in_ptr == 0) { return(-1); }
-    ufs_memset(in_ptr, 0, IN_SIZEOF);
+    memset(in_ptr, 0, IN_SIZEOF);
     mem_store_u16(in_ptr + IN_MODE, (u16)(UFS_INODE_DIR | 493));
     mem_store_u16(in_ptr + IN_NLINK, 2);
     u32 now = get_ticks();
@@ -1602,7 +1626,7 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
     if (write_inode(m, 1, in_ptr) != 0) { kfree(in_ptr); return(-1); }
     kfree(in_ptr);
 
-    ufs_memset(bb, 0, UFS_BLOCK_SIZE);
+    memset(bb, 0, UFS_BLOCK_SIZE);
     mem_store_u32(bb + DE_INODE, 1); mem_store_u8(bb + DE_TYPE, 2); mem_store_u8(bb + DE_NAME, 46); mem_store_u8(bb + DE_NAME + 1, 0); mem_store_u8(bb + DE_NAME_LEN, 1);
     u64 e2 = bb + DE_SIZEOF;
     mem_store_u32(e2 + DE_INODE, 1); mem_store_u8(e2 + DE_TYPE, 2); mem_store_u8(e2 + DE_NAME, 46); mem_store_u8(e2 + DE_NAME + 1, 46); mem_store_u8(e2 + DE_NAME + 2, 0); mem_store_u8(e2 + DE_NAME_LEN, 2);
@@ -1610,8 +1634,8 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
 
     mem_store_u32(sbp + SB_FREE_INODES, inode_count - 1);
     mem_store_u32(sbp + SB_CHECKSUM, calc_sb_checksum(sbp));
-    ufs_memset(bb, 0, UFS_BLOCK_SIZE);
-    ufs_memcpy(bb, sbp, SB_SIZE);
+    memset(bb, 0, UFS_BLOCK_SIZE);
+    memcpy(bb, sbp, SB_SIZE);
     if (write_block(m, 0, bb) != 0) { return(-1); }
     u32 backup = mem_load_u32(sbp + SB_BACKUP_SB);
     if (backup != 0) { if (backup < total_blocks) { write_block(m, backup, bb); } }
@@ -1619,7 +1643,7 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
 }
 
 fn ufs_w_format(u64 dev) -> i32 {
-    u64 dev_node = ufs_vfs_resolve_path(dev);
+    u64 dev_node = vfs_resolve_path(dev);
     if (dev_node == 0) { return(-1); }
     if (ufs_node_type(dev_node) != VFS_BLOCK_DEVICE) { return(-1); }
     u64 size = ufs_node_size(dev_node);
@@ -1627,7 +1651,7 @@ fn ufs_w_format(u64 dev) -> i32 {
     if (total_blocks < 10) { return(-1); }
     u64 m = kmalloc(M_SIZE);
     if (m == 0) { return(-1); }
-    ufs_memset(m, 0, M_SIZE);
+    memset(m, 0, M_SIZE);
     m_set_u64(m, M_DEV_NODE, dev_node);
     u64 bb = kmalloc(UFS_BLOCK_SIZE);
     u64 ib = kmalloc(UFS_BLOCK_SIZE);
@@ -1757,12 +1781,12 @@ fn read_block_raw(u64 dev, u32 b, u64 buf) -> i32 {
 }
 
 fn ufs_w_fsck(u64 dev) -> i32 {
-    u64 dev_node = ufs_vfs_resolve_path(dev);
+    u64 dev_node = vfs_resolve_path(dev);
     if (dev_node == 0) { return(0 - (i32)ENOENT); }
     if (ufs_node_type(dev_node) != VFS_BLOCK_DEVICE) { return(0 - (i32)EINVAL); }
     u64 m = kmalloc(M_SIZE);
     if (m == 0) { return(0 - (i32)EIO); }
-    ufs_memset(m, 0, M_SIZE);
+    memset(m, 0, M_SIZE);
     m_set_u64(m, M_DEV_NODE, dev_node);
     u64 bb = kmalloc(UFS_BLOCK_SIZE);
     u64 ib = kmalloc(UFS_BLOCK_SIZE);
@@ -1771,7 +1795,7 @@ fn ufs_w_fsck(u64 dev) -> i32 {
     m_set_u64(m, M_BLK_BUF, bb);
     m_set_u64(m, M_INODE_BUF, ib);
     if (vfs_read(dev_node, bb, UFS_BLOCK_SIZE, 0) != (i32)UFS_BLOCK_SIZE) { kfree(ib); kfree(bb); kfree(m); return(0 - (i32)EIO); }
-    ufs_memcpy(m + M_SB, bb, SB_SIZE);
+    memcpy(m + M_SB, bb, SB_SIZE);
     u64 sbp = m + M_SB;
     if (mem_load_u32(sbp + SB_MAGIC) != UFS_MAGIC) { kfree(ib); kfree(bb); kfree(m); return(0 - (i32)EINVAL); }
     if (mem_load_u32(sbp + SB_CHECKSUM) != calc_sb_checksum(sbp)) { kfree(ib); kfree(bb); kfree(m); return(0 - (i32)EIO); }
@@ -1823,3 +1847,47 @@ fn ufs_w_fsck(u64 dev) -> i32 {
 // [done/partial] inode/block cache improvements: 512-block clock-like cache, readahead, dirty flush, 64-slot inode cache; no delayed writeback policy beyond dirty cache, no defrag.
 // [done/partial] detailed errors/overflow/corruption handling: bounds checks, EIO/EINVAL/ENOSPC/ENOENT/ENOTDIR/EISDIR/ENOTEMPTY/EFBIG/EMLINK/ENOTSUP; mount rejects unknown feature bits; more corruption recovery paths still needed.
 // [todo] ACL, compression, encryption, snapshots, dedup. Feature bits are defined but unsupported and rejected on mount; no fake success paths.
+
+// -- VFS registration (pure Wand) ------------------------------------------
+
+// vfs_fs_ops_t slot offsets: 26 u64 fields, 208 bytes.
+export fn ufs_register() -> i32 {
+    u64 o = (u64)ufs_ops;
+    u64 i = 0;
+    while (i < 26) { mem_store_u64(o + i * 8, 0); i = i + 1; }
+    mem_store_u64(o + 0, (u64)"ufs");
+    mem_store_u64(o + 8, (u64)ufs_w_mount);
+    mem_store_u64(o + 16, (u64)ufs_w_unmount);
+    mem_store_u64(o + 24, (u64)ufs_w_lookup);
+    mem_store_u64(o + 32, (u64)ufs_w_create);
+    mem_store_u64(o + 40, (u64)ufs_w_mkdir);
+    mem_store_u64(o + 48, (u64)ufs_w_unlink);
+    mem_store_u64(o + 56, (u64)ufs_w_rmdir);
+    mem_store_u64(o + 64, (u64)ufs_w_symlink);
+    mem_store_u64(o + 72, (u64)ufs_w_readlink);
+    mem_store_u64(o + 80, (u64)ufs_w_read);
+    mem_store_u64(o + 88, (u64)ufs_w_write);
+    mem_store_u64(o + 96, (u64)ufs_w_readdir);
+    mem_store_u64(o + 104, (u64)ufs_w_stat);
+    mem_store_u64(o + 112, (u64)ufs_w_rename);
+    mem_store_u64(o + 120, (u64)ufs_w_truncate);
+    mem_store_u64(o + 128, (u64)ufs_w_format);
+    mem_store_u64(o + 144, (u64)ufs_w_sync);
+    mem_store_u64(o + 152, (u64)ufs_w_fsync);
+    mem_store_u64(o + 160, (u64)ufs_w_link);
+    mem_store_u64(o + 168, (u64)ufs_w_chmod);
+    mem_store_u64(o + 176, (u64)ufs_w_chown);
+    mem_store_u64(o + 184, (u64)ufs_w_utimens);
+    mem_store_u64(o + 192, (u64)ufs_w_getattr);
+    mem_store_u64(o + 200, (u64)ufs_w_fsck);
+    return(vfs_register_fs(o));
+}
+
+struct FsInitEntry version 1 {
+    u8* name version 1;
+    u64 init version 1;
+}
+
+sect.fs_init
+FsInitEntry ufs_fs_init_entry = { "ufs", (u64)ufs_register };
+EOS
