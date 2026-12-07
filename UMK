@@ -26,9 +26,12 @@ eoc
 # kernel is signed automatically. KERNEL_SIGN_PUBKEY is the exported public
 # key embedded into GRUB. KERNEL_SIGN_ENFORCE=1 makes GRUB verify signatures
 # at boot - every file GRUB loads must then be signed (kernel AND modules).
-# All three can also be supplied through the environment.
-KERNEL_SIGN_KEY =
-KERNEL_SIGN_PUBKEY =
+# All values can also be supplied through the environment. Defaults use the
+# project-local signing key in .signing/ (git-ignored), so builds are signed
+# out of the box without touching the user's GPG keyring.
+KERNEL_SIGN_GNUPGHOME = .signing/gpg
+KERNEL_SIGN_KEY = UTMS7 Build Signing
+KERNEL_SIGN_PUBKEY = .signing/pub.gpg
 KERNEL_SIGN_ENFORCE = 0
 
 # Kernel object pattern rules
@@ -383,7 +386,7 @@ eoc
 
 # Detached GPG signature of the kernel only (GRUB checks <file>.sig).
 $(B)/kernel.bin.sig: $(B)/kernel.bin force
-	sh -c 'key="$${KERNEL_SIGN_KEY:-$(KERNEL_SIGN_KEY)}"; if [ -n "$$key" ]; then gpg --batch --yes --detach-sign -u "$$key" -o $@ $< && echo " KERNEL SIGNED "; else rm -f $@; echo " kernel signing skipped (KERNEL_SIGN_KEY empty) "; fi'
+	sh -c 'key="$${KERNEL_SIGN_KEY:-$(KERNEL_SIGN_KEY)}"; hd="$${KERNEL_SIGN_GNUPGHOME:-$(KERNEL_SIGN_GNUPGHOME)}"; if [ -n "$$key" ]; then if [ -n "$$hd" ]; then gpg --homedir "$$hd" --batch --yes --detach-sign -u "$$key" -o $@ $<; else gpg --batch --yes --detach-sign -u "$$key" -o $@ $<; fi; if [ $$? -eq 0 ]; then echo " KERNEL SIGNED "; else rm -f $@; echo " kernel signing skipped (signing key unavailable) "; fi; else rm -f $@; echo " kernel signing skipped (KERNEL_SIGN_KEY empty) "; fi'
 eoc
 
 sign: $(B)/kernel.bin.sig
@@ -542,6 +545,7 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	sh -c 'for f in iso/modules/*.ko iso/modules/*.wexp; do [ -f "$$f" ] || continue; bn=$$(basename "$$f"); echo "    module2 /modules/$$bn $$bn" >> iso/boot/grub/grub.cfg; done'
 	sh -c 'echo "    boot" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "}" >> iso/boot/grub/grub.cfg'
+	sh -c 'key="$${KERNEL_SIGN_KEY:-$(KERNEL_SIGN_KEY)}"; hd="$${KERNEL_SIGN_GNUPGHOME:-$(KERNEL_SIGN_GNUPGHOME)}"; en="$${KERNEL_SIGN_ENFORCE:-$(KERNEL_SIGN_ENFORCE)}"; if [ "$$en" = "1" ] && [ -n "$$key" ]; then for f in $$(find iso -type f ! -name "*.sig"); do if [ -n "$$hd" ]; then gpg --homedir "$$hd" --batch --yes --detach-sign -u "$$key" -o "$$f.sig" "$$f"; else gpg --batch --yes --detach-sign -u "$$key" -o "$$f.sig" "$$f"; fi; done; echo " ISO SIGNED "; fi'
 	sh -c 'pk="$${KERNEL_SIGN_PUBKEY:-$(KERNEL_SIGN_PUBKEY)}"; en="$${KERNEL_SIGN_ENFORCE:-$(KERNEL_SIGN_ENFORCE)}"; if [ "$$en" = "1" ] && [ ! -f "$$pk" ]; then echo "ERROR: KERNEL_SIGN_ENFORCE=1 requires KERNEL_SIGN_PUBKEY" >&2; exit 1; fi; if [ -n "$$pk" ] && [ -f "$$pk" ]; then grub-mkrescue -k "$$pk" -o utms.iso iso/; else grub-mkrescue -o utms.iso iso/; fi'
 eoc
 

@@ -689,6 +689,13 @@ fn inode_bitmap_update(u32 g, u32 bit, u32 set, u32 is_dir) -> i32 {
     u16 fi = rd_u16((u64)gdbuf, (u64)gd_off + 14);
     if (set != 0) { mem_store_u16((u64)gdbuf + (u64)gd_off + 14, (u16)(fi - 1)); }
     else { mem_store_u16((u64)gdbuf + (u64)gd_off + 14, (u16)(fi + 1)); }
+    // A newly allocated inode is no longer part of the "unused" tail of the
+    // inode table; keep bg_itable_unused conservative (e2fsck rejects a
+    // count that claims allocated inodes are unused).
+    if (set != 0) {
+        mem_store_u16((u64)gdbuf + (u64)gd_off + 28, 0);
+        if (ext4:dsz >= 64) { mem_store_u16((u64)gdbuf + (u64)gd_off + 50, 0); }
+    }
     if (is_dir != 0) {
         u16 ud = rd_u16((u64)gdbuf, (u64)gd_off + 16);
         if (set != 0) { mem_store_u16((u64)gdbuf + (u64)gd_off + 16, (u16)(ud + 1)); }
@@ -764,6 +771,7 @@ fn init_inode(u32 ino, u32 mode, u32 is_dir, u32 parent_ino) -> i32 {
     if (read_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
     memset((u64)ibuf, 0, (u64)ext4:isz);
     mem_store_u16((u64)ibuf, (u16)mode);
+    mem_store_u32((u64)ibuf + 32, 0x80000); // EXT4_EXTENTS_FL
     u16 links = 1;
     if (is_dir != 0) { links = 2; }
     mem_store_u16((u64)ibuf + 26, links);
@@ -792,9 +800,40 @@ fn init_inode(u32 ino, u32 mode, u32 is_dir, u32 parent_ino) -> i32 {
     return(write_inode(ino, (u64)ibuf));
 }
 
+// htree directories keep their index in block 0 inside a fake dirent:
+// '.' at 0, '..' at 12, then dx_root at 24 with a dirent whose rec_len
+// covers the rest of the block. For single-level indexes we can drop the
+// index (clear INDEX_FL) and treat the directory linearly: all other
+// blocks are ordinary leaf dirent blocks and the fake entry becomes free
+// space. Multi-level indexes are refused because their index nodes are
+// not valid dirent blocks.
+fn unindex_dir(u64 in_ptr, u32 ino) -> i32 {
+    u32 flags = rd_u32(in_ptr, 32);
+    if ((flags & (u32)EXT4_INDEX_FL) == 0) { return(0); }
+    u64 phys = extent_map(in_ptr, 0);
+    if (phys == 0) { return(-EIO); }
+    if (read_block(phys, (u64)dirbuf) != 0) { return(-EIO); }
+    u8 indirect = rd_u8((u64)dirbuf, 24 + 6);
+    if (indirect != 0) { return(-EIO); }
+    // Turn the dx root into a linear dirent block: '..' shrinks to its real
+    // size, the dx area becomes one free entry, and a dirent tail is added.
+    mem_store_u16((u64)dirbuf + 12 + 4, 12);
+    mem_store_u16((u64)dirbuf + 24 + 4, (u16)(ext4:bsz - 24 - 12));
+    u64 tail = (u64)dirbuf + (u64)ext4:bsz - 12;
+    mem_store_u32(tail, 0);
+    mem_store_u16(tail + 4, 12);
+    mem_store_u8(tail + 6, 0);
+    mem_store_u8(tail + 7, 0xDE);
+    u32 gen = rd_u32(in_ptr, 100);
+    dir_tail_set(ino, gen, (u64)dirbuf);
+    if (write_block(phys, (u64)dirbuf) != 0) { return(-EIO); }
+    mem_store_u32(in_ptr + 32, flags & ~(u32)EXT4_INDEX_FL);
+    return(write_inode(ino, in_ptr));
+}
+
 fn dir_insert(u32 dir_ino, u64 name, u32 child_ino, u8 ftype) -> i32 {
     if (read_inode(dir_ino, (u64)ibuf) != 0) { return(-EIO); }
-    if ((rd_u32((u64)ibuf, 32) & (u32)EXT4_INDEX_FL) != 0) { return(-EIO); }
+    if (unindex_dir((u64)ibuf, dir_ino) != 0) { return(-EIO); }
     u32 gen = rd_u32((u64)ibuf, 100);
     u32 need = (8 + cstrlen(name) + 3) & 0xFFFFFFFC;
     u64 fsize = inode_file_size((u64)ibuf);
