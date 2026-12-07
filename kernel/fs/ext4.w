@@ -42,6 +42,7 @@ const OPS_READ = 80;
 const OPS_WRITE = 88;
 const OPS_READDIR = 96;
 const OPS_STAT = 104;
+const OPS_TRUNCATE = 120;
 
 const EXT4_MAGIC = 0xEF53;
 const EXT4_EXT_MAGIC = 0xF30A;
@@ -55,6 +56,20 @@ const SB_INODES_PER_GROUP = 40;
 const SB_MAGIC = 56;
 const SB_INODE_SIZE = 88;
 const SB_DESC_SIZE = 254;
+
+// Superblock fields used by the write path.
+const SB_FREE_BLOCKS_LO = 12;
+const SB_FREE_INODES = 16;
+const SB_BLOCKS_COUNT_LO = 4;
+const SB_FEATURE_INCOMPAT = 96;
+const SB_FEATURE_RO_COMPAT = 100;
+const SB_UUID = 104;
+const SB_CHECKSUM_SEED = 624;
+const SB_CHECKSUM = 1020;
+
+const RO_METADATA_CSUM = 0x400;
+const INCOMPAT_64BIT = 0x80;
+const INCOMPAT_CSUM_SEED = 0x2000;
 
 // Inode byte offsets.
 const IN_MODE = 0;
@@ -110,6 +125,12 @@ u32 isz = 128;
 u32 dsz = 32;
 u32 fdb = 0;
 u32 mounted = 0;
+u32 feat_in = 0;
+u32 feat_ro = 0;
+u32 csum_seed = 0;
+u32 crc_ready = 0;
+u32 groups = 0;
+u32 total_blocks = 0;
 EOS
 
 u8[1024] sbuf;
@@ -117,6 +138,9 @@ u8[4096] mbuf;
 u8[4096] dbuf;
 u8[1024] ibuf;
 u8[4096] dirbuf;
+u8[4096] gdbuf;
+u8[4096] bbuf;
+u32[256] crctab;
 u64[26] ops;
 
 fn rd_u8(u64 base, u64 off) -> u8 { return(mem_load_u8(base + off)); }
@@ -316,6 +340,271 @@ fn link_read(u32 ino, u64 buf, u32 size) -> i32 {
     return((i32)n);
 }
 
+// -- write support ---------------------------------------------------------
+
+fn has_csum() -> i32 {
+    if ((ext4:feat_ro & (u32)RO_METADATA_CSUM) != 0) { return(1); }
+    return(0);
+}
+
+fn crc_init() -> u64 {
+    if (ext4:crc_ready != 0) { return(0); }
+    u32 i = 0;
+    while (i < 256) {
+        u32 c = i;
+        u32 k = 0;
+        while (k < 8) {
+            if ((c & 1) != 0) { c = (c >> 1) ^ 0x82F63B78; }
+            else { c = c >> 1; }
+            k = k + 1;
+        }
+        mem_store_u32((u64)crctab + (u64)i * 4, c);
+        i = i + 1;
+    }
+    ext4:crc_ready = 1;
+    return(0);
+}
+
+// Raw reflected CRC32C (no final inversion), matching ext4_chksum().
+fn crc32c(u32 seed, u64 ptr, u64 len) -> u32 {
+    crc_init();
+    u32 c = seed;
+    u64 i = 0;
+    while (i < len) {
+        u8 b = mem_load_u8(ptr + i);
+        u32 idx = (c ^ (u32)b) & 0xFF;
+        c = mem_load_u32((u64)crctab + (u64)idx * 4) ^ (c >> 8);
+        i = i + 1;
+    }
+    return(c);
+}
+
+fn inode_csum(u32 ino, u64 raw) -> u32 {
+    u32 seed = ext4:csum_seed;
+    seed = crc32c(seed, ino*adr, 4);
+    u32 gen = rd_u32(raw, 100);
+    seed = crc32c(seed, gen*adr, 4);
+    u16 zero = 0;
+    u32 c = crc32c(seed, raw, 124);
+    c = crc32c(c, zero*adr, 2);
+    c = crc32c(c, raw + 126, 2);
+    if (ext4:isz > 128) {
+        u16 extra = rd_u16(raw, 128);
+        c = crc32c(c, raw + 128, 2);
+        u32 off = 130;
+        if (extra >= 4) {
+            c = crc32c(c, zero*adr, 2);
+            off = 132;
+        }
+        c = crc32c(c, raw + (u64)off, (u64)ext4:isz - (u64)off);
+    }
+    return(c);
+}
+
+fn write_block(u64 block, u64 buf) -> i32 {
+    i32 r = vfs_write(ext4:dev, buf, (u64)ext4:bsz, block * (u64)ext4:bsz);
+    if (r != (i32)ext4:bsz) { return(-EIO); }
+    return(0);
+}
+
+fn write_sb() -> i32 {
+    if (has_csum() != 0) {
+        mem_store_u32((u64)sbuf + (u64)SB_CHECKSUM, crc32c(0xFFFFFFFF, (u64)sbuf, (u64)SB_CHECKSUM));
+    }
+    i32 r = vfs_write(ext4:dev, (u64)sbuf, 1024, 1024);
+    if (r != 1024) { return(-EIO); }
+    return(0);
+}
+
+// bg_checksum is at descriptor offset 30; the checksum covers the first 30
+// bytes, a zeroed checksum field, then the rest of the descriptor.
+fn gd_csum(u32 group, u64 gd) -> u16 {
+    u32 le_group = group;
+    u16 zero = 0;
+    u32 c = crc32c(ext4:csum_seed, le_group*adr, 4);
+    c = crc32c(c, gd, 30);
+    c = crc32c(c, zero*adr, 2);
+    if (ext4:dsz > 32) { c = crc32c(c, gd + 32, (u64)ext4:dsz - 32); }
+    return((u16)(c & 0xFFFF));
+}
+
+fn write_gd_block(u64 gd_blk, u32 gd_off, u32 group) -> i32 {
+    if (has_csum() != 0) {
+        mem_store_u16((u64)gdbuf + (u64)gd_off + 30, gd_csum(group, (u64)gdbuf + (u64)gd_off));
+    }
+    return(write_block(gd_blk, (u64)gdbuf));
+}
+
+fn write_inode(u32 ino, u64 raw) -> i32 {
+    if (has_csum() != 0) {
+        u32 c = inode_csum(ino, raw);
+        mem_store_u16(raw + 124, (u16)(c & 0xFFFF));
+        if (ext4:isz > 128) {
+            u16 extra = rd_u16(raw, 128);
+            if (extra >= 4) { mem_store_u16(raw + 130, (u16)(c >> 16)); }
+        }
+    }
+    u32 group = (ino - 1) / ext4:ipg;
+    u32 index = (ino - 1) % ext4:ipg;
+    u32 gd_block = ext4:fdb + 1 + (group * ext4:dsz) / ext4:bsz;
+    u32 gd_off = (group * ext4:dsz) % ext4:bsz;
+    if (read_block((u64)gd_block, (u64)mbuf) != 0) { return(-EIO); }
+    u64 itable = (u64)rd_u32((u64)mbuf, (u64)gd_off + 8);
+    if (ext4:dsz > 32) { itable = itable | ((u64)rd_u32((u64)mbuf, (u64)gd_off + 0x28) << 32); }
+    if (itable == 0) { return(-EIO); }
+    u32 byte_off = index * ext4:isz;
+    u64 blk = itable + (u64)(byte_off / ext4:bsz);
+    u32 off = byte_off % ext4:bsz;
+    if (read_block(blk, (u64)mbuf) != 0) { return(-EIO); }
+    memcpy((u64)mbuf + (u64)off, raw, (u64)ext4:isz);
+    return(write_block(blk, (u64)mbuf));
+}
+
+// Update one block-bitmap bit and all dependent counters/checksums.
+fn bitmap_update(u32 g, u32 bit, u32 set) -> i32 {
+    u64 gd_blk = (u64)ext4:fdb + 1 + ((u64)g * (u64)ext4:dsz) / (u64)ext4:bsz;
+    u32 gd_off = (u32)(((u64)g * (u64)ext4:dsz) % (u64)ext4:bsz);
+    if (read_block(gd_blk, (u64)gdbuf) != 0) { return(-EIO); }
+    u64 bmap = (u64)rd_u32((u64)gdbuf, (u64)gd_off);
+    if (ext4:dsz >= 64) { bmap = bmap | ((u64)rd_u32((u64)gdbuf, (u64)gd_off + 0x20) << 32); }
+    if (read_block(bmap, (u64)bbuf) != 0) { return(-EIO); }
+    u64 byp = (u64)bbuf + (u64)(bit >> 3);
+    u8 byte = mem_load_u8(byp);
+    u8 mask = (u8)(1 << (bit & 7));
+    if (set != 0) { byte = byte | mask; } else { byte = byte & (u8)(~mask); }
+    mem_store_u8(byp, byte);
+    if (has_csum() != 0) {
+        u32 bc = crc32c(ext4:csum_seed, (u64)bbuf, (u64)ext4:bpg / 8);
+        mem_store_u16((u64)gdbuf + (u64)gd_off + 24, (u16)(bc & 0xFFFF));
+        if (ext4:dsz >= 58) { mem_store_u16((u64)gdbuf + (u64)gd_off + 56, (u16)(bc >> 16)); }
+    }
+    u16 fc = rd_u16((u64)gdbuf, (u64)gd_off + 12);
+    if (set != 0) { mem_store_u16((u64)gdbuf + (u64)gd_off + 12, (u16)(fc - 1)); }
+    else { mem_store_u16((u64)gdbuf + (u64)gd_off + 12, (u16)(fc + 1)); }
+    if (write_block(bmap, (u64)bbuf) != 0) { return(-EIO); }
+    if (write_gd_block(gd_blk, gd_off, g) != 0) { return(-EIO); }
+    u32 sfree = rd_u32((u64)sbuf, (u64)SB_FREE_BLOCKS_LO);
+    if (set != 0) { mem_store_u32((u64)sbuf + (u64)SB_FREE_BLOCKS_LO, sfree - 1); }
+    else { mem_store_u32((u64)sbuf + (u64)SB_FREE_BLOCKS_LO, sfree + 1); }
+    return(write_sb());
+}
+
+fn alloc_block() -> u64 {
+    u32 g = 0;
+    while (g < ext4:groups) {
+        u64 gd_blk = (u64)ext4:fdb + 1 + ((u64)g * (u64)ext4:dsz) / (u64)ext4:bsz;
+        u32 gd_off = (u32)(((u64)g * (u64)ext4:dsz) % (u64)ext4:bsz);
+        if (read_block(gd_blk, (u64)gdbuf) != 0) { return(0); }
+        u16 flags = rd_u16((u64)gdbuf, (u64)gd_off + 18);
+        u16 fc = rd_u16((u64)gdbuf, (u64)gd_off + 12);
+        if ((flags & 2) == 0 && fc != 0) {
+            u64 bmap = (u64)rd_u32((u64)gdbuf, (u64)gd_off);
+            if (ext4:dsz >= 64) { bmap = bmap | ((u64)rd_u32((u64)gdbuf, (u64)gd_off + 0x20) << 32); }
+            if (read_block(bmap, (u64)bbuf) == 0) {
+                u32 bit = 0;
+                while (bit < ext4:bpg) {
+                    u64 blk = (u64)ext4:fdb + (u64)g * (u64)ext4:bpg + (u64)bit;
+                    if (blk >= (u64)ext4:total_blocks) { break; }
+                    u8 byte = mem_load_u8((u64)bbuf + (u64)(bit >> 3));
+                    if ((byte & (u8)(1 << (bit & 7))) == 0) {
+                        if (bitmap_update(g, bit, 1) != 0) { return(0); }
+                        return(blk);
+                    }
+                    bit = bit + 1;
+                }
+            }
+        }
+        g = g + 1;
+    }
+    return(0);
+}
+
+fn free_block(u64 blk) -> i32 {
+    if (blk < (u64)ext4:fdb) { return(-EINVAL); }
+    u32 g = (u32)((blk - (u64)ext4:fdb) / (u64)ext4:bpg);
+    u32 bit = (u32)((blk - (u64)ext4:fdb) % (u64)ext4:bpg);
+    return(bitmap_update(g, bit, 0));
+}
+
+// Add a data block to the inode's inline extent array (depth 0 only).
+fn extent_append(u64 in_ptr, u32 iblock, u64 pblock) -> i32 {
+    u64 hdr = in_ptr + (u64)IN_BLOCK;
+    if (rd_u16(hdr, 0) != (u16)EXT4_EXT_MAGIC) { return(-EIO); }
+    u16 entries = rd_u16(hdr, 2);
+    u16 max = rd_u16(hdr, 4);
+    u16 depth = rd_u16(hdr, 6);
+    if (depth != 0) { return(-EIO); }
+    if (entries == 0) {
+        u64 e0 = hdr + 12;
+        mem_store_u32(e0, iblock);
+        mem_store_u16(e0 + 4, 1);
+        mem_store_u16(e0 + 6, (u16)(pblock >> 32));
+        mem_store_u32(e0 + 8, (u32)pblock);
+        mem_store_u16(hdr + 2, 1);
+        return(0);
+    }
+    u64 last = hdr + 12 + (u64)(entries - 1) * 12;
+    u32 lb = rd_u32(last, 0);
+    u16 len = rd_u16(last, 4);
+    u32 rlen = (u32)len & 0x7FFF;
+    u64 pb = (((u64)rd_u16(last, 6)) << 32) | (u64)rd_u32(last, 8);
+    if ((u32)iblock == lb + rlen && (u32)len < 0x8000 && pblock == pb + (u64)rlen) {
+        mem_store_u16(last + 4, (u16)(rlen + 1));
+        return(0);
+    }
+    if (entries >= max) { return(-EIO); }
+    u64 e = hdr + 12 + (u64)entries * 12;
+    mem_store_u32(e, iblock);
+    mem_store_u16(e + 4, 1);
+    mem_store_u16(e + 6, (u16)(pblock >> 32));
+    mem_store_u32(e + 8, (u32)pblock);
+    mem_store_u16(hdr + 2, entries + 1);
+    return(0);
+}
+
+fn file_write(u64 node, u32 ino, u64 buf, u64 size, u64 off) -> i32 {
+    if (read_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
+    u64 fsize = inode_file_size((u64)ibuf);
+    u64 done = 0;
+    u32 alloced = 0;
+    while (done < size) {
+        u64 pos = off + done;
+        u32 iblock = (u32)(pos / (u64)ext4:bsz);
+        u32 boff = (u32)(pos % (u64)ext4:bsz);
+        u32 chunk = ext4:bsz - boff;
+        if ((u64)chunk > size - done) { chunk = (u32)(size - done); }
+        u64 phys = extent_map((u64)ibuf, iblock);
+        u32 fresh = 0;
+        if (phys == 0) {
+            phys = alloc_block();
+            if (phys == 0) { break; }
+            if (extent_append((u64)ibuf, iblock, phys) != 0) { free_block(phys); break; }
+            alloced = alloced + 1;
+            fresh = 1;
+        }
+        if (boff == 0 && (u64)chunk == (u64)ext4:bsz) {
+            if (write_block(phys, buf + done) != 0) { break; }
+        } else {
+            if (fresh != 0) { memset((u64)dbuf, 0, (u64)ext4:bsz); }
+            else { if (read_block(phys, (u64)dbuf) != 0) { break; } }
+            memcpy((u64)dbuf + (u64)boff, buf + done, (u64)chunk);
+            if (write_block(phys, (u64)dbuf) != 0) { break; }
+        }
+        done = done + (u64)chunk;
+    }
+    u64 newsize = fsize;
+    if (off + done > newsize) { newsize = off + done; }
+    if (done > 0 && (newsize != fsize || alloced > 0)) {
+        mem_store_u32((u64)ibuf + (u64)IN_SIZE_LO, (u32)newsize);
+        mem_store_u32((u64)ibuf + (u64)IN_SIZE_HIGH, (u32)(newsize >> 32));
+        u32 nb = rd_u32((u64)ibuf, IN_BLOCKS_LO);
+        mem_store_u32((u64)ibuf + (u64)IN_BLOCKS_LO, nb + alloced * (ext4:bsz / 512));
+        if (write_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
+        mem_store_u64(node + (u64)VN_SIZE, newsize);
+    }
+    return((i32)done);
+}
+
 export fn ext4_w_mount(u64 root_out, u64 devpath) -> i32 {
     u64 dev_node = vfs_resolve_path(devpath);
     if (dev_node == 0) { return(-1); }
@@ -336,6 +625,15 @@ export fn ext4_w_mount(u64 root_out, u64 devpath) -> i32 {
     ext4:dsz = 32;
     u16 ds = rd_u16((u64)sbuf, SB_DESC_SIZE);
     if ((u32)ds >= 32) { ext4:dsz = (u32)ds; }
+    ext4:feat_in = rd_u32((u64)sbuf, SB_FEATURE_INCOMPAT);
+    ext4:feat_ro = rd_u32((u64)sbuf, SB_FEATURE_RO_COMPAT);
+    ext4:total_blocks = rd_u32((u64)sbuf, SB_BLOCKS_COUNT_LO);
+    ext4:groups = (ext4:total_blocks - ext4:fdb + ext4:bpg - 1) / ext4:bpg;
+    if ((ext4:feat_in & (u32)INCOMPAT_CSUM_SEED) != 0) {
+        ext4:csum_seed = rd_u32((u64)sbuf, SB_CHECKSUM_SEED);
+    } else {
+        ext4:csum_seed = crc32c(0xFFFFFFFF, (u64)sbuf + (u64)SB_UUID, 16);
+    }
     if (ext4:ipg == 0) { return(-1); }
     ext4:mounted = 1;
     u64 root = make_node(0, (u64)"", (u32)EXT4_ROOT_INO);
@@ -370,8 +668,37 @@ export fn ext4_w_read(u64 node, u64 buf, u64 size, u64 off) -> i32 {
 }
 
 export fn ext4_w_write(u64 node, u64 buf, u64 size, u64 off) -> i32 {
-    node = node; buf = buf; size = size; off = off;
-    return(-1);
+    if (ext4:mounted == 0) { return(-EINVAL); }
+    if (node_type(node) == (u32)VFS_DIR) { return(-EISDIR); }
+    return(file_write(node, (u32)node_fs_data(node), buf, size, off));
+}
+
+export fn ext4_w_truncate(u64 node, u64 size) -> i32 {
+    if (ext4:mounted == 0) { return(-EINVAL); }
+    if (size != 0) { return(-1); }
+    u32 ino = (u32)node_fs_data(node);
+    if (read_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
+    u64 hdr = (u64)ibuf + (u64)IN_BLOCK;
+    if (rd_u16(hdr, 0) == (u16)EXT4_EXT_MAGIC && rd_u16(hdr, 6) == 0) {
+        u16 entries = rd_u16(hdr, 2);
+        u16 i = 0;
+        while (i < entries) {
+            u64 e = hdr + 12 + (u64)i * 12;
+            u16 len = rd_u16(e, 4);
+            u64 pb = (((u64)rd_u16(e, 6)) << 32) | (u64)rd_u32(e, 8);
+            u32 rl = (u32)len & 0x7FFF;
+            u32 j = 0;
+            while (j < rl) { free_block(pb + (u64)j); j = j + 1; }
+            i = i + 1;
+        }
+        mem_store_u16(hdr + 2, 0);
+    }
+    mem_store_u32((u64)ibuf + (u64)IN_SIZE_LO, 0);
+    mem_store_u32((u64)ibuf + (u64)IN_SIZE_HIGH, 0);
+    mem_store_u32((u64)ibuf + (u64)IN_BLOCKS_LO, 0);
+    if (write_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
+    mem_store_u64(node + (u64)VN_SIZE, 0);
+    return(0);
 }
 
 export fn ext4_w_readdir(u64 dir, u64 entries, u64 count_ptr) -> i32 {
@@ -459,6 +786,7 @@ export fn ext4_register() -> i32 {
     mem_store_u64(o + OPS_WRITE, (u64)ext4_w_write);
     mem_store_u64(o + OPS_READDIR, (u64)ext4_w_readdir);
     mem_store_u64(o + OPS_STAT, (u64)ext4_w_stat);
+    mem_store_u64(o + OPS_TRUNCATE, (u64)ext4_w_truncate);
     return(vfs_register_fs(o));
 }
 
