@@ -7,6 +7,8 @@ sc.false
 extern fn syscall(u64 num, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) -> i64;
 extern fn write(i32 fd, u8* buf, u64 n) -> i64;
 extern fn read(i32 fd, u8* buf, u64 n) -> i64;
+extern fn pthread_create(u64 thread, u64 attr, u64 start, u64 arg) -> i32;
+extern fn pthread_join(u64 thread, u64 retval) -> i32;
 extern fn mem_store_u64(u64 addr, u64 val) -> u64;
 
 const SYS_read = 0;
@@ -69,6 +71,8 @@ u8[256] stxbuf;
 u8[16] tsbuf;
 
 u32 failures = 0;
+u64 pt_tid = 0;
+u64 pt_value = 0;
 u32 futex_word = 0;
 u32 futex_woken = 0;
 u64 sig_flag = 0;
@@ -347,6 +351,22 @@ fn test_random_memfd() -> u64 {
     return(0);
 }
 
+fn pt_worker(u64 arg) -> u64 {
+    pt_value = arg;
+    return(0);
+}
+
+fn test_pthread() -> u64 {
+    pt_value = 0;
+    i32 r = pthread_create((u64)pt_tid*adr, 0, (u64)pt_worker, 4242);
+    check(r == 0, "pthread_create");
+    if (r == 0) {
+        pthread_join(pt_tid, 0);
+        check(pt_value == 4242, "pthread ran");
+    }
+    return(0);
+}
+
 fn test_brk() -> u64 {
     i64 cur = syscall(SYS_brk, 0, 0, 0, 0, 0, 0);
     check(cur > 0, "brk query");
@@ -372,6 +392,7 @@ export fn main(i32 argc, u64 argv) -> i32 {
     test_statx_clock();
     test_random_memfd();
     test_brk();
+    test_pthread();
     test_signal();
     if (failures == 0) { puts("ABITEST PASS\n"); return(0); }
     puts("ABITEST FAIL\n");

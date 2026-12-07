@@ -1386,15 +1386,32 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
     child->kstack_top = stack_top - sizeof(struct interrupt_frame);
 
     struct interrupt_frame *frame = (struct interrupt_frame *)child->kstack_top;
-    struct interrupt_frame *pf = (struct interrupt_frame*)parent_frame_ptr;
-    if (pf) memcpy(frame, pf, sizeof(*frame));
-    else memset(frame, 0, sizeof(*frame));
-
+    memset(frame, 0, sizeof(*frame));
+    if (parent_frame_ptr) {
+        /* parent_frame_ptr is the syscall frame (sys_clone/sys_clone3).
+         * Its register order differs from interrupt_frame, so copy field
+         * by field instead of memcpy'ing the whole struct. */
+        syscall_frame_t *sf = (syscall_frame_t *)parent_frame_ptr;
+        frame->rbx = sf->rbx;
+        frame->rdx = sf->rdx;
+        frame->rsi = sf->rsi;
+        frame->rdi = sf->rdi;
+        frame->rbp = sf->rbp;
+        frame->r8 = sf->r8;
+        frame->r9 = sf->r9;
+        frame->r10 = sf->r10;
+        frame->r12 = sf->r12;
+        frame->r13 = sf->r13;
+        frame->r14 = sf->r14;
+        frame->r15 = sf->r15;
+        frame->rflags = ((sf->r11 & 0x3FFFFULL) & ~0x100ULL) | 0x202ULL;
+    } else {
+        frame->rflags = 0x202ULL;
+    }
     frame->error_code = 0;
     frame->vector = 128;
     frame->rip = parent_rip;
     frame->cs = 0x2B;
-    frame->rflags = pf ? (((pf->r11 & 0x3FFFFULL) & ~0x100ULL) | 0x202ULL) : 0x202;
     frame->rsp = child->user_rsp;
     frame->ss = 0x23;
     frame->rax = 0;
