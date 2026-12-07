@@ -146,11 +146,24 @@ static void vga_text_putchar(char c) {
     }
 }
 
+/* Linux VT / ANSI default palette (ARGB) */
 static const u32 ansi_palette[16] = {
-    0xFF000000, 0xFF0000AA, 0xFF00AA00, 0xFF00AAAA,
-    0xFFAA0000, 0xFFAA00AA, 0xFFAA5500, 0xFFAAAAAA,
-    0xFF555555, 0xFF5555FF, 0xFF55FF55, 0xFF55FFFF,
-    0xFFFF5555, 0xFFFF55FF, 0xFFFFFF55, 0xFFFFFFFF
+    0xFF000000, /* 0 black   */
+    0xFFAA0000, /* 1 red     */
+    0xFF00AA00, /* 2 green   */
+    0xFFAA5500, /* 3 brown/yellow */
+    0xFF0000AA, /* 4 blue    */
+    0xFFAA00AA, /* 5 magenta */
+    0xFF00AAAA, /* 6 cyan    */
+    0xFFAAAAAA, /* 7 light grey */
+    0xFF555555, /* 8 dark grey */
+    0xFFFF5555, /* 9 bright red */
+    0xFF55FF55, /* 10 bright green */
+    0xFFFFFF55, /* 11 bright yellow */
+    0xFF5555FF, /* 12 bright blue */
+    0xFFFF55FF, /* 13 bright magenta */
+    0xFF55FFFF, /* 14 bright cyan */
+    0xFFFFFFFF  /* 15 white */
 };
 
 typedef struct { u8 ch; u32 fg; u32 bg; } cons_cell_t;
@@ -235,7 +248,6 @@ void drm_flush_if_dirty(void) {
 }
 
 static void console_putchar(char c);
-void drm_clear(u8 r, u8 g, u8 b);
 
 void print(const char* s) {
     while (*s) console_putchar(*s++);
@@ -560,16 +572,68 @@ int drm_init(void) {
  * one handed to us by the bootloader.  This makes the display path independent
  * of GRUB / Limine / any firmware console: native i915 simply scans out our
  * buffer, so even a broken UEFI GOP handoff cannot black out the panel. */
+static void drm_clear(u8 r, u8 g, u8 b);
+static void drm_fit_console_to(u32 pw, u32 ph) {
+    u32 scratch_w = 1920;
+    u32 scratch_h = 1200;
+    if (pw > scratch_w) pw = scratch_w;
+    if (ph > scratch_h) ph = scratch_h;
+    if (pw < 320 || ph < 200) return;
+    /* Keep framebuffer render size/stride matched to scratch buffer to avoid
+     * tearing/garbage scanout; only shrink visible text grid to panel. */
+    drm_dev.primary_fb.width = scratch_w;
+    drm_dev.primary_fb.height = scratch_h;
+    drm_dev.primary_fb.pitch = scratch_w * 4;
+    drm_dev.primary_fb.size = (u64)drm_dev.primary_fb.pitch * scratch_h;
+    drm_dev.crtc.mode = make_mode(scratch_w, scratch_h);
+    drm_dev.crtcs[0].mode = drm_dev.crtc.mode;
+    drm_dev.connectors[0].mode_count = 1;
+    drm_dev.connectors[0].modes[0] = drm_dev.crtc.mode;
+    drm_dev.connector = drm_dev.connectors[0];
+    drm_dev.text_cols = pw / 8;
+    drm_dev.text_rows = ph / 16;
+    if (drm_dev.text_cols > MAX_CONS_COLS) drm_dev.text_cols = MAX_CONS_COLS;
+    if (drm_dev.text_rows > MAX_CONS_ROWS) drm_dev.text_rows = MAX_CONS_ROWS;
+    cons_cols = drm_dev.text_cols;
+    cons_rows = drm_dev.text_rows;
+    if (cons_screen) {
+        for (u32 i = 0; i < cons_cols * cons_rows; i++) {
+            cons_screen[i].ch = ' ';
+            cons_screen[i].fg = drm_dev.text_fg;
+            cons_screen[i].bg = drm_dev.text_bg;
+        }
+    }
+    drm_dev.cursor_x = 0;
+    drm_dev.cursor_y = 0;
+    drm_clear(0, 0, 0);
+}
+
 int drm_late_init(void) {
     if (!drm_dev.initialized) return -1;
-    if (!i915_present()) {
-        print("drm: i915 not programming-capable, keeping boot framebuffer\n");
-        return 0;
+
+    /* Always try to detect real panel size from i915 BIOS/pipe state when
+     * MMIO snapshot is available. This fixes console going below visible area
+     * on laptops where boot/scratch fb is larger than panel. */
+    {
+        extern int i915_bios_pipe_size(u32* out_width, u32* out_height);
+        u32 pw = 0, ph = 0;
+        if (i915_bios_pipe_size(&pw, &ph) == 0 && pw >= 320 && ph >= 200) {
+            print("drm: panel size ");
+            printhex(pw); print("x"); printhex(ph); print("\n");
+            drm_fit_console_to(pw, ph);
+        }
     }
 
-    /* Safety: Stage 0/1 keeps boot framebuffer intact. Any future i915 scanout
-     * programming must be re-enabled only behind explicit, validated guards. */
-    print("drm: i915 programming path disabled, keeping boot framebuffer\n");
+#ifdef CONFIG_I915_HW_BRINGUP
+    {
+        extern int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode, u32 bpp, u32 pitch);
+        int rc = i915_modeset(drm_dev.primary_fb.paddr, drm_dev.primary_fb.size, &drm_dev.crtc.mode, drm_dev.primary_fb.bpp, drm_dev.primary_fb.pitch);
+        if (rc == 0) { print("drm: i915 hw bringup scanout active\n"); return 0; }
+        print("drm: i915 hw bringup scanout not applied\n");
+    }
+#else
+    (void)0;
+#endif
     return 0;
 }
 
@@ -602,7 +666,9 @@ void drm_clear(u8 r, u8 g, u8 b) {
     u32 color = (u32)r << 16 | (u32)g << 8 | b;
     u32 words_per_line = fb->pitch / 4;
     volatile u32* base = (volatile u32*)fb->vaddr;
-    for (u32 y = 0; y < fb->height; y++) {
+    u32 h = fb->height;
+    if (h > 1200) h = 1200;
+    for (u32 y = 0; y < h; y++) {
         for (u32 x = 0; x < fb->width; x++) {
             base[y * words_per_line + x] = color;
         }
@@ -796,25 +862,25 @@ static int drm_uapi_ready(void) {
 static int drm_uapi_version(struct drm_version* v) {
     if (!v) return -22;
     const char name[]  = "utms7-drm";
-    const char date[]  = "20260616";
-    const char desc[]  = "UTMS7 virtual KMS";
-    if (v->name_len  > 0) {
-        u32 n = v->name_len;
+    const char date[]  = "20261129";
+    const char desc[]  = "UTMS7 KMS";
+    if (v->name_len  > 0 && v->name) {
+        u32 n = v->name_len; if (n > sizeof(name)) n = sizeof(name);
         for (u32 i = 0; i < n; i++) v->name[i] = name[i];
         v->name[n - 1] = '\0';
     }
-    if (v->date_len  > 0) {
-        u32 n = v->date_len;
+    if (v->date_len  > 0 && v->date) {
+        u32 n = v->date_len; if (n > sizeof(date)) n = sizeof(date);
         for (u32 i = 0; i < n; i++) v->date[i] = date[i];
         v->date[n - 1] = '\0';
     }
-    if (v->desc_len  > 0) {
-        u32 n = v->desc_len;
+    if (v->desc_len  > 0 && v->desc) {
+        u32 n = v->desc_len; if (n > sizeof(desc)) n = sizeof(desc);
         for (u32 i = 0; i < n; i++) v->desc[i] = desc[i];
         v->desc[n - 1] = '\0';
     }
     v->version_major     = 1;
-    v->version_minor     = 0;
+    v->version_minor     = 4;
     v->version_patchlevel = 0;
     return 0;
 }
@@ -1212,7 +1278,14 @@ static int drm_uapi_page_flip(struct drm_mode_crtc_page_flip* f) {
     }
     if (!fb) return -2;
     cr->fb = fb;
-    if (cr->id == 1) { drm_dev.crtc.fb = fb; if (i915_present()) i915_modeset(fb->paddr, fb->size, &cr->mode, fb->bpp, fb->pitch); }
+    if (cr->id == 1) {
+        drm_dev.crtc.fb = fb;
+#ifdef CONFIG_I915_HW_BRINGUP
+        i915_modeset(fb->paddr, fb->size, &cr->mode, fb->bpp, fb->pitch);
+#else
+        if (i915_present()) i915_modeset(fb->paddr, fb->size, &cr->mode, fb->bpp, fb->pitch);
+#endif
+    }
     return 0;
 }
 
@@ -1293,18 +1366,42 @@ int drm_ioctl(unsigned int cmd, unsigned long arg) {
     void* a = (void*)arg;
     switch (cmd) {
         case DRM_IOCTL_VERSION:               return drm_uapi_version((struct drm_version*)a);
-        case DRM_IOCTL_GET_UNIQUE:            return drm_uapi_version((struct drm_version*)a);
+        case DRM_IOCTL_GET_UNIQUE:            {
+            struct drm_unique* u=(struct drm_unique*)a;
+            if(!u) return -22;
+            const char uniq[]="pci:0000:00:02.0";
+            if(u->unique_len>0 && u->unique){ u32 n=u->unique_len; if(n>sizeof(uniq)) n=sizeof(uniq); for(u32 i=0;i<n;i++) u->unique[i]=uniq[i]; u->unique[n-1]='\0'; }
+            u->unique_len=sizeof(uniq);
+            return 0;
+        }
         case DRM_IOCTL_GET_MAGIC:             { if(a) ((struct drm_auth*)a)->magic=1; return 0; }
         case DRM_IOCTL_AUTH_MAGIC:            return 0;
         case DRM_IOCTL_IRQ_BUSID:             return 0;
-        case DRM_IOCTL_SET_CLIENT_CAP:        return 0;
+        case DRM_IOCTL_SET_CLIENT_CAP:        {
+            if(a){
+                struct drm_set_client_cap* c=(struct drm_set_client_cap*)a;
+                /* Accept common caps; ATOMIC/UNIVERSAL_PLANES/WRITEBACK_CONNECTORS are not fully supported but report success to allow probing. */
+                (void)c;
+            }
+            return 0;
+        }
         case DRM_IOCTL_GET_CAP:               return drm_uapi_get_cap((struct drm_get_cap*)a);
         case DRM_IOCTL_MODE_GETRESOURCES:     return drm_uapi_get_resources((struct drm_mode_card_res*)a);
         case DRM_IOCTL_MODE_GETCRTC:          return drm_uapi_get_crtc((struct drm_mode_crtc*)a);
         case DRM_IOCTL_MODE_SETCRTC:          return drm_uapi_set_crtc((struct drm_mode_crtc*)a);
         case DRM_IOCTL_MODE_GETENCODER:       return drm_uapi_get_encoder((struct drm_mode_get_encoder*)a);
         case DRM_IOCTL_MODE_GETCONNECTOR:     return drm_uapi_get_connector((struct drm_mode_get_connector*)a);
-        case DRM_IOCTL_MODE_GETFB:            return drm_uapi_get_fb((struct drm_mode_fb_cmd*)a);
+        case DRM_IOCTL_MODE_GETFB:            {
+            struct drm_mode_fb_cmd* f=(struct drm_mode_fb_cmd*)a;
+            if(!f) return -22;
+            u32 id=f->fb_id?f->fb_id:1;
+            drm_framebuffer_t* fb=NULL;
+            if(id==1) fb=&drm_dev.primary_fb;
+            else { int slot=(int)id-2; if(slot>=0&&slot<DRM_MAX_USER_FBS&&user_fb_used[slot]) fb=&user_fb_pool[slot]; }
+            if(!fb) return -22;
+            f->width=fb->width; f->height=fb->height; f->pitch=fb->pitch; f->bpp=fb->bpp; f->depth=24; f->handle=id;
+            return 0;
+        }
         case DRM_IOCTL_MODE_ADDFB:            return drm_uapi_add_fb((struct drm_mode_fb_cmd*)a);
         case DRM_IOCTL_MODE_ADDFB2:           return drm_uapi_add_fb2((struct drm_mode_fb_cmd2*)a);
         case DRM_IOCTL_MODE_GETFB2:           {
@@ -1343,6 +1440,19 @@ int drm_ioctl(unsigned int cmd, unsigned long arg) {
         case DRM_IOCTL_MODE_CURSOR2:         return 0;
         case DRM_IOCTL_SET_MASTER:
         case DRM_IOCTL_DROP_MASTER:          return 0;
+        /* Atomic/lease/syncobj stubs - report unsupported safely where appropriate */
+        case DRM_IOCTL_MODE_ATOMIC:           return -22; /* EINVAL: no atomic props/objs yet */
+        case DRM_IOCTL_MODE_CREATE_LEASE:
+        case DRM_IOCTL_MODE_LIST_LEASES:
+        case DRM_IOCTL_MODE_GET_LEASE:
+        case DRM_IOCTL_MODE_REVOKE_LEASE:     return -22;
+        case DRM_IOCTL_SYNCOBJ_CREATE:
+        case DRM_IOCTL_SYNCOBJ_DESTROY:
+        case DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD:
+        case DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE:
+        case DRM_IOCTL_SYNCOBJ_WAIT:
+        case DRM_IOCTL_SYNCOBJ_RESET:
+        case DRM_IOCTL_SYNCOBJ_SIGNAL:        return -22;
         default:                              return -25;
     }
 }

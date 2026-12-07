@@ -1,0 +1,12 @@
+#ifndef UTMS_VERSION_H
+#define UTMS_VERSION_H
+
+#define UTMS_VERSION_MAJOR 1
+#define UTMS_VERSION_MINOR 6
+#define UTMS_VERSION_PATCH 22
+#define UTMS_VERSION_SUFFIX ""
+#define UTMS_VERSION_STRING "1.6.22"
+#define UTMS_NAME "UTMS"
+#define UTMS_RELEASE "UTMS7"
+
+#endif

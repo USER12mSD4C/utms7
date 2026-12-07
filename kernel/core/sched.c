@@ -46,8 +46,8 @@ extern int shell_start_thread(void);
 extern u64* create_address_space(void);
 extern u64* copy_address_space(u64* src_pml4);
 extern void free_address_space(u64* pml4);
-extern u64 elf_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr);
-extern u64 binfmt_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr);
+extern u64 elf_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls);
+extern u64 binfmt_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls);
 extern int paging_map_for_process(u64* pml4, u64 phys_addr, u64 virt_addr, u64 flags);
 
 static process_t processes[MAX_PROCESSES] __attribute__((aligned(16)));
@@ -234,7 +234,7 @@ u64 sched_do_switch(struct interrupt_frame *frame) {
     }
     restore_fpu(next->fpu_context);
 
-    if (prev->fs_base != next->fs_base) {
+    if (prev->fs_base != next->fs_base || prev->cr3 != next->cr3) {
         u32 low = (u32)next->fs_base;
         u32 high = (u32)(next->fs_base >> 32);
         __asm__ volatile("wrmsr" : : "c"(0xC0000100), "a"(low), "d"(high));
@@ -551,6 +551,11 @@ void sched_irq_ack(int irq) {
     if (current) current->irq_pending = (u32)pending;
 }
 
+process_t* sched_find_by_pid(u32 pid){
+    for(int i=0;i<MAX_PROCESSES;i++) if(processes[i].state!=PROC_UNUSED && processes[i].pid==pid) return &processes[i];
+    return 0;
+}
+
 void sched_sleep(u32 ms) {
     if (!current || !sched_initialized) return;
 
@@ -592,17 +597,13 @@ void sched_exit(int code) {
     if (current->clear_child_tid) {
         u64 addr = (u64)current->clear_child_tid;
         if (addr >= 0x10000 && addr < 0x0000004000000000ULL) {
-            u64 old_cr3;
-            __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
-            if (old_cr3 != current->cr3) {
-                __asm__ volatile("mov %0, %%cr3" : : "r"(current->cr3) : "memory");
+            u64 phys = paging_virt_to_phys_for((u64*)current->cr3, addr);
+            if (phys) {
+                *(volatile int*)phys = 0;
+                sched_wakeup((void*)addr);
             }
-            *(int*)addr = 0;
-            if (old_cr3 != current->cr3) {
-                __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
-            }
-            sched_wakeup((void*)addr);
         }
+        current->clear_child_tid = NULL;
     }
 
     __asm__ volatile ("cli");
@@ -777,6 +778,9 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
     child->gs_base = parent->gs_base;
     child->sig_mask = parent->sig_mask;
     child->robust_list = parent->robust_list;
+    child->sigaltstack_sp = parent->sigaltstack_sp;
+    child->sigaltstack_size = parent->sigaltstack_size;
+    child->sigaltstack_flags = parent->sigaltstack_flags;
     memcpy(child->sig_handlers, parent->sig_handlers, sizeof(parent->sig_handlers));
     memcpy(child->sig_disp, parent->sig_disp, sizeof(parent->sig_disp));
 
@@ -824,7 +828,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
     u64 guard_phys = (u64)pmm_alloc_page();
     if (guard_phys) {
         memset((void*)guard_phys, 0, 4096);
-        paging_map_for_process((u64*)child->cr3, guard_phys, 0x0000004000000000ULL, PAGE_PRESENT | PAGE_USER);
+        paging_map_for_process((u64*)child->cr3, guard_phys, 0x0000004000000000ULL, PAGE_PRESENT | PAGE_USER | PAGE_NX);
     }
 
     sync_to(slot);
@@ -869,7 +873,7 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
     p->cr3 = (u64)pml4;
 
     u64 max_vaddr = 0;
-    u64 entry = binfmt_load(elf_data, elf_size, pml4, &max_vaddr);
+    u64 entry = binfmt_load(elf_data, elf_size, pml4, &max_vaddr, (void*)0);
     if (entry == 0) {
         free_address_space(pml4);
         p->state = PROC_UNUSED;
@@ -880,7 +884,8 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
     u64 interp_base = 0, interp_entry = 0; int has_interp = 0;
     char interp_path[256]; interp_path[0]=0;
     extern int elf_get_interp(u8 *data, u32 size, char *out, u32 outsz);
-    extern u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias);
+    typedef struct { u64 vaddr,filesz,memsz,align; int present; } _elf_tls_info_t;
+    extern u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias, void* out_tls);
     int gi = elf_get_interp(elf_data, elf_size, interp_path, sizeof(interp_path));
     if (gi == 0) {
         has_interp = 1;
@@ -895,7 +900,7 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
             if (ok!=0) { print("[init] interp missing\n"); free_address_space(pml4); p->state=PROC_UNUSED; sync_to(slot); __asm__ volatile("sti"); return -1; }
         }
         u64 imax=0; u64 ibias=0x20000000ULL;
-        interp_entry = elf_load_at(interp_data, interp_size, pml4, &imax, ibias);
+        interp_entry = elf_load_at(interp_data, interp_size, pml4, &imax, ibias, (void*)0);
         if (interp_entry==0) { kfree(interp_data); free_address_space(pml4); p->state=PROC_UNUSED; sync_to(slot); __asm__ volatile("sti"); return -1; }
         elf64_hdr_t* ih=(elf64_hdr_t*)interp_data; u64 imin=~0ULL;
         for(int ii=0;ii<ih->phnum;ii++){ elf64_phdr_t* iph=(elf64_phdr_t*)(interp_data+ih->phoff+ii*ih->phentsize); if(iph->type==PT_LOAD && iph->vaddr<imin) imin=iph->vaddr; }
@@ -920,7 +925,7 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
             return -1;
         }
         u64 virt = user_stack_top - (stack_pages - i) * 4096;
-        if (paging_map_for_process(pml4, phys, virt, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER) != 0) {
+        if (paging_map_for_process(pml4, phys, virt, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX) != 0) {
             pmm_free_page((void*)phys);
             free_address_space(pml4);
             p->state = PROC_UNUSED;
@@ -933,7 +938,7 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
     u64 guard_phys = (u64)pmm_alloc_page();
     if (guard_phys) {
         memset((void*)guard_phys, 0, 4096);
-        paging_map_for_process(pml4, guard_phys, user_stack_top, PAGE_PRESENT | PAGE_USER);
+        paging_map_for_process(pml4, guard_phys, user_stack_top, PAGE_PRESENT | PAGE_USER | PAGE_NX);
     }
     print("  [create] stack mapped\n");
 
@@ -1148,7 +1153,7 @@ int sched_fork(void *frame_ptr) {
     u32 slot = ws_slot_alloc(sched_state);
     if (slot == WS_NONE_C) {
         sched_irq_restore(irq_flags);
-        return -1;
+        return -12; /* no slot */
     }
     process_t* child = &processes[slot];
     memset(child, 0, sizeof(process_t));
@@ -1168,10 +1173,13 @@ int sched_fork(void *frame_ptr) {
     } else {
         u64* cas = copy_address_space((u64*)parent->cr3);
         if (!cas) {
+            extern u64 memory_free(void), memory_used(void);
+            extern void print(const char*); extern void printhex(u64);
+            print("[fork] cas fail free="); printhex(memory_free()); print(" used="); printhex(memory_used()); print("\n");
             child->state = PROC_UNUSED;
             sync_to(slot);
             sched_irq_restore(irq_flags);
-            return -1;
+            return -13; /* copy_address_space failed */
         }
         child->cr3 = (u64)cas;
     }
@@ -1196,16 +1204,22 @@ int sched_fork(void *frame_ptr) {
     child->gs_base = parent->gs_base;
     child->sig_mask = parent->sig_mask;
     child->robust_list = parent->robust_list;
+    child->sigaltstack_sp = parent->sigaltstack_sp;
+    child->sigaltstack_size = parent->sigaltstack_size;
+    child->sigaltstack_flags = parent->sigaltstack_flags;
     memcpy(child->sig_handlers, parent->sig_handlers, sizeof(parent->sig_handlers));
     memcpy(child->sig_disp, parent->sig_disp, sizeof(parent->sig_disp));
 
     child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
     if (!child->kstack) {
+        extern u64 memory_free(void), memory_used(void), memory_total(void);
+        extern void print(const char*); extern void printhex(u64);
+        print("[fork] kstack alloc fail free="); printhex(memory_free()); print(" used="); printhex(memory_used()); print(" total="); printhex(memory_total()); print("\n");
         if (child->cr3 != (u64)0x1000) free_address_space((u64*)child->cr3);
         child->state = PROC_UNUSED;
         sync_to(slot);
         sched_irq_restore(irq_flags);
-        return -1;
+        return -14; /* kstack alloc failed */
     }
 
     u64 stack_top = child->kstack + KERNEL_STACK_SIZE;
@@ -1235,7 +1249,7 @@ int sched_fork(void *frame_ptr) {
     child_frame->vector = 128;
     child_frame->rip = parent_frame->rcx;
     child_frame->cs = 0x2B;
-    child_frame->rflags = (parent_frame->r11 & 0x3FFFFULL) | 0x202ULL;
+    child_frame->rflags = ((parent_frame->r11 & 0x3FFFFULL) & ~0x100ULL) | 0x202ULL;
     child_frame->rsp = parent_frame->user_rsp;
     child_frame->ss = 0x23;
 
@@ -1246,7 +1260,7 @@ int sched_fork(void *frame_ptr) {
         u64 guard_phys = (u64)pmm_alloc_page();
         if (guard_phys) {
             memset((void*)guard_phys, 0, 4096);
-            paging_map_for_process((u64*)child->cr3, guard_phys, 0x0000004000000000ULL, PAGE_PRESENT | PAGE_USER);
+            paging_map_for_process((u64*)child->cr3, guard_phys, 0x0000004000000000ULL, PAGE_PRESENT | PAGE_USER | PAGE_NX);
         }
     }
 
@@ -1271,7 +1285,7 @@ void sched_wake_one(void *channel) {
 }
 
 
-int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child_tidptr, u64 tls, u64 parent_rip) {
+int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child_tidptr, u64 tls, u64 parent_rip, void* parent_frame_ptr) {
     if (!sched_initialized) return -1;
 
     sched_irqflags_t irq_flags = sched_irq_save();
@@ -1305,6 +1319,7 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
     int clone_settls = (flags & 0x00080000);
     int clone_child_cleartid = (flags & 0x00200000);
     int clone_parent_settid = (flags & 0x00100000);
+    int clone_child_settid = (flags & 0x01000000);
 
     if (clone_vm) {
         child->cr3 = parent->cr3;
@@ -1344,10 +1359,14 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
         child->fs_base = tls;
     }
 
-    if (clone_parent_settid && parent_tidptr && clone_vm) {
-        *(int*)parent_tidptr = child->pid;
+    if (clone_parent_settid && parent_tidptr) {
+        u64 pa = paging_virt_to_phys_for((u64*)parent->cr3, parent_tidptr);
+        if (pa) *(int*)pa = (int)child->pid;
     }
-
+    if (clone_child_settid && child_tidptr) {
+        u64 ca = paging_virt_to_phys_for((u64*)child->cr3, child_tidptr);
+        if (ca) *(int*)ca = (int)child->pid;
+    }
     if (clone_child_cleartid) {
         child->clear_child_tid = (int*)child_tidptr;
     }
@@ -1365,16 +1384,20 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
     child->kstack_top = stack_top - sizeof(struct interrupt_frame);
 
     struct interrupt_frame *frame = (struct interrupt_frame *)child->kstack_top;
-    memset(frame, 0, sizeof(*frame));
+    struct interrupt_frame *pf = (struct interrupt_frame*)parent_frame_ptr;
+    if (pf) memcpy(frame, pf, sizeof(*frame));
+    else memset(frame, 0, sizeof(*frame));
 
     frame->error_code = 0;
     frame->vector = 128;
-    frame->rip = child->user_rip;
+    frame->rip = parent_rip;
     frame->cs = 0x2B;
-    frame->rflags = 0x202;
+    frame->rflags = pf ? (((pf->r11 & 0x3FFFFULL) & ~0x100ULL) | 0x202ULL) : 0x202;
     frame->rsp = child->user_rsp;
     frame->ss = 0x23;
     frame->rax = 0;
+    frame->rcx = 0;
+    frame->r11 = 0;
 
     sync_to(slot);
     ws_enqueue_ready(sched_state, slot);

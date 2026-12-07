@@ -5,23 +5,18 @@ sc.false
 // 0 means unsupported; the C ioctl wrapper turns that into -EINVAL.
 
 fn drm_cap_value(u64 cap) -> u64 {
-    if (cap == 1) {
-        return(1);
-    }
-    if (cap == 4) {
-        return(1);
-    }
-    if (cap == 5) {
-        return(1);
-    }
-    if (cap == 6) {
-        return(1);
-    }
-    if (cap == 8) {
-        return(64);
-    }
-    if (cap == 9) {
-        return(64);
-    }
+    if (cap == 1) { return(1); }
+    if (cap == 2) { return(0); }
+    if (cap == 3) { return(64); }
+    if (cap == 4) { return(0); }
+    if (cap == 5) { return(3); }
+    if (cap == 6) { return(1); }
+    if (cap == 7) { return(0); }
+    if (cap == 8) { return(0); }
+    if (cap == 9) { return(0); }
+    if (cap == 0x10) { return(0); }
+    if (cap == 0x12) { return(1); }
+    if (cap == 0x13) { return(1); }
+    if (cap == 0x14) { return(0); }
     return(0);
 }

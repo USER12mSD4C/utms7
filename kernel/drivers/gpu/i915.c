@@ -109,8 +109,12 @@ static inline u32 i915_read32(u32 reg) {
 }
 
 static inline void i915_write32(u32 reg, u32 val) {
-    /* Stage 0/1 safety: no MMIO writes unless programming explicitly enabled. */
     if (!sc.programming_enabled || !sc.mmio_mapped || !sc.mmio_virt) return;
+    *(volatile u32*)((u64)sc.mmio_virt + reg) = val;
+}
+
+static inline void i915_write32_force(u32 reg, u32 val) {
+    if (!sc.mmio_mapped || !sc.mmio_virt) return;
     *(volatile u32*)((u64)sc.mmio_virt + reg) = val;
 }
 
@@ -361,8 +365,19 @@ static u32 i915_pipe_vactive(void) {
 
 int i915_bios_pipe_size(u32* out_width, u32* out_height) {
     if (!sc.mmio_mapped) return -1;
-    if (out_width) *out_width = i915_pipe_hactive();
-    if (out_height) *out_height = i915_pipe_vactive();
+    u32 w = i915_pipe_hactive();
+    u32 h = i915_pipe_vactive();
+    /* If panel fitter is enabled, its window size is the actual visible output. */
+    u32 pfit_ctl = sc.snapshot_valid ? sc.snap.pfit_control : i915_read32(0x68080); /* PFA_CTL */
+    if (pfit_ctl & (1u << 31)) {
+        u32 pfit_win = i915_read32(0x68074); /* PFA_WIN_SZ: high=width, low=height */
+        u32 pw = (pfit_win >> 16) & 0x1FFFu;
+        u32 ph = pfit_win & 0x1FFFu;
+        if (pw >= 320 && pw <= 4096) w = pw;
+        if (ph >= 200 && ph <= 4096) h = ph;
+    }
+    if (out_width) *out_width = w;
+    if (out_height) *out_height = h;
     return 0;
 }
 
@@ -387,12 +402,46 @@ int i915_bios_fb_enable(u64 fb_phys, u64 fb_size, u32 pitch, u32 bpp,
     return 0;
 }
 
+static int i915_experimental_modeset_enabled(void) {
+#ifdef CONFIG_I915_HW_BRINGUP
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
                  u32 bpp, u32 pitch) {
-    (void)fb_phys; (void)fb_size; (void)mode; (void)bpp; (void)pitch;
-    /* Stage 0/1 safety: no MMIO/GGTT programming on Gen6 by default. */
-    if (!sc.programming_enabled) return -1;
-    return -1;
+    (void)mode; (void)bpp;
+    if (!sc.detected || !sc.mmio_mapped) return -1;
+    if (!i915_experimental_modeset_enabled()) return -1;
+
+    /* Conservative BIOS-mode scanout swap: keep existing pipe/timing, only
+     * bind the framebuffer into GGTT and update plane surface/stride.
+     * This is the lowest-risk path for T420/Gen6 bringup. Full modeset is
+     * intentionally not attempted here. */
+    if (!sc.gtt_virt) i915_setup_gtt();
+    if (!sc.gtt_virt) return -1;
+
+    u32 stride = pitch;
+    if (stride == 0) stride = 4096;
+    stride = (stride + 63u) & ~63u;
+    if (stride > 16384u) return -1;
+
+    u32 gtt_offset = 0;
+    i915_gtt_bind(fb_phys, fb_size, gtt_offset);
+
+    sc.programming_enabled = 1;
+    i915_write32_force(DSPASTRIDE, stride);
+    i915_write32_force(0x70184, 0); /* DSPALINOFF */
+    i915_write32_force(0x701A4, 0); /* DSPATILEOFF */
+    i915_write32_force(DSPASURF, gtt_offset);
+    (void)i915_read32(DSPASURF); /* posting read */
+    __asm__ volatile("mfence" ::: "memory");
+    sc.programming_enabled = 0;
+
+    print("i915: experimental BIOS scanout swap applied\n");
+    return 0;
 }
 
 u64 i915_gem_phys(u64 handle) {

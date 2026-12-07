@@ -105,6 +105,33 @@ void irq_mask(int irq) {
     outb(port, value);
 }
 
+static char last_fault_buf[1024];
+static int last_fault_len = 0;
+int last_fault_get(char *out, int max) {
+    if (!out || max <= 0) return 0;
+    int n = last_fault_len;
+    if (n >= max) n = max - 1;
+    for (int i = 0; i < n; i++) out[i] = last_fault_buf[i];
+    out[n] = 0;
+    return n;
+}
+u64* g_fault_regs = 0;
+static void last_fault_append(const char *s) {
+    while (*s && last_fault_len < (int)sizeof(last_fault_buf) - 1) last_fault_buf[last_fault_len++] = *s++;
+    last_fault_buf[last_fault_len] = 0;
+}
+static void last_fault_hex(u64 v) {
+    char tmp[20]; int n = 0;
+    for (int i = 15; i >= 0; i--) { u8 d = (v >> (i*4)) & 0xF; tmp[n++] = d < 10 ? '0'+d : 'a'+d-10; }
+    tmp[n] = 0; last_fault_append("0x"); last_fault_append(tmp);
+}
+static void last_fault_num(long v) {
+    char tmp[24]; int i=0; int neg=v<0; unsigned long uv=neg?(unsigned long)-v:(unsigned long)v;
+    if (uv==0) tmp[i++]='0'; else while(uv){ tmp[i++]= '0'+(uv%10); uv/=10; }
+    if (neg) tmp[i++]='-';
+    for(int j=i-1;j>=0;j--){ char c[2]={tmp[j],0}; last_fault_append(c); }
+}
+
 void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 rsp) {
     __asm__ volatile ("cli");
 
@@ -116,14 +143,34 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
         }
     }
 
+    last_fault_len = 0; last_fault_buf[0] = 0;
+    process_t* _cp = sched_current();
+    last_fault_append("FAULT pid="); last_fault_num(_cp?_cp->pid:-1);
+    last_fault_append(" name="); last_fault_append((_cp&&_cp->name[0])?_cp->name:"?");
+    last_fault_append(" vec="); last_fault_num(num);
+    last_fault_append(" err="); last_fault_hex((u64)error_code);
+    last_fault_append(" cr2="); last_fault_hex(cr2);
+    last_fault_append(" rip="); last_fault_hex(rip);
+    last_fault_append(" rsp="); last_fault_hex(rsp);
+    last_fault_append(" cs="); last_fault_hex(cs);
+    if (_cp) { last_fault_append(" fs="); last_fault_hex(_cp->fs_base); last_fault_append(" gs="); last_fault_hex(_cp->gs_base); }
+    last_fault_append("\n");
+
     if ((cs & 3) == 0 || sched_get_pid() <= 1) {
         process_t* kcp=sched_current();
         if (kcp && kcp->user_rsp && (cs & 3) == 0 && (num == 6 || num == 13 || num == 14)) {
-            /* likely user-mode fault delivered on kernel stack/cs; kill process */
+            u64 cr2v = cr2;
+            int user_cr2 = (num == 14) ? (cr2v < 0x0000800000000000ULL) : 1;
+            if (!(num == 14 && !user_cr2)) {
             print("KUSER FAULT pid="); printnum(kcp->pid); print(" name="); print(kcp->name);
-            print(" v="); printnum(num); print(" rip="); printhex(rip); print("\n");
+            print(" v="); printnum(num); print(" err="); printhex((u64)error_code);
+            print(" cr2="); printhex(cr2); print(" rip="); printhex(rip); print(" rsp="); printhex(rsp);
+            print(" cr3="); u64 _cr3; __asm__ volatile("mov %%cr3,%0":"=r"(_cr3)); printhex(_cr3);
+            print("\n");
+            last_fault_append("KUSER\n");
             sched_exit(128 + (num==14?11: (num==13?11:4)));
             return;
+            }
         }
         print("FAULT v="); printnum(num);
         print(" err="); printhex((u64)error_code);
@@ -140,7 +187,6 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
 
     print("USER FAULT: pid=");
     printnum(sched_get_pid());
-    process_t* _cp=sched_current();
     if(_cp){ print(" name="); print(_cp->name); }
     print(" vector=");
     printnum(num);
@@ -156,15 +202,53 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
     /* dump saved regs from stack: isr pushes error,num, then pushes r15..rax, then calls handler(error,num,cr2,rip,cs,rsp) */
 
 
+    static u32 last_fault_pid = 0; static u64 last_fault_rip = 0; static int last_fault_count = 0;
     if ((cs&3)==3) {
         process_t* cp=sched_current();
+        u32 fpid = cp ? cp->pid : 0;
+        if (fpid == last_fault_pid && rip == last_fault_rip) {
+            last_fault_count++;
+            if (last_fault_count > 1) { sched_exit(-1); while(1) __asm__ volatile("cli;hlt"); }
+        } else { last_fault_pid = fpid; last_fault_rip = rip; last_fault_count = 1; }
         u64 cr3; __asm__ volatile("mov %%cr3,%0":"=r"(cr3));
         print(" cr3="); printhex(cr3);
-        if (cp) { print(" pcr3="); printhex(cp->cr3); }
+        if (cp) { print(" pcr3="); printhex(cp->cr3); print(" fs="); printhex(cp->fs_base); print(" gs="); printhex(cp->gs_base); }
         print("\n");
+        if (g_fault_regs && ((cs&3)==3)) {
+            static const char* const rn[15] = {"rax","rbx","rcx","rdx","rsi","rdi","rbp","r8","r9","r10","r11","r12","r13","r14","r15"};
+            print(" regs:");
+            for (int ri=0; ri<15; ri++) { print(" "); print(rn[ri]); print("="); printhex(g_fault_regs[ri]); }
+            print("\n");
+        }
+        if (cp && cp->fs_base >= 0x1000 && cp->fs_base < 0x0000800000000000ULL) {
+            u32 mlo, mhi; __asm__ volatile("rdmsr" : "=a"(mlo), "=d"(mhi) : "c"(0xC0000100));
+            u64 msr_fs = ((u64)mhi << 32) | mlo;
+            u64* tls=(u64*)(cp->fs_base - 16);
+            print(" fs_msr="); printhex(msr_fs); print("\n");
+            print(" tls@fs-16:");
+            for (int ti=0; ti<12; ti++) { print(" "); printhex(tls[ti]); }
+            print("\n");
+            print("\n");
+        }
         u64 pcr3 = cp ? cp->cr3 : cr3;
         u64 old; __asm__ volatile("mov %%cr3,%0":"=r"(old));
         if (old != pcr3) __asm__ volatile("mov %0,%%cr3"::"r"(pcr3):"memory");
+        /* Dump stack words around RSP and RIP for diagnosis */
+        if (rsp >= 0x1000 && rsp < 0x0000800000000000ULL) {
+            print(" stk@rsp-8:");
+            u64* sm = (u64*)((rsp & ~7ULL) - 8*8);
+            for (int si=0; si<8; si++) { print(" "); printhex(sm[si]); }
+            print("\n stk@rsp:");
+            u64* sp = (u64*)(rsp & ~7ULL);
+            for (int si=0; si<32; si++) { print(" "); printhex(sp[si]); }
+            print("\n");
+        }
+        if (rip >= 0x1000 && rip < 0x0000800000000000ULL && (rip < rsp-128 || rip > rsp+256)) {
+            print(" stk@rip:");
+            u64* rp = (u64*)(rip & ~7ULL);
+            for (int si=-4; si<12; si++) { print(" "); printhex(rp[si]); }
+            print("\n");
+        }
         u64 va=rip; u64* pml4=(u64*)(pcr3&~0xFFFULL);
         u64 i4=(va>>39)&0x1FF,i3=(va>>30)&0x1FF,i2=(va>>21)&0x1FF,i1=(va>>12)&0x1FF;
         print(" pte=");
@@ -176,19 +260,17 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
                 else printhex(pd[i2]);
             }
         }
+        /* also dump PTEs for rsp and nearby */
+        u64 vr=rsp, i4r=(vr>>39)&0x1FF,i3r=(vr>>30)&0x1FF,i2r=(vr>>21)&0x1FF,i1r=(vr>>12)&0x1FF;
+        print(" pte_rsp=");
+        if (pml4[i4r]&1){ u64* pdpt=(u64*)(pml4[i4r]&~0xFFFULL); if(pdpt[i3r]&1){ u64* pd=(u64*)(pdpt[i3r]&~0xFFFULL); if(pd[i2r]&1&&!(pd[i2r]&0x80)){u64* pt=(u64*)(pd[i2r]&~0xFFFULL); printhex(pt[i1r]);} else printhex(pd[i2r]); }}}
         print("\n ripb=");
         u8* rb=(u8*)rip; for(int i=0;i<16;i++){ printhex(rb[i]); print(" "); }
         print("\n");
-        if (old != pcr3) __asm__ volatile("mov %0,%%cr3"::"r"(old):"memory");
+        extern void syscall_dump_ring(void);
+        syscall_dump_ring();
+        /* cr3 restore omitted: exiting */
     }
-    print_setcolor(0x07, 0);
-
-    sched_exit(-1);
-
-    while (1) {
-        __asm__ volatile ("cli; hlt");
-    }
-}
 
 static void irq0_handler_c(void) {}
 

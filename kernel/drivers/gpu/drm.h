@@ -416,6 +416,7 @@ struct drm_mode_cursor2 { u32 flags; u32 crtc_id; u32 x; u32 y; u32 width; u32 h
 #define DRM_IOCTL_GEM_CREATE            DRM_IOWR(0x10, struct drm_gem_create)
 #define DRM_IOCTL_GEM_MMAP              DRM_IOWR(0x11, struct drm_gem_mmap)
 #define DRM_IOCTL_VERSION               DRM_IOWR(0x00, struct drm_version)
+struct drm_unique { u64 unique_len; char* unique; };
 #define DRM_IOCTL_GET_UNIQUE            DRM_IOWR(0x01, struct drm_version)
 #define DRM_IOCTL_GET_MAGIC             DRM_IOR (0x02, struct drm_auth)
 #define DRM_IOCTL_IRQ_BUSID             DRM_IOWR(0x03, struct drm_version)
@@ -471,5 +472,29 @@ extern u32 drm_dirty_y1;
 void drm_flush_sync(void);
 void drm_flush_if_dirty(void);
 int drm_get_diag(char *out, int max);
+
+/* Atomic / syncobj / lease stubs (compat) */
+#define DRM_IOCTL_MODE_ATOMIC           DRM_IOWR(0xBC, struct drm_mode_atomic)
+struct drm_mode_atomic { u32 flags; u32 count_objs; u64 objs_ptr; u64 count_props_ptr; u64 props_ptr; u64 prop_values_ptr; u64 reserved; u64 user_data; };
+#define DRM_IOCTL_SYNCOBJ_CREATE        DRM_IOWR(0xBF, struct drm_syncobj_create)
+#define DRM_IOCTL_SYNCOBJ_DESTROY       DRM_IOWR(0xC0, struct drm_syncobj_destroy)
+#define DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD  DRM_IOWR(0xC1, struct drm_syncobj_handle)
+#define DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE  DRM_IOWR(0xC2, struct drm_syncobj_handle)
+#define DRM_IOCTL_SYNCOBJ_WAIT          DRM_IOWR(0xC3, struct drm_syncobj_wait)
+#define DRM_IOCTL_SYNCOBJ_RESET         DRM_IOWR(0xC4, struct drm_syncobj_array)
+#define DRM_IOCTL_SYNCOBJ_SIGNAL        DRM_IOWR(0xC5, struct drm_syncobj_array)
+struct drm_syncobj_create { u32 handle; u32 flags; };
+struct drm_syncobj_destroy { u32 handle; u32 pad; };
+struct drm_syncobj_handle { u32 handle; u32 flags; i32 fd; u32 pad; };
+struct drm_syncobj_wait { u64 handles; i64 timeout_nsec; u32 count_handles; u32 flags; u32 first_signaled; u32 pad; };
+struct drm_syncobj_array { u64 handles; u32 count_handles; u32 pad; };
+#define DRM_IOCTL_MODE_CREATE_LEASE     DRM_IOWR(0xC6, struct drm_mode_create_lease)
+#define DRM_IOCTL_MODE_LIST_LEASES      DRM_IOWR(0xC7, struct drm_mode_list_lessees)
+#define DRM_IOCTL_MODE_GET_LEASE        DRM_IOWR(0xC8, struct drm_mode_get_lease)
+#define DRM_IOCTL_MODE_REVOKE_LEASE     DRM_IOWR(0xC9, struct drm_mode_revoke_lease)
+struct drm_mode_create_lease { u64 object_ids; u32 object_count; u32 flags; u32 lessee_id; u32 fd; };
+struct drm_mode_list_lessees { u32 count_lessees; u32 pad; u64 lessees_ptr; };
+struct drm_mode_get_lease { u32 count_objects; u32 pad; u64 objects_ptr; };
+struct drm_mode_revoke_lease { u32 lessee_id; };
 
 #endif

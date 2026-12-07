@@ -11,6 +11,7 @@
 #define PT_DYNAMIC 2
 #define PT_INTERP  3
 #define PT_PHDR    6
+#define PT_TLS     7
 
 #define AT_NULL    0
 #define AT_PHDR    3
@@ -78,6 +79,15 @@ typedef struct {
 } __attribute__((packed)) elf64_phdr_t;
 
 typedef struct {
+    u64 vaddr;
+    u64 filesz;
+    u64 memsz;
+    u64 align;
+    int present;
+} elf_tls_info_t;
+
+
+typedef struct {
     u32 sh_name;
     u32 sh_type;
     u64 sh_flags;
@@ -105,8 +115,8 @@ typedef struct {
     i64 r_addend;
 } __attribute__((packed)) elf64_rela_t;
 
-u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias);
-u64 elf_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr);
+u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias, void* out_tls);
+u64 elf_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls);
 int elf_get_interp(u8 *data, u32 size, char *out, u32 outsz);
 int elf_load_current(u8 *data, u32 size, process_t *p);
 

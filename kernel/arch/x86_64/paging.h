@@ -10,6 +10,8 @@
 #define PAGE_HUGE       (1ULL << 7)
 #define PAGE_ZRAM       (1ULL << 9)  /* software: non-present page stored in zram */
 #define PAGE_ZRAMABLE   (1ULL << 10) /* software: present anonymous page eligible for zram */
+#define PAGE_NX         (1ULL << 63) /* no-execute, requires EFER.NXE */
+#define PTE_ADDR_MASK   0x000FFFFFFFFFF000ULL /* physical address bits in a PTE (clears NX/software bits) */
 
 #define ZRAM_PTE_SLOT(pte) (((pte) >> 12) & 0xFFFFFFFFFULL)
 
@@ -25,6 +27,7 @@ void free_address_space(u64* pml4);
 int paging_map_for_process(u64* pml4, u64 phys_addr, u64 virt_addr, u64 flags);
 int paging_map_huge_for_process(u64* pml4, u64 phys_addr, u64 virt_addr, u64 flags);
 u64* copy_address_space(u64* src_pml4);
+u64 paging_virt_to_phys_for(u64* pml4_ptr, u64 virt_addr);
 int paging_unmap_for_process(u64* pml4, u64 virt_addr);
 void paging_free_user_range(u64* pml4, u64 virt, u64 pages);
 int paging_zram_reclaim_process(u64* pml4, u64 max_pages);

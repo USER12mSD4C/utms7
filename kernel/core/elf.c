@@ -58,9 +58,20 @@ int elf_get_interp(u8 *data, u32 size, char *out, u32 outsz) {
     return -1;
 }
 
-u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias) {
+u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias, void* out_tls_ptr) {
+    elf_tls_info_t* out_tls = (elf_tls_info_t*)out_tls_ptr;
+    if (out_tls) { out_tls->present = 0; out_tls->vaddr = 0; out_tls->filesz = 0; out_tls->memsz = 0; out_tls->align = 1; }
     elf64_hdr_t *hdr = (elf64_hdr_t*)data;
-    if (elf_check_header(hdr) != 0) { print("[elf] bad header\n"); return 0; }
+    if (elf_check_header(hdr) != 0) {
+        print("[elf] bad header magic="); printhex(*(u32*)hdr->ident);
+        print(" class="); printhex(hdr->ident[4]);
+        print(" data="); printhex(hdr->ident[5]);
+        print(" type="); printhex(hdr->type);
+        print(" machine="); printhex(hdr->machine);
+        print(" size="); printhex(size);
+        print("\n");
+        return 0;
+    }
     u64 min_vaddr = 0xFFFFFFFFFFFFFFFFULL;
     for (int i = 0; i < hdr->phnum; i++) {
         elf64_phdr_t *ph = (elf64_phdr_t*)(data + hdr->phoff + i * hdr->phentsize);
@@ -80,6 +91,14 @@ u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias
                 memcpy(interp, data + ph->offset, n);
                 interp[n] = 0;
             }
+            continue;
+        }
+        if (ph->type == PT_TLS && out_tls) {
+            out_tls->present = 1;
+            out_tls->vaddr = ph->vaddr + base;
+            out_tls->filesz = ph->filesz;
+            out_tls->memsz = ph->memsz;
+            out_tls->align = ph->align ? ph->align : 1;
             continue;
         }
         if (ph->type != PT_LOAD) continue;
@@ -123,7 +142,9 @@ u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias
                 memcpy((void*)(phys + dest_off), data + file_off, copy_size);
             }
 
-            u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE | PAGE_ZRAMABLE;
+            u64 flags = PAGE_PRESENT | PAGE_USER;
+            if (ph->flags & PF_W) flags |= PAGE_WRITABLE;
+            if (!(ph->flags & PF_X)) flags |= PAGE_NX;
             if (paging_map_for_process(pml4, phys, virt, flags) != 0) {
                 pmm_free_page((void*)phys);
                 print("[elf] map fail\n");
@@ -136,9 +157,19 @@ u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias
     return hdr->entry + base;
 }
 
-u64 elf_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr) {
+u64 elf_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls_ptr) {
+    elf_tls_info_t* out_tls = (elf_tls_info_t*)out_tls_ptr;
     elf64_hdr_t *hdr = (elf64_hdr_t*)data;
-    if (elf_check_header(hdr) != 0) { print("[elf] bad header\n"); return 0; }
+    if (elf_check_header(hdr) != 0) {
+        print("[elf] bad header magic="); printhex(*(u32*)hdr->ident);
+        print(" class="); printhex(hdr->ident[4]);
+        print(" data="); printhex(hdr->ident[5]);
+        print(" type="); printhex(hdr->type);
+        print(" machine="); printhex(hdr->machine);
+        print(" size="); printhex(size);
+        print("\n");
+        return 0;
+    }
     u64 min_vaddr = 0xFFFFFFFFFFFFFFFFULL;
     for (int i = 0; i < hdr->phnum; i++) {
         elf64_phdr_t *ph = (elf64_phdr_t*)(data + hdr->phoff + i * hdr->phentsize);
@@ -146,7 +177,7 @@ u64 elf_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr) {
     }
     if (min_vaddr == 0xFFFFFFFFFFFFFFFFULL) min_vaddr = 0;
     u64 bias = (hdr->type == ET_EXEC) ? 0 : (0x40000000ULL - min_vaddr);
-    return elf_load_at(data, size, pml4, out_max_vaddr, bias ? 0x40000000ULL : 0);
+    return elf_load_at(data, size, pml4, out_max_vaddr, bias ? 0x40000000ULL : 0, out_tls_ptr);
 }
 
 int elf_load_current(u8 *data, u32 size, process_t *p) {
@@ -163,7 +194,7 @@ int elf_load_current(u8 *data, u32 size, process_t *p) {
     if (!pml4) return -1;
 
     u64 max_vaddr = 0;
-    u64 entry = elf_load(data, size, pml4, &max_vaddr);
+    u64 entry = elf_load(data, size, pml4, &max_vaddr, NULL);
     if (entry == 0) {
         free_address_space(pml4);
         return -1;
@@ -179,7 +210,7 @@ int elf_load_current(u8 *data, u32 size, process_t *p) {
             return -1;
         }
         u64 virt = user_stack_top - (stack_pages - i) * 4096;
-        if (paging_map_for_process(pml4, phys, virt, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_ZRAMABLE) != 0) {
+        if (paging_map_for_process(pml4, phys, virt, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX | PAGE_ZRAMABLE) != 0) {
             pmm_free_page((void*)phys);
             free_address_space(pml4);
             return -1;

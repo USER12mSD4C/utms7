@@ -32,3 +32,4 @@ build/
 /tests/linux/ld-linux.so.2
 /tests/linux/libc.so.6
 /tests/linux/*.bin
+/tests/linux/libgcc_s.so.1

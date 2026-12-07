@@ -39,6 +39,10 @@ OPTIONS = [
     ("Debug/Diag", None, None, None),
     ("CONFIG_I915_DIAG", "i915/DRM diag (/dev/i915_diag, /proc/i915_diag)", "bool", "y"),
     ("CONFIG_SERIAL_LOG", "Serial port logging", "bool", "y"),
+    ("Hardware bringup", None, None, None),
+    ("CONFIG_I915_MMIO_READONLY", "i915 MMIO read-only snapshot (safe probe)", "bool", "y"),
+    ("CONFIG_I915_HW_BRINGUP", "i915 hardware bringup (BIOS scanout swap)", "bool", "n"),
+    ("CONFIG_AMDGPU_HW_BRINGUP", "amdgpu hardware bringup (risky)", "bool", "n"),
 ]
 
 def load_config():

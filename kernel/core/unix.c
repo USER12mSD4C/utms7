@@ -176,7 +176,7 @@ int unix_send(int fd, const void *buf, int len) {
         if (to_copy > space) to_copy = space;
 
         for (int i = 0; i < to_copy; i++) {
-            int idx = (peer->write_pos + peer->write_len) % UNIX_BUF_SIZE;
+            int idx = (peer->write_pos + peer->write_len + i) % UNIX_BUF_SIZE;
             peer->write_buf[idx] = data[written + i];
         }
         peer->write_len += to_copy;

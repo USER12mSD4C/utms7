@@ -151,6 +151,7 @@ void kfree(void* ptr) {
 
 u64 memory_used(void) { return used_memory; }
 u64 memory_free(void) { return total_memory - used_memory; }
+u64 memory_total(void) { return total_memory; }
 
 #define PMM_PAGE_SIZE 4096
 

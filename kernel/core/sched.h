@@ -69,6 +69,9 @@ typedef struct process {
     u64 robust_list;          /* set_robust_list pointer */
     u64 sig_handlers[64];     /* rt_sigaction handlers (0 = default) */
     u64 sig_mask;             /* rt_sigprocmask current mask */
+    u64 sigaltstack_sp;
+    u64 sigaltstack_size;
+    u32 sigaltstack_flags;
 } process_t;
 
 struct interrupt_frame {
@@ -127,7 +130,7 @@ void sched_wakeup_irq(void* channel);
 int sched_fork(void* frame);
 void sched_wake_irq(int irq);
 int sched_clone(u64 user_rip, u64 user_rsp);
-int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child_tidptr, u64 tls, u64 parent_rip);
+int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child_tidptr, u64 tls, u64 parent_rip, void* parent_frame);
 extern volatile int sched_need_resched;
 u64 sched_do_switch(struct interrupt_frame* frame);
 void sched_block_on(void* channel);
@@ -142,5 +145,6 @@ int sched_set_priority(int pid, u32 prio);
 void sched_irq_register(int irq);
 int sched_irq_pending(int irq);
 void sched_irq_ack(int irq);
+process_t* sched_find_by_pid(u32 pid);
 u64 sched_current_cr3(void);
 #endif

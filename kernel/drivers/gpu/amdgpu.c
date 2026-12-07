@@ -104,6 +104,14 @@ static const char *amdgpu_asic_name(u32 kind) {
 int amdgpu_present(void) { return g_adev.attached != 0; }
 const amdgpu_device_t *amdgpu_get_device(void) { return g_adev.attached ? &g_adev : NULL; }
 
+static int amdgpu_experimental_enabled(void) {
+#ifdef CONFIG_AMDGPU_HW_BRINGUP
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 void amdgpu_dump_info(void) {
     if (!g_adev.attached) { print("amdgpu: not attached\n"); return; }
     print("amdgpu: did=0x"); printhex(g_adev.did);

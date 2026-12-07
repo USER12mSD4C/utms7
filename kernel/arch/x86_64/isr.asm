@@ -7,6 +7,7 @@ extern irq_handler_dispatch
 extern sched_need_resched
 extern sched_do_switch
 extern current
+extern g_fault_regs
 
 ; === МАКРОСЫ ===
 
@@ -73,6 +74,7 @@ mov rdx, cr2
 mov rcx, [rsp + 136]
 mov r8, [rsp + 144]
 mov r9, [rsp + 160]
+mov [rel g_fault_regs], rsp
 call exception_handler_c
 RESTORE_REGS
 add rsp, 16

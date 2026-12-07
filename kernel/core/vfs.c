@@ -15,21 +15,54 @@ static vfs_node_t* root_node = NULL;
 static int vfs_ready = 0;
 extern const char* fs_get_current_dir(void);
 
+static char* normalize_path(const char* in, char* buf, u32 buf_size) {
+    if (!in || !buf || buf_size < 2) return NULL;
+    /* build absolute normalized path, handling . and .. and duplicate slashes */
+    char tmp[1024];
+    strncpy(tmp, in, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = 0;
+    const char* parts[128];
+    int np = 0;
+    char* p = tmp;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        char* comp = p;
+        while (*p && *p != '/') p++;
+        if (*p) { *p = 0; p++; }
+        if (strcmp(comp, ".") == 0) continue;
+        if (strcmp(comp, "..") == 0) { if (np > 0) np--; continue; }
+        if (np < 128) parts[np++] = comp;
+    }
+    u32 pos = 0;
+    buf[0] = '/'; buf[1] = 0; pos = 1;
+    if (np == 0) { buf[0] = '/'; buf[1] = 0; return buf; }
+    pos = 0;
+    for (int i = 0; i < np; i++) {
+        u32 l = strlen(parts[i]);
+        if (pos + 1 + l + 1 > buf_size) return NULL;
+        buf[pos++] = '/';
+        memcpy(buf + pos, parts[i], l);
+        pos += l;
+        buf[pos] = 0;
+    }
+    if (pos == 0) { buf[0] = '/'; buf[1] = 0; }
+    return buf;
+}
+
 static char* make_absolute_path(const char* path, char* buf, u32 buf_size) {
     if (!path || !buf || buf_size == 0) return NULL;
+    char combined[1024];
     if (path[0] == '/') {
-        strncpy(buf, path, buf_size - 1);
-        buf[buf_size - 1] = '\0';
-        return buf;
-    }
-    const char* cwd = fs_get_current_dir();
-    if (!cwd || cwd[0] == '\0') cwd = "/";
-    if (strcmp(cwd, "/") == 0) {
-        snprintf(buf, buf_size, "/%s", path);
+        strncpy(combined, path, sizeof(combined) - 1);
+        combined[sizeof(combined) - 1] = '\0';
     } else {
-        snprintf(buf, buf_size, "%s/%s", cwd, path);
+        const char* cwd = fs_get_current_dir();
+        if (!cwd || cwd[0] == '\0') cwd = "/";
+        if (strcmp(cwd, "/") == 0) snprintf(combined, sizeof(combined), "/%s", path);
+        else snprintf(combined, sizeof(combined), "%s/%s", cwd, path);
     }
-    return buf;
+    return normalize_path(combined, buf, buf_size);
 }
 
 static vfs_fs_ops_t ramfs_ops;
@@ -174,6 +207,18 @@ static int ramfs_write(vfs_node_t* node, const void* buf, u64 size, u64 offset) 
     if (!node || node->type != VFS_FILE || !buf) return -1;
     if (size == 0) return 0;
     u64 end = offset + size;
+    if (node->data_external) {
+        /* copy-on-write: external module data must not be modified in place */
+        u64 new_cap = end > node->size ? end : node->size;
+        if (new_cap < 4096) new_cap = 4096;
+        u8* nd = kmalloc(new_cap);
+        if (!nd) return -1;
+        memset(nd, 0, new_cap);
+        if (node->data && node->size > 0) memcpy(nd, node->data, node->size);
+        node->data = nd;
+        node->capacity = new_cap;
+        node->data_external = 0;
+    }
     if (end > node->capacity) {
         u64 new_cap = node->capacity ? node->capacity : 4096;
         while (new_cap < end) new_cap *= 2;
@@ -247,7 +292,7 @@ static void ramfs_free_node(vfs_node_t* node) {
         ramfs_free_node(c);
         c = next;
     }
-    if (node->data) kfree(node->data);
+    if (node->data && !node->data_external) kfree(node->data);
     kfree(node);
 }
 
@@ -615,37 +660,65 @@ int vfs_format(const char* fstype, const char* dev) {
 
 vfs_node_t* vfs_open(const char* path, int flags, int mode) {
     char abs_path[1024];
-    const char* resolved = make_absolute_path(path, abs_path, sizeof(abs_path));
-    if (!resolved) return NULL;
-    vfs_node_t* node = vfs_resolve_path(resolved);
-    if (node) {
-        if ((flags & 0x200) && node->type == VFS_FILE) {
-            if (node->fs && node->fs->truncate) {
-                node->fs->truncate(node, 0);
-            } else if (node->fs == &ramfs_ops) {
-                node->size = 0;
-            } else if (node->fs && node->fs->write) {
-                /* best-effort fallback */
-                char dir_path[1024], name[VFS_MAX_NAME];
-                strncpy(dir_path, resolved, sizeof(dir_path)-1); dir_path[sizeof(dir_path)-1]=0;
-                char* slash = strrchr(dir_path, '/');
-                if (slash) {
-                    if (slash == dir_path) { strcpy(name, slash+1); strcpy(dir_path, "/"); }
-                    else { strcpy(name, slash+1); *slash = 0; }
-                    vfs_node_t* dir = vfs_resolve_path(dir_path);
-                    if (dir && dir->fs && dir->fs->unlink && dir->fs->create) {
-                        dir->fs->unlink(dir, name);
-                        dir->fs->create(dir, name, mode);
-                        vfs_node_t* nn = NULL;
-                        if (dir->fs->lookup(dir, name, &nn) == 0 && nn) { nn->refcount++; return nn; }
+    const char* resolved0 = make_absolute_path(path, abs_path, sizeof(abs_path));
+    if (!resolved0) return NULL;
+    char resolved[1024];
+    strncpy(resolved, resolved0, sizeof(resolved) - 1);
+    resolved[sizeof(resolved) - 1] = '\0';
+
+    /* Follow the final symlink like open(2), up to 8 levels (ELOOP beyond). */
+    vfs_node_t* node = NULL;
+    for (int depth = 0; depth < 8; depth++) {
+        node = vfs_resolve_path(resolved);
+        if (!node) break;
+        if (node->type != VFS_SYMLINK) {
+            if ((flags & 0x200) && node->type == VFS_FILE) {
+                if (node->fs && node->fs->truncate) {
+                    node->fs->truncate(node, 0);
+                } else if (node->fs == &ramfs_ops) {
+                    node->size = 0;
+                } else if (node->fs && node->fs->write) {
+                    /* best-effort fallback */
+                    char dir_path[1024], name[VFS_MAX_NAME];
+                    strncpy(dir_path, resolved, sizeof(dir_path)-1); dir_path[sizeof(dir_path)-1]=0;
+                    char* slash = strrchr(dir_path, '/');
+                    if (slash) {
+                        if (slash == dir_path) { strcpy(name, slash+1); strcpy(dir_path, "/"); }
+                        else { strcpy(name, slash+1); *slash = 0; }
+                        vfs_node_t* dir = vfs_resolve_path(dir_path);
+                        if (dir && dir->fs && dir->fs->unlink && dir->fs->create) {
+                            dir->fs->unlink(dir, name);
+                            dir->fs->create(dir, name, mode);
+                            vfs_node_t* nn = NULL;
+                            if (dir->fs->lookup(dir, name, &nn) == 0 && nn) { nn->refcount++; return nn; }
+                        }
                     }
                 }
+                node->size = 0;
             }
-            node->size = 0;
+            node->refcount++;
+            return node;
         }
-        node->refcount++;
-        return node;
+        char target[VFS_MAX_NAME];
+        target[0] = '\0';
+        if (!node->fs || !node->fs->readlink ||
+            node->fs->readlink(node, target, VFS_MAX_NAME) <= 0 || !target[0]) return NULL;
+        if (target[0] == '/') {
+            strncpy(resolved, target, sizeof(resolved) - 1);
+            resolved[sizeof(resolved) - 1] = '\0';
+        } else {
+            char dir[1024];
+            strncpy(dir, resolved, sizeof(dir) - 1);
+            dir[sizeof(dir) - 1] = '\0';
+            char* slash = strrchr(dir, '/');
+            if (!slash) strcpy(dir, "/");
+            else if (slash == dir) dir[1] = '\0';
+            else *slash = '\0';
+            if (strcmp(dir, "/") == 0) snprintf(resolved, sizeof(resolved), "/%s", target);
+            else snprintf(resolved, sizeof(resolved), "%s/%s", dir, target);
+        }
     }
+    if (node) return NULL; /* symlink loop */
     if (!(flags & 0x40)) return NULL;
     char dir_path[1024];
     strncpy(dir_path, resolved, sizeof(dir_path) - 1);
@@ -727,8 +800,15 @@ int vfs_mkdir(const char* path, u32 mode) {
     char dir_path[1024];
     char name[VFS_MAX_NAME];
     if (split_path(resolved, dir_path, sizeof(dir_path), name, sizeof(name)) != 0) return -1;
+    vfs_node_t* existing = vfs_resolve_path(resolved);
+    if (existing) {
+        if (existing->type == VFS_DIR) return -17; /* EEXIST */
+        return -17;
+    }
     vfs_node_t* dir = vfs_resolve_path(dir_path);
-    if (!dir || dir->type != VFS_DIR || !dir->fs || !dir->fs->mkdir) return -1;
+    if (!dir) return -2; /* ENOENT */
+    if (dir->type != VFS_DIR) return -20; /* ENOTDIR */
+    if (!dir->fs || !dir->fs->mkdir) return -30; /* EROFS/unsupported */
     return dir->fs->mkdir(dir, name, mode);
 }
 

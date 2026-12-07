@@ -169,21 +169,34 @@ void multiboot_modules_to_ramfs(void) {
                 }
             }
 
+            u64 msz = mod_end - mod_start;
             vfs_node_t* node = vfs_open(path, 0x40 | 0x200, 0644);
             if (node) {
-                vfs_write(node, (void*)mod_start, mod_end - mod_start, 0);
+                if (node->data && !node->data_external) kfree(node->data);
+                node->data = (u8*)(u64)mod_start;
+                node->size = msz;
+                node->capacity = msz;
+                node->data_external = 1;
                 vfs_close(node);
             }
             if (path[0] && strncmp(path, "/modules/", 9) == 0) {
                 const char* bname = strrchr(path, '/'); bname = bname ? bname + 1 : path;
                 char ap[256]; snprintf(ap, sizeof(ap), "/%s", bname);
                 node = vfs_open(ap, 0x40 | 0x200, 0644);
-                if (node) { vfs_write(node, (void*)mod_start, mod_end - mod_start, 0); vfs_close(node); }
+                if (node) {
+                    if (node->data && !node->data_external) kfree(node->data);
+                    node->data = (u8*)(u64)mod_start; node->size = msz; node->capacity = msz; node->data_external = 1;
+                    vfs_close(node);
+                }
                 char* dot = strrchr(ap, '.');
                 if (dot && strcmp(dot, ".bin") == 0) {
                     *dot = 0;
                     node = vfs_open(ap, 0x40 | 0x200, 0644);
-                    if (node) { vfs_write(node, (void*)mod_start, mod_end - mod_start, 0); vfs_close(node); }
+                    if (node) {
+                        if (node->data && !node->data_external) kfree(node->data);
+                        node->data = (u8*)(u64)mod_start; node->size = msz; node->capacity = msz; node->data_external = 1;
+                        vfs_close(node);
+                    }
                 }
             }
         }

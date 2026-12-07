@@ -37,6 +37,13 @@ OPTS = [
     ('CONFIG_UFS','UFS','tristate','y',[]),
     ('CONFIG_FAT','FAT','tristate','y',[]),
     ('CONFIG_EXT4','ext4 (read)','tristate','y',[]),
+    ('Debug/Diag', None, None, None, None),
+    ('CONFIG_I915_DIAG','i915 diag','bool','y',[]),
+    ('CONFIG_SERIAL_LOG','Serial logging','bool','y',[]),
+    ('Hardware bringup', None, None, None, None),
+    ('CONFIG_I915_MMIO_READONLY','i915 MMIO read-only snapshot','bool','y',[]),
+    ('CONFIG_I915_HW_BRINGUP','i915 hardware bringup','bool','n',[]),
+    ('CONFIG_AMDGPU_HW_BRINGUP','amdgpu hardware bringup','bool','n',[]),
 ]
 
 def defaults():

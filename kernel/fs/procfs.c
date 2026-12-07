@@ -4,6 +4,10 @@
 #include "../core/zram.h"
 #include "../../include/string.h"
 #include "../../include/fs_auto.h"
+#include "../../include/version.h"
+#include "../drivers/gpu/drm.h"
+
+extern int last_fault_get(char *out, int max);
 
 extern u32 get_ticks(void);
 
@@ -57,7 +61,23 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
             break;
         }
         case PROC_VERSION: {
-            len = snprintf(tmp, sizeof(tmp), "UTMS7 0.2 x86_64\n");
+            len = snprintf(tmp, sizeof(tmp), "UTMS7 version " UTMS_VERSION_STRING " (utms7@utms7) (wand2c) #1\n");
+            break;
+        }
+        case 11: { /* /proc/sys/kernel/osrelease */
+            len = snprintf(tmp, sizeof(tmp), "utms7-" UTMS_VERSION_STRING "\n");
+            break;
+        }
+        case 12: { /* /proc/sys/kernel/hostname */
+            len = snprintf(tmp, sizeof(tmp), "utms7\n");
+            break;
+        }
+        case 13: { /* /proc/sys/kernel/ostype */
+            len = snprintf(tmp, sizeof(tmp), "UTMS7\n");
+            break;
+        }
+        case 14: { /* /proc/sys/kernel/version */
+            len = snprintf(tmp, sizeof(tmp), "#1 SMP PREEMPT_DYNAMIC utms7 " UTMS_VERSION_STRING "\n");
             break;
         }
         case 8: { /* filesystems */
@@ -111,6 +131,26 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
             extern int vfs_list_mounts(char* buf, int max);
             len = vfs_list_mounts(tmp, (int)sizeof(tmp));
             if (len <= 0) len = snprintf(tmp, sizeof(tmp), "ramfs / ramfs rw 0 0\n");
+            break;
+        }
+        case 210: { /* fb */
+            extern drm_device_t drm_dev;
+            len = snprintf(tmp, sizeof(tmp),
+                "0 DRM emulated\n"
+                "size=%ux%u\n"
+                "pitch=%u\n"
+                "bpp=%u\n"
+                "phys=%llx\n"
+                "vaddr=%llx\n",
+                drm_dev.primary_fb.width, drm_dev.primary_fb.height,
+                drm_dev.primary_fb.pitch, drm_dev.primary_fb.bpp,
+                (unsigned long long)drm_dev.primary_fb.paddr,
+                (unsigned long long)drm_dev.primary_fb.vaddr);
+            break;
+        }
+        case 211: { /* last_fault */
+            len = last_fault_get(tmp, (int)sizeof(tmp));
+            if (len <= 0) len = snprintf(tmp, sizeof(tmp), "none\n");
             break;
         }
         case 6: { /* self/maps */ 
@@ -281,11 +321,29 @@ static int procfs_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
         *out = n;
         return 0;
     }
+    if (strcmp(name, "last_fault") == 0) {
+        vfs_node_t* n = procfs_make_file("last_fault", 211, dir);
+        if (!n) return -1;
+        *out = n;
+        return 0;
+    }
     if (strcmp(name, "i915_diag") == 0) {
         vfs_node_t* n = procfs_make_file("i915_diag", PROC_I915_DIAG, dir);
         if (!n) return -1;
         *out = n;
         return 0;
+    }
+    if (strcmp(name, "fb") == 0) {
+        vfs_node_t* n = procfs_make_file("fb", 210, dir);
+        if (!n) return -1;
+        *out = n;
+        return 0;
+    }
+    if (strcmp(name, "sys") == 0) {
+        vfs_node_t* n = vfs_create_node("sys", VFS_DIR);
+        if (!n) return -1;
+        n->mode = 0555; n->fs = &procfs_ops; n->fs_data = (void*)(u64)15; n->parent = dir;
+        n->next = dir->children; dir->children = n; *out = n; return 0;
     }
     if (strcmp(name, "self") == 0) {
         process_t* cur = sched_current();
@@ -426,10 +484,39 @@ static int procfs_pid_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out
     return -1;
 }
 
+static int procfs_sys_kernel_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
+    vfs_node_t* c = dir->children;
+    while (c) { if (strcmp(c->name, name) == 0) { *out = c; return 0; } c = c->next; }
+    u32 t = 0;
+    if (strcmp(name, "osrelease") == 0) t = 11;
+    else if (strcmp(name, "hostname") == 0) t = 12;
+    else if (strcmp(name, "ostype") == 0) t = 13;
+    else if (strcmp(name, "version") == 0) t = 14;
+    else return -1;
+    vfs_node_t* n = procfs_make_file(name, t, dir);
+    if (!n) return -1;
+    *out = n;
+    return 0;
+}
+
+static int procfs_sys_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
+    vfs_node_t* c = dir->children;
+    while (c) { if (strcmp(c->name, name) == 0) { *out = c; return 0; } c = c->next; }
+    if (strcmp(name, "kernel") == 0) {
+        vfs_node_t* n = vfs_create_node("kernel", VFS_DIR);
+        if (!n) return -1;
+        n->mode = 0555; n->fs = &procfs_ops; n->fs_data = (void*)(u64)16; n->parent = dir;
+        n->next = dir->children; dir->children = n; *out = n; return 0;
+    }
+    return -1;
+}
+
 static int procfs_lookup_dispatch(vfs_node_t* dir, const char* name, vfs_node_t** out) {
     u32 ptype = (u32)(u64)dir->fs_data;
     if (ptype == PROC_PID_DIR) return procfs_pid_lookup(dir, name, out);
     if (ptype == PROC_PID_FD_DIR) return procfs_pid_fd_lookup(dir, name, out);
+    if (ptype == 15) return procfs_sys_lookup(dir, name, out);
+    if (ptype == 16) return procfs_sys_kernel_lookup(dir, name, out);
     return procfs_lookup(dir, name, out);
 }
 
@@ -503,6 +590,17 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
         *count = n;
         return 0;
     }
+    if (ptype == 15) { /* /proc/sys */
+        if (n < max) { strncpy(entries[n].name, "kernel", VFS_MAX_NAME - 1); entries[n].type = VFS_DIR; entries[n].size = 0; n++; }
+        *count = n; return 0;
+    }
+    if (ptype == 16) { /* /proc/sys/kernel */
+        if (n < max) { strncpy(entries[n].name, "osrelease", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+        if (n < max) { strncpy(entries[n].name, "hostname", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+        if (n < max) { strncpy(entries[n].name, "ostype", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+        if (n < max) { strncpy(entries[n].name, "version", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+        *count = n; return 0;
+    }
 
     if (n < max) { strncpy(entries[n].name, "uptime", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "meminfo", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
@@ -513,7 +611,11 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
     if (n < max) { strncpy(entries[n].name, "filesystems", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "stat", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "loadavg", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+    if (n < max) { strncpy(entries[n].name, "i915_diag", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+    if (n < max) { strncpy(entries[n].name, "fb", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
+    if (n < max) { strncpy(entries[n].name, "last_fault", VFS_MAX_NAME - 1); entries[n].type = VFS_FILE; entries[n].size = 0; n++; }
     if (n < max) { strncpy(entries[n].name, "self", VFS_MAX_NAME - 1); entries[n].type = VFS_DIR; entries[n].size = 0; n++; }
+    if (n < max) { strncpy(entries[n].name, "sys", VFS_MAX_NAME - 1); entries[n].type = VFS_DIR; entries[n].size = 0; n++; }
 
     process_t* procs[MAX_PROCESSES];
     int pcount = sched_get_processes(procs, MAX_PROCESSES);

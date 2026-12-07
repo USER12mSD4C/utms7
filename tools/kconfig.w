@@ -100,7 +100,7 @@ fn read_key() -> i32 {
 }
 
 // Options table encoded as static arrays in code. Keep small and explicit.
-const NOPT = 23;
+const NOPT = 26;
 fn opt_name(u32 i) -> u64 {
     if (i==0) { return("CONFIG_AI_SYSCALLS"); }
     if (i==1) { return("CONFIG_PROCFS"); }
@@ -125,6 +125,9 @@ fn opt_name(u32 i) -> u64 {
     if (i==20) { return("CONFIG_EXT4"); }
     if (i==21) { return("CONFIG_I915_DIAG"); }
     if (i==22) { return("CONFIG_SERIAL_LOG"); }
+    if (i==23) { return("CONFIG_I915_MMIO_READONLY"); }
+    if (i==24) { return("CONFIG_I915_HW_BRINGUP"); }
+    if (i==25) { return("CONFIG_AMDGPU_HW_BRINGUP"); }
     return("CONFIG_AI_SYSCALLS");
 }
 fn opt_prompt(u32 i) -> u64 {
@@ -151,14 +154,18 @@ fn opt_prompt(u32 i) -> u64 {
     if (i==20) { return("ext4 (read)"); }
     if (i==21) { return("i915 diag"); }
     if (i==22) { return("Serial logging"); }
+    if (i==23) { return("i915 MMIO read-only snapshot"); }
+    if (i==24) { return("i915 hardware bringup"); }
+    if (i==25) { return("amdgpu hardware bringup"); }
     return("");
 }
 fn opt_kind(u32 i) -> u8 { // b=bool, t=tristate
-    if (i==0 || i==21 || i==22) { return('b'); }
+    if (i==0 || i==21 || i==22 || i==23 || i==24 || i==25) { return('b'); }
     return('t');
 }
 fn opt_def(u32 i) -> u8 {
     if (i==6) { return('n'); }
+    if (i==24 || i==25) { return('n'); }
     return('y');
 }
 

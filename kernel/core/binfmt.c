@@ -19,14 +19,15 @@ static int raw_probe(const u8* data, u32 size) {
     (void)data;
     return size > 0;
 }
-static u64 raw_load(u8* data, u32 size, u64* pml4, u64* out_max_vaddr) {
+static u64 raw_load(u8* data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls) {
+    (void)out_tls;
     u64 pages = (size + 4095) / 4096;
     if (pages == 0) return 0;
     for (u64 i = 0; i < pages; i++) {
         u64 phys = (u64)pmm_alloc_page();
         if (!phys) return 0;
         if (paging_map_for_process(pml4, phys, RAW_LOAD_BASE + i * 4096,
-                                   PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_ZRAMABLE) != 0) {
+                                   PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX | PAGE_ZRAMABLE) != 0) {
             pmm_free_page((void*)phys);
             return 0;
         }
@@ -62,13 +63,13 @@ static void binfmt_init_builtin(void) {
     binfmt_register(&raw_format);
     binfmt_register(&elf_format);
 }
-u64 binfmt_load(u8* data, u32 size, u64* pml4, u64* out_max_vaddr) {
+u64 binfmt_load(u8* data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls) {
     if (!data || size == 0) return 0;
     binfmt_init_builtin();
     binfmt_t* f = formats;
     while (f) {
         if (f->probe(data, size)) {
-            return f->load(data, size, pml4, out_max_vaddr);
+            return f->load(data, size, pml4, out_max_vaddr, out_tls);
         }
         f = f->next;
     }

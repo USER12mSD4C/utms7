@@ -413,6 +413,8 @@ static int devfs_mount(vfs_node_t** root, const char* dev) {
         dri->mode=0755; dri->fs=&devfs_ops; dri->parent=n; dri->next=n->children; n->children=dri; devfs_drm_dir=dri;
         vfs_node_t* card = vfs_create_node("card0", VFS_FILE);
         if (card) { card->mode=0666; card->fs=&devfs_drm_ops; card->parent=dri; card->next=dri->children; dri->children=card; devfs_drm_card=card; }
+        vfs_node_t* render = vfs_create_node("renderD128", VFS_FILE);
+        if (render) { render->mode=0666; render->fs=&devfs_drm_ops; render->parent=dri; render->next=dri->children; dri->children=render; }
     }
     vfs_node_t* fb0 = vfs_create_node("fb0", VFS_FILE);
     if (fb0) { fb0->mode=0666; fb0->fs=&devfs_fb0_ops; fb0->parent=n; fb0->next=n->children; n->children=fb0; devfs_fb0_node=fb0; }
