@@ -38,6 +38,7 @@ SECTIONS
     .fs_init : ALIGN(8) {
         __start_fs_init = .;
         *(.fs_init)
+        *(.w.fs_init)
         __stop_fs_init = .;
     }
 

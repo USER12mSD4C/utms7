@@ -92,6 +92,11 @@ $(B)/kernel/fs/%.o: kernel/fs/%.c
 	$(CC) $(KCFLAGS) -c -o $@ $<
 eoc
 
+$(B)/kernel/fs/ext4.o: kernel/fs/ext4.w
+	mkdir -p $(B)/kernel/fs
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+
 # Userspace object pattern rules
 $(B)/apps/core/%.o: apps/core/%.c
 	mkdir -p $(B)/apps/core
