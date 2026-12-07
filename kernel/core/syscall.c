@@ -1738,8 +1738,159 @@ static long sys_recv(trap_frame_t* frame, long fd, long buf, long len, long flag
     return -1;
 }
 
-static long sys_meminfo(trap_frame_t* frame, long total, long used, long free, long a4, long a5, long a6) {
-    (void)frame; (void)a4; (void)a5; (void)a6;
+/* ---- sendmsg/recvmsg with SCM_RIGHTS fd passing (AF_UNIX) ---- */
+struct utms_msghdr {
+    u64 msg_name; u32 msg_namelen; u32 pad1;
+    u64 msg_iov; u64 msg_iovlen;
+    u64 msg_control; u64 msg_controllen;
+    u32 msg_flags; u32 pad2;
+};
+struct utms_iovec { u64 iov_base; u64 iov_len; };
+struct utms_cmsghdr { u64 cmsg_len; int cmsg_level; int cmsg_type; };
+#define UTMS_SOL_SOCKET 1
+#define UTMS_SCM_RIGHTS 1
+#define UTMS_CMSG_ALIGN(l) (((l) + 7) & ~7ULL)
+
+static void fd_entry_retain(fd_entry_t* e) {
+    if ((e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) && e->data.vnode) vfs_retain(e->data.vnode);
+    else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) ((unix_socket_t*)e->data.unix_sock)->refs++;
+}
+
+static void fd_entry_release(fd_entry_t* e) {
+    if ((e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) && e->data.vnode) vfs_close(e->data.vnode);
+    else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) {
+        unix_socket_t* s = (unix_socket_t*)e->data.unix_sock;
+        if (s->refs > 0) s->refs--;
+    }
+}
+
+static int fd_entry_install(process_t* p, fd_entry_t* e) {
+    for (int i = 3; i < MAX_FDS; i++) {
+        if (!p->fds[i].used) { p->fds[i] = *e; return i; }
+    }
+    return -1;
+}
+
+static long sys_sendmsg(trap_frame_t* frame, long fd, long msgp, long flags, long a4, long a5, long a6) {
+    (void)frame; (void)flags; (void)a4; (void)a5; (void)a6;
+    process_t* p = sched_current();
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -9;
+    if (p->fds[fd].type != FD_TYPE_UNIX) return -95;
+    struct utms_msghdr mh;
+    if (copy_from_user(&mh, (void*)msgp, sizeof(mh)) != 0) return -14;
+    if (mh.msg_iovlen > 64) return -22;
+    u64 total = 0;
+    for (u64 i = 0; i < mh.msg_iovlen; i++) {
+        struct utms_iovec iov;
+        if (copy_from_user(&iov, (void*)(mh.msg_iov + i * sizeof(iov)), sizeof(iov)) != 0) return -14;
+        if (iov.iov_len > 65536 || total + iov.iov_len > 65536) return -22;
+        total += iov.iov_len;
+    }
+    u8* data = kmalloc(total ? total : 1);
+    if (!data) return -12;
+    u64 off = 0;
+    for (u64 i = 0; i < mh.msg_iovlen; i++) {
+        struct utms_iovec iov;
+        copy_from_user(&iov, (void*)(mh.msg_iov + i * sizeof(iov)), sizeof(iov));
+        if (iov.iov_len && copy_from_user(data + off, (void*)iov.iov_base, iov.iov_len) != 0) { kfree(data); return -14; }
+        off += iov.iov_len;
+    }
+    fd_entry_t passed[UNIX_MAX_FDS_PER_MSG];
+    int nfds = 0;
+    if (mh.msg_control && mh.msg_controllen >= sizeof(struct utms_cmsghdr)) {
+        u8 cbuf[256];
+        u64 clen = mh.msg_controllen;
+        if (clen > sizeof(cbuf)) clen = sizeof(cbuf);
+        if (copy_from_user(cbuf, (void*)mh.msg_control, clen) != 0) { kfree(data); return -14; }
+        u64 coff = 0;
+        while (coff + sizeof(struct utms_cmsghdr) <= clen) {
+            struct utms_cmsghdr ch;
+            memcpy(&ch, cbuf + coff, sizeof(ch));
+            if (ch.cmsg_len < sizeof(ch) || coff + ch.cmsg_len > clen) break;
+            if (ch.cmsg_level == UTMS_SOL_SOCKET && ch.cmsg_type == UTMS_SCM_RIGHTS) {
+                int* fdp = (int*)(cbuf + coff + sizeof(ch));
+                u64 n = (ch.cmsg_len - sizeof(ch)) / sizeof(int);
+                for (u64 i = 0; i < n && nfds < UNIX_MAX_FDS_PER_MSG; i++) {
+                    int sfd = fdp[i];
+                    if (sfd < 0 || sfd >= MAX_FDS || !p->fds[sfd].used) continue;
+                    passed[nfds] = p->fds[sfd];
+                    fd_entry_retain(&passed[nfds]);
+                    nfds++;
+                }
+            }
+            coff += UTMS_CMSG_ALIGN(ch.cmsg_len);
+        }
+    }
+    int res = unix_send_fds(fd, data, (int)total, passed, nfds);
+    if (res < 0) for (int i = 0; i < nfds; i++) fd_entry_release(&passed[i]);
+    kfree(data);
+    return res;
+}
+
+static long sys_recvmsg(trap_frame_t* frame, long fd, long msgp, long flags, long a4, long a5, long a6) {
+    (void)frame; (void)flags; (void)a4; (void)a5; (void)a6;
+    process_t* p = sched_current();
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -9;
+    if (p->fds[fd].type != FD_TYPE_UNIX) return -95;
+    struct utms_msghdr mh;
+    if (copy_from_user(&mh, (void*)msgp, sizeof(mh)) != 0) return -14;
+    if (mh.msg_iovlen > 64) return -22;
+    u64 total = 0;
+    for (u64 i = 0; i < mh.msg_iovlen; i++) {
+        struct utms_iovec iov;
+        if (copy_from_user(&iov, (void*)(mh.msg_iov + i * sizeof(iov)), sizeof(iov)) != 0) return -14;
+        if (iov.iov_len > 65536 || total + iov.iov_len > 65536) return -22;
+        total += iov.iov_len;
+    }
+    u8* data = kmalloc(total ? total : 1);
+    if (!data) return -12;
+    fd_entry_t rfds[UNIX_MAX_FDS_PER_MSG];
+    int nfds = 0;
+    int res = unix_recv_fds(fd, data, (int)total, rfds, &nfds);
+    if (res < 0) { kfree(data); return res; }
+    u64 off = 0;
+    for (u64 i = 0; i < mh.msg_iovlen && off < (u64)res; i++) {
+        struct utms_iovec iov;
+        copy_from_user(&iov, (void*)(mh.msg_iov + i * sizeof(iov)), sizeof(iov));
+        u64 n = iov.iov_len;
+        if (n > (u64)res - off) n = (u64)res - off;
+        if (n && copy_to_user((void*)iov.iov_base, data + off, n) != 0) {
+            for (int k = 0; k < nfds; k++) fd_entry_release(&rfds[k]);
+            kfree(data);
+            return -14;
+        }
+        off += n;
+    }
+    int installed[UNIX_MAX_FDS_PER_MSG];
+    int ni = 0;
+    for (int i = 0; i < nfds; i++) {
+        int nfd = fd_entry_install(p, &rfds[i]);
+        if (nfd >= 0) installed[ni++] = nfd;
+        else fd_entry_release(&rfds[i]);
+    }
+    if (mh.msg_control && mh.msg_controllen >= sizeof(struct utms_cmsghdr) && ni > 0) {
+        u8 cbuf[64];
+        memset(cbuf, 0, sizeof(cbuf));
+        struct utms_cmsghdr ch;
+        ch.cmsg_len = sizeof(ch) + (u64)ni * sizeof(int);
+        ch.cmsg_level = UTMS_SOL_SOCKET;
+        ch.cmsg_type = UTMS_SCM_RIGHTS;
+        memcpy(cbuf, &ch, sizeof(ch));
+        for (int i = 0; i < ni; i++) memcpy(cbuf + sizeof(ch) + i * sizeof(int), &installed[i], sizeof(int));
+        u64 clen = UTMS_CMSG_ALIGN(ch.cmsg_len);
+        if (clen > mh.msg_controllen) clen = mh.msg_controllen;
+        if (copy_to_user((void*)mh.msg_control, cbuf, clen) != 0) { kfree(data); return -14; }
+        mh.msg_controllen = clen;
+    } else {
+        mh.msg_controllen = 0;
+    }
+    mh.msg_flags = 0;
+    if (copy_to_user((void*)msgp, &mh, sizeof(mh)) != 0) { kfree(data); return -14; }
+    kfree(data);
+    return res;
+}
+
+static long sys_meminfo(trap_frame_t* frame, long total, long used, long free, long a4, long a5, long a6) {    (void)frame; (void)a4; (void)a5; (void)a6;
     if (!is_user_pointer((void*)total) || !is_user_pointer((void*)used) || !is_user_pointer((void*)free))
         return -1;
 
@@ -3069,6 +3220,8 @@ int syscall_init(void) {
     syscall_table[SYS_accept4] = sys_accept; /* flags ignored best-effort */
     syscall_table[SYS_sendto] = sys_send;
     syscall_table[SYS_recvfrom] = sys_recv;
+    syscall_table[SYS_sendmsg] = sys_sendmsg;
+    syscall_table[SYS_recvmsg] = sys_recvmsg;
     syscall_table[SYS_bind] = sys_bind;
     syscall_table[SYS_listen] = sys_listen;
     syscall_table[SYS_clone] = sys_clone;

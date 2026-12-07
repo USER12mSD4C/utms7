@@ -27,6 +27,7 @@ static unix_socket_t *alloc_socket(void) {
         if (sockets[i].id == 0) {
             memset(&sockets[i], 0, sizeof(unix_socket_t));
             sockets[i].id = next_socket_id++;
+            sockets[i].refs = 1;
             return &sockets[i];
         }
     }
@@ -188,8 +189,7 @@ int unix_send(int fd, const void *buf, int len) {
     return written;
 }
 
-int unix_recv(int fd, void *buf, int len) {
-    process_t *p = sched_current();
+int unix_recv(int fd, void *buf, int len) {    process_t *p = sched_current();
     if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
@@ -218,6 +218,59 @@ int unix_recv(int fd, void *buf, int len) {
     return read_count;
 }
 
+/* SCM_RIGHTS: queue fds with the data. The queue owns one reference per fd
+ * entry; the receiver takes ownership when it installs them. */
+int unix_send_fds(int fd, const void *buf, int len, const fd_entry_t *fds, int nfds) {
+    process_t *p = sched_current();
+    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
+
+    unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
+    if (!sock || sock->closed || !sock->connected || !sock->peer) return -1;
+    unix_socket_t *peer = sock->peer;
+    if (peer->closed) return -1;
+
+    int slot = -1;
+    if (nfds > 0) {
+        if (nfds > UNIX_MAX_FDS_PER_MSG) return -22;
+        if (peer->fd_msg_count >= UNIX_MAX_FD_MSGS) return -11; /* EAGAIN-ish */
+        slot = (peer->fd_msg_head + peer->fd_msg_count) % UNIX_MAX_FD_MSGS;
+        peer->fd_msgs[slot].nfds = nfds;
+        for (int i = 0; i < nfds; i++) peer->fd_msgs[slot].fds[i] = fds[i];
+        peer->fd_msg_count++;
+        sched_wakeup(peer);
+    }
+
+    int res = unix_send(fd, buf, len);
+    if (res < 0 && slot >= 0) {
+        /* roll back the queued fds if the data could not be sent */
+        peer->fd_msgs[slot].nfds = 0;
+        peer->fd_msg_count--;
+    }
+    return res;
+}
+
+int unix_recv_fds(int fd, void *buf, int len, fd_entry_t *fds, int *nfds) {
+    process_t *p = sched_current();
+    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
+
+    unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
+    if (!sock) return -1;
+    if (nfds) *nfds = 0;
+
+    int res = unix_recv(fd, buf, len);
+    if (res >= 0 && sock->fd_msg_count > 0 && fds && nfds) {
+        unix_fd_msg_t *m = &sock->fd_msgs[sock->fd_msg_head];
+        sock->fd_msg_head = (sock->fd_msg_head + 1) % UNIX_MAX_FD_MSGS;
+        sock->fd_msg_count--;
+        *nfds = m->nfds;
+        for (int i = 0; i < m->nfds; i++) fds[i] = m->fds[i];
+        m->nfds = 0;
+    }
+    return res;
+}
+
 int unix_socketpair(int fds[2]) {
     process_t *p = sched_current();
     if (!p) return -1;
@@ -243,12 +296,36 @@ int unix_close(int fd) {
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
     if (!sock) return -1;
 
+    sock->refs--;
+    if (sock->refs > 0) {
+        /* Another process/fd still holds this socket. */
+        p->fds[fd].used = 0;
+        p->fds[fd].data.unix_sock = NULL;
+        return 0;
+    }
+
     sock->closed = 1;
     sched_wakeup(sock);
 
     if (sock->peer) {
         sock->peer->peer = NULL;
         sched_wakeup(sock->peer);
+    }
+
+    /* Drop fds still queued on a socket nobody can read anymore. */
+    while (sock->fd_msg_count > 0) {
+        unix_fd_msg_t *m = &sock->fd_msgs[sock->fd_msg_head];
+        for (int i = 0; i < m->nfds; i++) {
+            fd_entry_t *e = &m->fds[i];
+            if ((e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) && e->data.vnode) vfs_close(e->data.vnode);
+            else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) {
+                unix_socket_t *s = (unix_socket_t *)e->data.unix_sock;
+                if (s->refs > 0) s->refs--;
+            }
+        }
+        m->nfds = 0;
+        sock->fd_msg_head = (sock->fd_msg_head + 1) % UNIX_MAX_FD_MSGS;
+        sock->fd_msg_count--;
     }
 
     p->fds[fd].used = 0;

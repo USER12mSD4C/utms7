@@ -36,6 +36,8 @@
 #define SYS_accept          43
 #define SYS_sendto          44
 #define SYS_recvfrom        45
+#define SYS_sendmsg         46
+#define SYS_recvmsg         47
 #define SYS_bind            49
 #define SYS_listen          50
 #define SYS_clone           56
