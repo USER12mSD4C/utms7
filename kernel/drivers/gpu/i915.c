@@ -355,7 +355,7 @@ static void i915_snapshot_display_state(void) {
     sc.snap.pch_dpll_a = i915_read32(0xC6014);
     sc.snap.pch_dpll_b = i915_read32(0xC6018);
     sc.snap.pch_dpll_sel = i915_read32(0xC7000);
-    sc.snap.pfit_control = i915_read32(0x68080); /* PF_CTL_A */
+    sc.snap.pfit_control = i915_read32(0x61230); /* PFIT_CONTROL (Gen6) */
     sc.snap.blc_pwm_cpu_ctl = i915_read32(0x48254);
     sc.snap.blc_pwm_pch_ctl1 = i915_read32(0xC8250);
     sc.snap.blc_pwm_pch_ctl2 = i915_read32(0xC8254);
@@ -494,17 +494,20 @@ static u32 i915_pipe_vactive(void) {
 
 int i915_bios_pipe_size(u32* out_width, u32* out_height) {
     if (!sc.mmio_mapped) return -1;
-    u32 w = i915_pipe_hactive();
-    u32 h = i915_pipe_vactive();
-    /* If panel fitter is enabled, its window size is the actual visible output. */
-    u32 pfit_ctl = sc.snapshot_valid ? sc.snap.pfit_control : i915_read32(0x68080); /* PFA_CTL */
-    if (pfit_ctl & (1u << 31)) {
-        u32 pfit_win = i915_read32(0x68074); /* PFA_WIN_SZ: high=width, low=height */
-        u32 pw = (pfit_win >> 16) & 0x1FFFu;
-        u32 ph = pfit_win & 0x1FFFu;
-        if (pw >= 320 && pw <= 4096) w = pw;
-        if (ph >= 200 && ph <= 4096) h = ph;
+    u32 w = 0;
+    u32 h = 0;
+    /* The pipe timing is what the panel receives; the panel fitter scales
+     * the source into it. HTOTAL/VTOTAL hold active-1 in bits 15:0
+     * (Gen6, see the HACTIVE/VACTIVE field definitions). */
+    if ((i915_read32(PIPEACONF) & PIPE_ENABLE) != 0) {
+        w = (i915_read32(0x60000) & 0xFFFFu) + 1; /* HTOTAL_A */
+        h = (i915_read32(0x6000C) & 0xFFFFu) + 1; /* VTOTAL_A */
     }
+    if (w < 320 || w > 4096 || h < 200 || h > 4096) {
+        w = i915_pipe_hactive();
+        h = i915_pipe_vactive();
+    }
+    if (w < 320 || w > 4096 || h < 200 || h > 4096) return -1;
     if (out_width) *out_width = w;
     if (out_height) *out_height = h;
     return 0;
