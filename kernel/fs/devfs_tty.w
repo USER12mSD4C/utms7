@@ -16,6 +16,23 @@ u8[8] p_tty;
 u8[8] p_console;
 u8[256] wbuf;
 u32 serial_in = 0;
+u32 utf8_need = 0;
+
+// Only deliver well-formed UTF-8 to the line editor. Raw scancodes or a
+// noisy UART otherwise reach the shell as invalid bytes and it errors on
+// every read.
+fn utf8_accept(u8 c) -> i32 {
+    if (utf8_need == 0) {
+        if (c < 0x80) { return(1); }
+        if (c >= 0xC2 && c <= 0xDF) { utf8_need = 1; return(1); }
+        if (c >= 0xE0 && c <= 0xEF) { utf8_need = 2; return(1); }
+        if (c >= 0xF0 && c <= 0xF4) { utf8_need = 3; return(1); }
+        return(0);
+    }
+    if (c >= 0x80 && c <= 0xBF) { utf8_need = utf8_need - 1; return(1); }
+    utf8_need = 0;
+    return(0);
+}
 
 // A UART is only trusted if its scratch register holds a written pattern.
 // Without this, a machine with a floating 0x3F8 port fed garbage bytes into
@@ -32,7 +49,7 @@ export fn tty_read(u64 n, u64 buf, u64 size, u64 off) -> i32 {
     while (1) {
         if (keyboard_data_ready() != 0) {
             u8 c = keyboard_getc();
-            if (c != 0) {
+            if (c != 0 && utf8_accept(c) != 0) {
                 mem_store_u8(buf, c);
                 return(1);
             }
@@ -42,7 +59,7 @@ export fn tty_read(u64 n, u64 buf, u64 size, u64 off) -> i32 {
             if ((lsr & 1) != 0) {
                 u8 sc = inb(0x3F8);
                 // discard overrun/parity/framing/break garbage
-                if (sc != 0 && (lsr & 0x1E) == 0) {
+                if (sc != 0 && (lsr & 0x1E) == 0 && utf8_accept(sc) != 0) {
                     if (sc == 13) { sc = 10; }
                     mem_store_u8(buf, sc);
                     return(1);
