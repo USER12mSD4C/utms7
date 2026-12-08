@@ -574,22 +574,13 @@ int drm_init(void) {
  * buffer, so even a broken UEFI GOP handoff cannot black out the panel. */
 static void drm_clear(u8 r, u8 g, u8 b);
 static void drm_fit_console_to(u32 pw, u32 ph) {
-    u32 scratch_w = 1920;
-    u32 scratch_h = 1200;
-    if (pw > scratch_w) pw = scratch_w;
-    if (ph > scratch_h) ph = scratch_h;
+    if (pw > drm_dev.primary_fb.width) pw = drm_dev.primary_fb.width;
+    if (ph > drm_dev.primary_fb.height) ph = drm_dev.primary_fb.height;
     if (pw < 320 || ph < 200) return;
-    /* Keep framebuffer render size/stride matched to scratch buffer to avoid
-     * tearing/garbage scanout; only shrink visible text grid to panel. */
-    drm_dev.primary_fb.width = scratch_w;
-    drm_dev.primary_fb.height = scratch_h;
-    drm_dev.primary_fb.pitch = scratch_w * 4;
-    drm_dev.primary_fb.size = (u64)drm_dev.primary_fb.pitch * scratch_h;
-    drm_dev.crtc.mode = make_mode(scratch_w, scratch_h);
-    drm_dev.crtcs[0].mode = drm_dev.crtc.mode;
-    drm_dev.connectors[0].mode_count = 1;
-    drm_dev.connectors[0].modes[0] = drm_dev.crtc.mode;
-    drm_dev.connector = drm_dev.connectors[0];
+    /* Only shrink the visible text grid to the pipe/panel size. The
+     * framebuffer geometry (width/height/pitch/buffer) must stay as the
+     * scanout was set up, otherwise text is drawn with a stride that does
+     * not match the buffer and runs past the visible area. */
     drm_dev.text_cols = pw / 8;
     drm_dev.text_rows = ph / 16;
     if (drm_dev.text_cols > MAX_CONS_COLS) drm_dev.text_cols = MAX_CONS_COLS;
