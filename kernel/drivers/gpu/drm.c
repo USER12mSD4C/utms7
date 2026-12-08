@@ -609,9 +609,12 @@ int drm_late_init(void) {
         extern int i915_bios_pipe_size(u32* out_width, u32* out_height);
         u32 pw = 0, ph = 0;
         if (i915_bios_pipe_size(&pw, &ph) == 0 && pw >= 320 && ph >= 200) {
+            drm_fit_console_to(pw, ph);
+            /* Printed after the resize: fitting clears the console, so
+             * anything printed before it never reaches the screen. */
             print("drm: panel size ");
             printhex(pw); print("x"); printhex(ph); print("\n");
-            drm_fit_console_to(pw, ph);
+            { extern void i915_dump_raw(void); i915_dump_raw(); }
         }
     }
 

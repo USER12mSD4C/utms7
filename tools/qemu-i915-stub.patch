@@ -1,0 +1,159 @@
+Minimal Intel i915 display stub for QEMU (used to exercise the UTMS7 i915 driver)
+Apply to a QEMU 11.1.4 source tree:
+  cp tools/qemu-i915-stub.c hw/display/i915-stub.c
+  echo "system_ss.add(files('i915-stub.c'))" >> hw/display/meson.build
+  ./configure --target-list=x86_64-softmmu --disable-docs --disable-gtk --disable-sdl --disable-vnc
+  ninja -C build qemu-system-x86_64
+Run: qemu-system-x86_64 ... -device i915-stub
+
+--- hw/display/meson.build (added line) ---
+system_ss.add(files('i915-stub.c'))
+
+--- hw/display/i915-stub.c ---
+/*
+ * Minimal Intel Sandy Bridge (i915/HD 3000) display stub.
+ *
+ * This is NOT an i915 emulator: it exposes the PCI identity and the MMIO
+ * register window the UTMS7 i915 driver probes, with a handful of registers
+ * preloaded so the read path (pipe timing, panel size) can be exercised in
+ * QEMU.  Writes are stored in a backing array and otherwise ignored.
+ */
+#include "qemu/osdep.h"
+#include "qemu/module.h"
+#include "hw/pci/pci.h"
+#include "hw/pci/pci_device.h"
+#include "qom/object.h"
+#include "qemu/log.h"
+
+#define TYPE_I915_STUB "i915-stub"
+OBJECT_DECLARE_SIMPLE_TYPE(I915StubState, I915_STUB)
+
+#define I915_MMIO_SIZE (4 * 1024 * 1024)
+
+/* Gen6 display registers used by the driver. */
+#define HTOTAL_A      0x60000
+#define VTOTAL_A      0x6000C
+#define PIPEASRC      0x6001C
+#define PIPEACONF     0x70008
+#define DSPACNTR      0x70180
+#define DSPASTRIDE    0x70188
+#define DSPASURF      0x7019C
+#define PIPEBCONF     0x71008
+#define PFIT_CONTROL  0x61230
+#define PP_STATUS     0xC7200
+#define PCH_LVDS      0xE1180
+
+struct I915StubState {
+    PCIDevice parent_obj;
+    MemoryRegion mmio;
+    uint32_t regs[I915_MMIO_SIZE / 4];
+};
+
+static uint64_t i915_stub_read(void *opaque, hwaddr addr, unsigned size)
+{
+    I915StubState *s = opaque;
+    uint64_t val = 0;
+
+    if (addr + size > I915_MMIO_SIZE) {
+        return 0xFFFFFFFFu;
+    }
+    /* Assemble little-endian regardless of access size. */
+    for (unsigned i = 0; i < size; i++) {
+        uint64_t byte = (addr + i) & 3;
+        uint32_t word = s->regs[(addr + i) >> 2];
+        val |= (uint64_t)((word >> (byte * 8)) & 0xFF) << (i * 8);
+    }
+
+    /* Registers whose live bits must always look "on". */
+    switch (addr & ~3u) {
+    case PP_STATUS:
+        return 0x80000008u;                 /* panel on, sequence state idle (0x8) */
+    case PIPEACONF:
+        return (uint32_t)val | 0x80000000u;  /* pipe A enabled */
+    case PCH_LVDS:
+        return (uint32_t)val | 0x80000000u;  /* LVDS enabled */
+    default:
+        break;
+    }
+    return val;
+}
+
+static void i915_stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    I915StubState *s = opaque;
+
+    if (addr + size > I915_MMIO_SIZE) {
+        return;
+    }
+    for (unsigned i = 0; i < size; i++) {
+        uint64_t byte = (addr + i) & 3;
+        uint32_t *word = &s->regs[(addr + i) >> 2];
+        *word = (*word & ~(0xFFu << (byte * 8))) |
+                ((uint32_t)((val >> (i * 8)) & 0xFF) << (byte * 8));
+    }
+}
+
+static const MemoryRegionOps i915_stub_ops = {
+    .read = i915_stub_read,
+    .write = i915_stub_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 4,
+    },
+};
+
+static void i915_stub_realize(PCIDevice *pci, Error **errp)
+{
+    I915StubState *s = I915_STUB(pci);
+
+    memory_region_init_io(&s->mmio, OBJECT(s), &i915_stub_ops, s,
+                          "i915-stub-mmio", I915_MMIO_SIZE);
+    pci_register_bar(pci, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mmio);
+
+    /*
+     * A plausible 1366x768 LVDS panel on pipe A:
+     *   HTOTAL field = htotal-1, VTOTAL field = vtotal-1,
+     *   PIPEASRC = (hactive-1) << 16 | (vactive-1).
+     */
+    s->regs[HTOTAL_A / 4]     = 1525;                 /* 1526 total */
+    s->regs[VTOTAL_A / 4]     = 803;                  /* 804 total */
+    s->regs[PIPEASRC / 4]     = (1365u << 16) | 767u; /* 1366x768 active */
+    s->regs[PIPEACONF / 4]    = 0x80000000u;
+    s->regs[PFIT_CONTROL / 4] = 0x80000000u;
+    s->regs[DSPACNTR / 4]     = 0x80000000u;
+    s->regs[DSPASTRIDE / 4]   = 1366 * 4;
+    s->regs[DSPASURF / 4]     = 0x1000000;
+}
+
+static void i915_stub_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+
+    k->realize = i915_stub_realize;
+    k->vendor_id = PCI_VENDOR_ID_INTEL;
+    k->device_id = 0x0126; /* Sandy Bridge HD Graphics 3000 (T420) */
+    k->revision = 0x09;
+    k->class_id = PCI_CLASS_DISPLAY_VGA;
+    dc->desc = "Minimal Intel Sandy Bridge i915 display stub";
+    set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
+}
+
+static const TypeInfo i915_stub_info = {
+    .name          = TYPE_I915_STUB,
+    .parent        = TYPE_PCI_DEVICE,
+    .instance_size = sizeof(I915StubState),
+    .class_init    = i915_stub_class_init,
+    .interfaces    = (InterfaceInfo[]) {
+        { INTERFACE_CONVENTIONAL_PCI_DEVICE },
+        { },
+    },
+};
+
+static void i915_stub_register_types(void)
+{
+    type_register_static(&i915_stub_info);
+}
+
+type_init(i915_stub_register_types)
