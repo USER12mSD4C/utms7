@@ -504,38 +504,32 @@ static u32 i915_pipe_vactive(void) {
 
 int i915_bios_pipe_size(u32* out_width, u32* out_height) {
     if (!sc.mmio_mapped) return -1;
-    print("  i915: raw A conf="); printhex(i915_read32(0x70008));
-    print(" htot="); printhex(i915_read32(0x60000));
-    print(" vtot="); printhex(i915_read32(0x6000C));
-    print(" src="); printhex(i915_read32(0x6001C));
-    print(" B conf="); printhex(i915_read32(0x71008));
-    print(" htot="); printhex(i915_read32(0x61000));
-    print(" vtot="); printhex(i915_read32(0x6100C));
-    print(" src="); printhex(i915_read32(0x6101C));
-    print(" pfit="); printhex(i915_read32(0x61230));
-    print("\n");
     u32 w = 0;
     u32 h = 0;
-    /* The pipe timing is what the panel receives; the panel fitter scales
-     * the source into it. HTOTAL/VTOTAL hold active-1 in bits 15:0
-     * (Gen6, see the HACTIVE/VACTIVE field definitions). */
-    if ((i915_read32(PIPEACONF) & PIPE_ENABLE) != 0) {
-        w = (i915_read32(0x60000) & 0xFFFFu) + 1; /* HTOTAL_A */
-        h = (i915_read32(0x6000C) & 0xFFFFu) + 1; /* VTOTAL_A */
+    /* The visible size is the pipe source (active area), not HTOTAL/VTOTAL:
+     * the totals include blanking and overstate the panel by ~150x36 pixels,
+     * which makes the text grid larger than the visible area.  Prefer
+     * PIPEASRC/PIPEBSRC when the pipe is enabled, and keep the totals only
+     * as a last resort. */
+    u32 conf_a = i915_read32(PIPEACONF);
+    u32 conf_b = i915_read32(0x71008); /* PIPEBCONF */
+    if (conf_a & PIPE_ENABLE) {
+        u32 src = i915_read32(0x6001C); /* PIPEASRC */
+        w = (src >> 16) + 1;
+        h = (src & 0xFFFFu) + 1;
+    }
+    if ((w < 320 || w > 4096 || h < 200 || h > 4096) && (conf_b & PIPE_ENABLE)) {
+        u32 src = i915_read32(0x6101C); /* PIPEBSRC */
+        w = (src >> 16) + 1;
+        h = (src & 0xFFFFu) + 1;
     }
     if (w < 320 || w > 4096 || h < 200 || h > 4096) {
-        /* Pipe B (LVDS is often on B on Sandy Bridge) */
-        if ((i915_read32(0x71008) & PIPE_ENABLE) != 0) { /* PIPEBCONF */
+        if (conf_a & PIPE_ENABLE) {
+            w = (i915_read32(0x60000) & 0xFFFFu) + 1; /* HTOTAL_A */
+            h = (i915_read32(0x6000C) & 0xFFFFu) + 1; /* VTOTAL_A */
+        } else if (conf_b & PIPE_ENABLE) {
             w = (i915_read32(0x61000) & 0xFFFFu) + 1; /* HTOTAL_B */
             h = (i915_read32(0x6100C) & 0xFFFFu) + 1; /* VTOTAL_B */
-        }
-    }
-    if (w < 320 || w > 4096 || h < 200 || h > 4096) {
-        w = i915_pipe_hactive();
-        h = i915_pipe_vactive();
-        if (w < 320 || w > 4096 || h < 200 || h > 4096) {
-            w = (i915_read32(0x6101C) >> 16) + 1; /* PIPEBSRC */
-            h = (i915_read32(0x6101C) & 0xFFFFu) + 1;
         }
     }
     if (w < 320 || w > 4096 || h < 200 || h > 4096) return -1;
