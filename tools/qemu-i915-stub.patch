@@ -4,7 +4,7 @@ Apply to a QEMU 11.1.4 source tree:
   echo "system_ss.add(files('i915-stub.c'))" >> hw/display/meson.build
   ./configure --target-list=x86_64-softmmu --disable-docs --disable-gtk --disable-sdl --disable-vnc
   ninja -C build qemu-system-x86_64
-Run: qemu-system-x86_64 ... -device i915-stub
+Run: qemu-system-x86_64 ... -device i915-stub[,pipe-b=on,panel-width=1600,panel-height=900,bad-src=on]
 
 --- hw/display/meson.build (added line) ---
 system_ss.add(files('i915-stub.c'))
@@ -23,6 +23,7 @@ system_ss.add(files('i915-stub.c'))
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_device.h"
 #include "qom/object.h"
+#include "hw/core/qdev-properties.h"
 #include "qemu/log.h"
 
 #define TYPE_I915_STUB "i915-stub"
@@ -47,6 +48,11 @@ struct I915StubState {
     PCIDevice parent_obj;
     MemoryRegion mmio;
     uint32_t regs[I915_MMIO_SIZE / 4];
+    uint32_t panel_width;
+    uint32_t panel_height;
+    bool pipe_b;
+    bool bad_src;
+    uint32_t ggtt_writes;
 };
 
 static uint64_t i915_stub_read(void *opaque, hwaddr addr, unsigned size)
@@ -91,6 +97,16 @@ static void i915_stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned si
         *word = (*word & ~(0xFFu << (byte * 8))) |
                 ((uint32_t)((val >> (i * 8)) & 0xFF) << (byte * 8));
     }
+    /* The GGTT lives in the second 2MB of BAR0: log the first bindings so
+     * the driver's GGTT path is observable from the QEMU console. */
+    if (addr >= 0x200000 && val != 0) {
+        if (s->ggtt_writes < 4) {
+            fprintf(stderr, "i915-stub: ggtt[%04llx] = %08llx\n",
+                    (unsigned long long)(addr - 0x200000),
+                    (unsigned long long)val);
+        }
+        s->ggtt_writes++;
+    }
 }
 
 static const MemoryRegionOps i915_stub_ops = {
@@ -112,19 +128,38 @@ static void i915_stub_realize(PCIDevice *pci, Error **errp)
     pci_register_bar(pci, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mmio);
 
     /*
-     * A plausible 1366x768 LVDS panel on pipe A:
-     *   HTOTAL field = htotal-1, VTOTAL field = vtotal-1,
-     *   PIPEASRC = (hactive-1) << 16 | (vactive-1).
+     * A plausible LVDS panel: HTOTAL/VTOTAL include 160x36 blanking,
+     * PIPEASRC/PIPEBSRC hold the active area.
      */
-    s->regs[HTOTAL_A / 4]     = 1525;                 /* 1526 total */
-    s->regs[VTOTAL_A / 4]     = 803;                  /* 804 total */
-    s->regs[PIPEASRC / 4]     = (1365u << 16) | 767u; /* 1366x768 active */
-    s->regs[PIPEACONF / 4]    = 0x80000000u;
+    uint32_t w = s->panel_width ? s->panel_width : 1366;
+    uint32_t h = s->panel_height ? s->panel_height : 768;
+    uint32_t src = s->bad_src ? 0 : (((w - 1) << 16) | (h - 1));
+    if (!s->pipe_b) {
+        s->regs[HTOTAL_A / 4]  = w + 159;
+        s->regs[VTOTAL_A / 4]  = h + 35;
+        s->regs[PIPEASRC / 4]  = src;
+        s->regs[PIPEACONF / 4] = 0x80000000u;
+    } else {
+        s->regs[HTOTAL_A / 4]  = 0;
+        s->regs[VTOTAL_A / 4]  = 0;
+        s->regs[PIPEACONF / 4] = 0;
+        s->regs[0x61000 / 4]   = w + 159;
+        s->regs[0x6100C / 4]   = h + 35;
+        s->regs[0x6101C / 4]   = src;
+        s->regs[PIPEBCONF / 4] = 0x80000000u;
+    }
     s->regs[PFIT_CONTROL / 4] = 0x80000000u;
     s->regs[DSPACNTR / 4]     = 0x80000000u;
-    s->regs[DSPASTRIDE / 4]   = 1366 * 4;
+    s->regs[DSPASTRIDE / 4]   = w * 4;
     s->regs[DSPASURF / 4]     = 0x1000000;
 }
+
+static const Property i915_stub_props[] = {
+    DEFINE_PROP_UINT32("panel-width", I915StubState, panel_width, 1366),
+    DEFINE_PROP_UINT32("panel-height", I915StubState, panel_height, 768),
+    DEFINE_PROP_BOOL("pipe-b", I915StubState, pipe_b, false),
+    DEFINE_PROP_BOOL("bad-src", I915StubState, bad_src, false),
+};
 
 static void i915_stub_class_init(ObjectClass *klass, const void *data)
 {
@@ -136,6 +171,7 @@ static void i915_stub_class_init(ObjectClass *klass, const void *data)
     k->device_id = 0x0126; /* Sandy Bridge HD Graphics 3000 (T420) */
     k->revision = 0x09;
     k->class_id = PCI_CLASS_DISPLAY_VGA;
+    device_class_set_props(dc, i915_stub_props);
     dc->desc = "Minimal Intel Sandy Bridge i915 display stub";
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
 }
