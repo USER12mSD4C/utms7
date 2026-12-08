@@ -1234,6 +1234,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
 
     p->cr3 = (u64)new_pml4;
     sched_cr3_hold((u64)new_pml4);
+    sched_vfork_done(old_cr3);
     __asm__ volatile("mov %0, %%cr3" : : "r"(new_pml4) : "memory");
     u64 target_rip = has_interp ? interp_entry : entry;
     p->user_rip = target_rip;

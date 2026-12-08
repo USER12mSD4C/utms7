@@ -153,4 +153,5 @@ u64 sched_current_cr3(void);
 int sched_cr3_release(u64 cr3);
 void sched_cr3_hold(u64 cr3);
 void sched_cr3_drop(u64 cr3);
+void sched_vfork_done(u64 old_cr3);
 #endif

@@ -615,6 +615,9 @@ void sched_exit(int code) {
     sync_from(slot);
     __asm__ volatile ("sti");
 
+    /* A CLONE_VFORK parent may be blocked waiting for this child. */
+    sched_wakeup((void*)current->cr3);
+
     sched_do_switch_yield();
 
     while (1) __asm__ volatile ("hlt");
@@ -639,6 +642,7 @@ void sched_tick(void) {
 #define CR3_REF_MAX 64
 static struct { u64 cr3; int refs; } cr3_ref_tab[CR3_REF_MAX];
 
+static u64 cr3_ref_overflow = 0;
 static void cr3_ref_inc(u64 cr3) {
     if (!cr3 || cr3 == 0x1000) return;
     for (int i = 0; i < CR3_REF_MAX; i++) {
@@ -647,6 +651,7 @@ static void cr3_ref_inc(u64 cr3) {
     for (int i = 0; i < CR3_REF_MAX; i++) {
         if (cr3_ref_tab[i].refs == 0) { cr3_ref_tab[i].cr3 = cr3; cr3_ref_tab[i].refs = 1; return; }
     }
+    cr3_ref_overflow++;
 }
 
 /* Returns 0 when the caller should free the address space. */
@@ -1465,10 +1470,41 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
 
     sync_to(slot);
     ws_enqueue_ready(sched_state, slot);
+    { extern u64 paging_virt_to_phys_for(u64*, u64); extern void print(const char*); extern void printhex(u64);
+      if (child->user_rsp >= 0x40200000ULL && child->user_rsp < 0x40300000ULL) {
+        print("[thread-end] cr3="); printhex(child->cr3); print(" topmap="); printhex(paging_virt_to_phys_for((u64*)child->cr3, child->user_rsp - 4096)); print("\n");
+      } }
     hf_put(WS_H_PROC_COUNT_C, hf(WS_H_PROC_COUNT_C) + 1);
 
     sched_irq_restore(irq_flags);
+
+    /* CLONE_VFORK (posix_spawn): suspend the parent until the child execs
+     * (its cr3 changes) or exits.  Without this the parent's cleanup -
+     * e.g. munmap of the child's scratch stack - races the child's start.
+     * The state check runs with interrupts off so an exec/exit between the
+     * check and the block cannot be lost: the waker stores READY after the
+     * block has set BLOCKED. */
+    if (flags & 0x00004000) { /* CLONE_VFORK */
+        u64 shared_cr3 = parent->cr3;
+        __asm__ volatile ("cli");
+        for (;;) {
+            u8 st = (u8)sf(slot, WS_STATE_C);
+            if (st == PROC_UNUSED || st == PROC_ZOMBIE) break;
+            if (sf(slot, WS_CR3_C) != shared_cr3) break;
+            sched_block_on((void*)shared_cr3);
+            __asm__ volatile ("cli");
+        }
+        __asm__ volatile ("sti");
+    }
     return child->pid;
+}
+
+/* Publish the current task's state so a CLONE_VFORK parent can observe an
+ * exec immediately, and wake a parent blocked on the old address space. */
+void sched_vfork_done(u64 old_cr3) {
+    if (!sched_initialized || !current) return;
+    sync_to(cur_slot());
+    sched_wakeup((void*)old_cr3);
 }
 
 void sched_wake_irq(int irq) {
