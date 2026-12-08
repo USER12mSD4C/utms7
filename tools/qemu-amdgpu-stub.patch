@@ -1,0 +1,151 @@
+Minimal AMD Polaris10 (RX570) PCI stub for QEMU (used to exercise the UTMS7 amdgpu probe)
+Apply to a QEMU 11.1.4 source tree:
+  cp tools/qemu-amdgpu-stub.c hw/display/amdgpu-stub.c
+  echo "system_ss.add(files('amdgpu-stub.c'))" >> hw/display/meson.build
+  ./configure --target-list=x86_64-softmmu --disable-docs --disable-gtk --disable-sdl --disable-vnc
+  ninja -C build qemu-system-x86_64
+Run with CONFIG_AMDGPU_PROBE=y: qemu-system-x86_64 ... -device amdgpu-stub
+
+--- hw/display/meson.build (added line) ---
+system_ss.add(files('amdgpu-stub.c'))
+
+--- hw/display/amdgpu-stub.c ---
+/*
+ * Minimal AMD Polaris10 (RX570) PCI stub.
+ *
+ * NOT an amdgpu emulator: it exposes the PCI identity, a framebuffer BAR
+ * and the MMIO BAR the UTMS7 amdgpu probe maps, so the guarded read-only
+ * probe path can be exercised in QEMU.
+ */
+#include "qemu/osdep.h"
+#include "qemu/module.h"
+#include "hw/pci/pci.h"
+#include "hw/pci/pci_device.h"
+#include "qom/object.h"
+
+#define TYPE_AMDGPU_STUB "amdgpu-stub"
+OBJECT_DECLARE_SIMPLE_TYPE(AMDGPUStubState, AMDGPU_STUB)
+
+#define AMDGPU_MMIO_SIZE 0x40000
+#define AMDGPU_FB_SIZE   0x10000000  /* 256MB aperture */
+
+/* Register byte offsets (dword index * 4) used by the probe. */
+#define REG_CONFIG_MEMSIZE  (0x150a * 4)
+#define REG_MC_SEQ_MISC0    (0x0a80 * 4)
+#define REG_MC_VM_FB_LOC    (0x0809 * 4)
+#define REG_GRBM_STATUS     (0x2000 * 4)
+
+struct AMDGPUStubState {
+    PCIDevice parent_obj;
+    MemoryRegion mmio;
+    MemoryRegion fb;
+    uint32_t regs[AMDGPU_MMIO_SIZE / 4];
+};
+
+static uint64_t amdgpu_stub_read(void *opaque, hwaddr addr, unsigned size)
+{
+    AMDGPUStubState *s = opaque;
+    uint64_t val = 0;
+
+    if (addr + size > AMDGPU_MMIO_SIZE) {
+        return 0xFFFFFFFFu;
+    }
+    for (unsigned i = 0; i < size; i++) {
+        uint64_t byte = (addr + i) & 3;
+        uint32_t word = s->regs[(addr + i) >> 2];
+        val |= (uint64_t)((word >> (byte * 8)) & 0xFF) << (i * 8);
+    }
+    return val;
+}
+
+static void amdgpu_stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    AMDGPUStubState *s = opaque;
+
+    if (addr + size > AMDGPU_MMIO_SIZE) {
+        return;
+    }
+    for (unsigned i = 0; i < size; i++) {
+        uint64_t byte = (addr + i) & 3;
+        uint32_t *word = &s->regs[(addr + i) >> 2];
+        *word = (*word & ~(0xFFu << (byte * 8))) |
+                ((uint32_t)((val >> (i * 8)) & 0xFF) << (byte * 8));
+    }
+}
+
+static const MemoryRegionOps amdgpu_stub_ops = {
+    .read = amdgpu_stub_read,
+    .write = amdgpu_stub_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* Framebuffer aperture: accept and ignore accesses. */
+static uint64_t amdgpu_stub_fb_read(void *opaque, hwaddr addr, unsigned size)
+{
+    (void)opaque; (void)addr; (void)size;
+    return 0;
+}
+
+static void amdgpu_stub_fb_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    (void)opaque; (void)addr; (void)val; (void)size;
+}
+
+static const MemoryRegionOps amdgpu_stub_fb_ops = {
+    .read = amdgpu_stub_fb_read,
+    .write = amdgpu_stub_fb_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+};
+
+static void amdgpu_stub_realize(PCIDevice *pci, Error **errp)
+{
+    AMDGPUStubState *s = AMDGPU_STUB(pci);
+
+    memory_region_init_io(&s->mmio, OBJECT(s), &amdgpu_stub_ops, s,
+                          "amdgpu-stub-mmio", AMDGPU_MMIO_SIZE);
+    pci_register_bar(pci, 5, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mmio);
+
+    memory_region_init_io(&s->fb, OBJECT(s), &amdgpu_stub_fb_ops, s,
+                          "amdgpu-stub-fb", AMDGPU_FB_SIZE);
+    pci_register_bar(pci, 0, PCI_BASE_ADDRESS_MEM_TYPE_64, &s->fb);
+
+    /* Plausible values for an 8GB RX570. */
+    s->regs[REG_CONFIG_MEMSIZE / 4] = 8192;
+    s->regs[REG_MC_SEQ_MISC0 / 4]   = 0xB0000000;
+    s->regs[REG_MC_VM_FB_LOC / 4]   = 0x0000FFFF;
+    s->regs[REG_GRBM_STATUS / 4]    = 0xA0003020;
+}
+
+static void amdgpu_stub_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+
+    k->realize = amdgpu_stub_realize;
+    k->vendor_id = 0x1002;
+    k->device_id = 0x67DF; /* Polaris 10 / RX570-580 */
+    k->revision = 0xEF;
+    k->class_id = PCI_CLASS_DISPLAY_VGA;
+    dc->desc = "Minimal AMD Polaris10 RX570 stub";
+    set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
+}
+
+static const TypeInfo amdgpu_stub_info = {
+    .name          = TYPE_AMDGPU_STUB,
+    .parent        = TYPE_PCI_DEVICE,
+    .instance_size = sizeof(AMDGPUStubState),
+    .class_init    = amdgpu_stub_class_init,
+    .interfaces    = (InterfaceInfo[]) {
+        { INTERFACE_CONVENTIONAL_PCI_DEVICE },
+        { },
+    },
+};
+
+static void amdgpu_stub_register_types(void)
+{
+    type_register_static(&amdgpu_stub_info);
+}
+
+type_init(amdgpu_stub_register_types)

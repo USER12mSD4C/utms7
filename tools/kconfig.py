@@ -44,6 +44,7 @@ OPTS = [
     ('CONFIG_I915_MMIO_READONLY','i915 MMIO read-only snapshot','bool','y',[]),
     ('CONFIG_I915_HW_BRINGUP','i915 hardware bringup','bool','n',[]),
     ('CONFIG_AMDGPU_HW_BRINGUP','amdgpu hardware bringup','bool','n',[]),
+    ('CONFIG_AMDGPU_PROBE','amdgpu probe (read-only identity snapshot)','bool','n',[]),
 ]
 
 def defaults():
