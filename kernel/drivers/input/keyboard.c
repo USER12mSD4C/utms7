@@ -139,8 +139,21 @@ int keyboard_init(void) {
     return 0;
 }
 
+static int serial_present = -1;
+
+static int serial_probe(void) {
+    if (serial_present >= 0) return serial_present;
+    outb(0x3FF, 0xA5);
+    serial_present = (inb(0x3FF) == 0xA5) ? 1 : 0;
+    return serial_present;
+}
+
 static int serial_data_ready(void) {
-    return inb(0x3FD) & 1;
+    if (!serial_probe()) return 0;
+    u8 lsr = inb(0x3FD);
+    if (!(lsr & 1)) return 0;
+    if (lsr & 0x1E) { (void)inb(0x3F8); return 0; } /* drop overrun/parity/framing/break */
+    return 1;
 }
 
 int keyboard_data_ready(void) {
