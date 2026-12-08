@@ -251,6 +251,7 @@ void pmm_free_page(void* ptr) {
     if (!pmm_bitmap || !ptr) return;
     u64 flags = mem_lock();
     u64 addr = (u64)ptr;
+
     if (addr >= pmm_base) {
         u64 idx = (addr - pmm_base) / PMM_PAGE_SIZE;
         if (idx < pmm_total) {
