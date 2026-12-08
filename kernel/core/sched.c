@@ -441,6 +441,8 @@ int sched_init(void) {
     return 0;
 }
 
+static void cr3_ref_inc(u64 cr3);
+
 int sched_create_kthread(const char* name, void (*entry)(void*), void* arg) {
     if (!sched_initialized) return -1;
 
@@ -465,6 +467,7 @@ int sched_create_kthread(const char* name, void (*entry)(void*), void* arg) {
     p->vruntime = current ? current->vruntime : 0;
     p->ticks_left = TIME_SLICE_MS / (1000 / PIT_TARGET_HZ);
     p->cr3 = current ? current->cr3 : (u64)0x1000;
+    cr3_ref_inc(p->cr3); /* kernel thread shares the creator's address space */
 
     p->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
     if (!p->kstack) {
@@ -630,6 +633,43 @@ void sched_tick(void) {
 }
 
 
+/* Address-space reference counting.  clone_vm threads share their
+ * parent's cr3, so the space may only be freed when the last task
+ * using it exits.  Spaces without an entry are unshared. */
+#define CR3_REF_MAX 64
+static struct { u64 cr3; int refs; } cr3_ref_tab[CR3_REF_MAX];
+
+static void cr3_ref_inc(u64 cr3) {
+    if (!cr3 || cr3 == 0x1000) return;
+    for (int i = 0; i < CR3_REF_MAX; i++) {
+        if (cr3_ref_tab[i].refs > 0 && cr3_ref_tab[i].cr3 == cr3) { cr3_ref_tab[i].refs++; return; }
+    }
+    for (int i = 0; i < CR3_REF_MAX; i++) {
+        if (cr3_ref_tab[i].refs == 0) { cr3_ref_tab[i].cr3 = cr3; cr3_ref_tab[i].refs = 1; return; }
+    }
+}
+
+/* Returns 0 when the caller should free the address space. */
+int sched_cr3_release(u64 cr3) {
+    if (!cr3 || cr3 == 0x1000) return 1;
+    for (int i = 0; i < CR3_REF_MAX; i++) {
+        if (cr3_ref_tab[i].refs > 0 && cr3_ref_tab[i].cr3 == cr3) {
+            cr3_ref_tab[i].refs--;
+            if (cr3_ref_tab[i].refs == 0) { cr3_ref_tab[i].cr3 = 0; return 0; }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void sched_cr3_hold(u64 cr3) { cr3_ref_inc(cr3); }
+
+/* Release one holder; frees the address space when none remain. */
+void sched_cr3_drop(u64 cr3) {
+    if (!cr3 || cr3 == 0x1000) return;
+    if (sched_cr3_release(cr3) == 0) free_address_space((u64*)cr3);
+}
+
 int sched_waitpid(int pid, int *status, int options) {
     if (!sched_initialized) return -1;
 
@@ -646,7 +686,7 @@ int sched_waitpid(int pid, int *status, int options) {
             __asm__ volatile ("sti");
 
             if (kstack) kfree((void*)kstack);
-            if (cr3 && cr3 != 0x1000) free_address_space((u64*)cr3);
+            sched_cr3_drop(cr3);
             return (int)pid;
         }
         __asm__ volatile ("sti");
@@ -755,6 +795,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
         }
         child->cr3 = (u64)cas;
     }
+    cr3_ref_inc(child->cr3);
 
     child->heap_start = parent->heap_start;
     child->heap_end = parent->heap_end;
@@ -789,7 +830,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
 
     child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
     if (!child->kstack) {
-        if (child->cr3 != (u64)0x1000) free_address_space((u64*)child->cr3);
+        sched_cr3_drop(child->cr3);
         child->state = PROC_UNUSED;
         sync_to(slot);
         __asm__ volatile ("sti");
@@ -872,11 +913,12 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
         return -1;
     }
     p->cr3 = (u64)pml4;
+    cr3_ref_inc(p->cr3);
 
     u64 max_vaddr = 0;
     u64 entry = binfmt_load(elf_data, elf_size, pml4, &max_vaddr, (void*)0);
     if (entry == 0) {
-        free_address_space(pml4);
+        sched_cr3_drop((u64)pml4);
         p->state = PROC_UNUSED;
         sync_to(slot);
         __asm__ volatile ("sti");
@@ -1184,6 +1226,7 @@ int sched_fork(void *frame_ptr) {
         }
         child->cr3 = (u64)cas;
     }
+    cr3_ref_inc(child->cr3);
 
     child->heap_start = parent->heap_start;
     child->heap_end = parent->heap_end;
@@ -1217,7 +1260,7 @@ int sched_fork(void *frame_ptr) {
         extern u64 memory_free(void), memory_used(void), memory_total(void);
         extern void print(const char*); extern void printhex(u64);
         print("[fork] kstack alloc fail free="); printhex(memory_free()); print(" used="); printhex(memory_used()); print(" total="); printhex(memory_total()); print("\n");
-        if (child->cr3 != (u64)0x1000) free_address_space((u64*)child->cr3);
+        sched_cr3_drop(child->cr3);
         child->state = PROC_UNUSED;
         sync_to(slot);
         sched_irq_restore(irq_flags);
@@ -1325,6 +1368,7 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
 
     if (clone_vm) {
         child->cr3 = parent->cr3;
+        cr3_ref_inc(child->cr3);
     } else {
         u64* cas = copy_address_space((u64*)parent->cr3);
         if (!cas) {
@@ -1334,6 +1378,7 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
             return -1;
         }
         child->cr3 = (u64)cas;
+        cr3_ref_inc(child->cr3);
     }
 
     child->heap_start = parent->heap_start;

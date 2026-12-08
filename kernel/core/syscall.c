@@ -759,6 +759,9 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
 
     u64* pml4 = (u64*)p->cr3;
     for (u64 i = 0; i < pages; i++) {
+        /* MAP_FIXED may replace an existing mapping: release the old page
+         * (or zram slot) so it is not leaked when the PTE is overwritten. */
+        paging_unmap_for_process(pml4, virt + i * 4096);
         u64 phys = (u64)pmm_alloc_page();
         if (!phys) {
             for (u64 j = 0; j < i; j++) { paging_unmap_for_process(pml4, virt + j * 4096); }
@@ -1227,6 +1230,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     memcpy((void*)auxv_base, auxv, (u64)ai*8);
 
     p->cr3 = (u64)new_pml4;
+    sched_cr3_hold((u64)new_pml4);
     __asm__ volatile("mov %0, %%cr3" : : "r"(new_pml4) : "memory");
     u64 target_rip = has_interp ? interp_entry : entry;
     p->user_rip = target_rip;
@@ -1262,10 +1266,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     kfree(argv_buf);
 
     if (old_cr3 != (u64)new_pml4) {
-        u64* old_pml4 = (u64*)old_cr3;
-        if (old_pml4 && old_pml4 != (u64*)0x1000) {
-            free_address_space(old_pml4);
-        }
+        sched_cr3_drop(old_cr3);
     }
     { extern u64 g_watch_phys; u64 va=entry&~0xFFFULL; u64*pp=(u64*)((u64)new_pml4&~0xFFFULL); u64 pe=0;
       if(pp[(va>>39)&0x1FF]&1){u64*q=(u64*)(pp[(va>>39)&0x1FF]&~0xFFFULL); if(q[(va>>30)&0x1FF]&1){u64*r=(u64*)(q[(va>>30)&0x1FF]&~0xFFFULL); if(r[(va>>21)&0x1FF]&1&&!(r[(va>>21)&0x1FF]&0x80)){u64*t=(u64*)(r[(va>>21)&0x1FF]&~0xFFFULL); pe=t[(va>>12)&0x1FF];}}}

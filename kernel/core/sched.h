@@ -150,4 +150,7 @@ int sched_irq_pending(int irq);
 void sched_irq_ack(int irq);
 process_t* sched_find_by_pid(u32 pid);
 u64 sched_current_cr3(void);
+int sched_cr3_release(u64 cr3);
+void sched_cr3_hold(u64 cr3);
+void sched_cr3_drop(u64 cr3);
 #endif
