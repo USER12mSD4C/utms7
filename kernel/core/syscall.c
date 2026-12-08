@@ -3002,6 +3002,30 @@ static long sys_fsync(trap_frame_t* frame, long fd, long a2, long a3, long a4, l
     return vfs_fsync(node);
 }
 
+static long sys_ftruncate(trap_frame_t* frame, long fd, long length, long a3, long a4, long a5, long a6) {
+    (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
+    process_t* p = sched_current();
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -9; /* EBADF */
+    if (length < 0) return -22;
+    if (p->fds[fd].type != FD_TYPE_FILE) return -22;
+    vfs_node_t* node = p->fds[fd].data.vnode;
+    if (!node) return -9;
+    if (!node->fs || !node->fs->truncate) return -38; /* ENOSYS */
+    return node->fs->truncate(node, (u64)length);
+}
+
+static long sys_truncate(trap_frame_t* frame, long path, long length, long a3, long a4, long a5, long a6) {
+    (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (!is_user_pointer((void*)path)) return -14;
+    if (length < 0) return -22;
+    char path_buf[256];
+    if (copy_string_from_user(path_buf, (const char*)path, 255) != 0) return -14;
+    vfs_node_t* node = vfs_resolve_path(path_buf);
+    if (!node) return -2; /* ENOENT */
+    if (!node->fs || !node->fs->truncate) return -38;
+    return node->fs->truncate(node, (u64)length);
+}
+
 static long sys_fs_register(trap_frame_t* frame, long name, long a2, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return 0;
@@ -3261,6 +3285,8 @@ int syscall_init(void) {
     syscall_table[SYS_readlink] = sys_readlink;
     syscall_table[SYS_sync] = sys_sync;
     syscall_table[SYS_fsync] = sys_fsync;
+    syscall_table[SYS_truncate] = sys_truncate;
+    syscall_table[SYS_ftruncate] = sys_ftruncate;
     syscall_table[SYS_fdatasync] = sys_fsync;
 
     syscall_table[96] = sys_gettimeofday;

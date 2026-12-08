@@ -1006,12 +1006,79 @@ export fn ext4_w_write(u64 node, u64 buf, u64 size, u64 off) -> i32 {
 
 export fn ext4_w_truncate(u64 node, u64 size) -> i32 {
     if (ext4:mounted == 0) { return(-EINVAL); }
-    if (size != 0) { return(-1); }
     u32 ino = (u32)node_fs_data(node);
     if (read_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
-    inode_free_blocks((u64)ibuf);
+    u64 old = inode_file_size((u64)ibuf);
+    if (size == old) { return(0); }
+    u64 keep = (size + 4095) / 4096;
+    u64 have = (old + 4095) / 4096;
+    u64 freed = 0;
+    // Shrink or clip the inline extent list (depth 0).
+    u64 hdr = (u64)ibuf + (u64)IN_BLOCK;
+    if (rd_u16(hdr, 0) == (u16)EXT4_EXT_MAGIC) {
+        if (rd_u16(hdr, 6) != 0) { return(-EIO); }
+        u16 entries = rd_u16(hdr, 2);
+        u16 i = 0;
+        u16 out = 0;
+        while (i < entries) {
+            u64 eo = hdr + 12 + (u64)i * 12;
+            u32 eb = rd_u32(eo, 0);
+            u16 len = rd_u16(eo, 4);
+            u16 hi = rd_u16(eo, 6);
+            u32 lo = rd_u32(eo, 8);
+            u32 rl = (u32)len & 0x7FFF;
+            u64 pb = ((u64)hi << 32) | (u64)lo;
+            u32 nrl = rl;
+            if ((u64)eb >= keep) { nrl = 0; }
+            else if ((u64)eb + (u64)rl > keep) { nrl = (u32)(keep - (u64)eb); }
+            if (nrl < rl) {
+                u32 j = nrl;
+                while (j < rl) { free_block(pb + (u64)j); freed = freed + 1; j = j + 1; }
+            }
+            if (nrl > 0) {
+                u64 e2 = hdr + 12 + (u64)out * 12;
+                mem_store_u32(e2, eb);
+                mem_store_u16(e2 + 4, (u16)nrl);
+                mem_store_u16(e2 + 6, hi);
+                mem_store_u32(e2 + 8, lo);
+                out = out + 1;
+            }
+            i = i + 1;
+        }
+        mem_store_u16(hdr + 2, out);
+    }
+    // Grow: allocate and zero new blocks.
+    if (size > old) {
+        u64 ib = have;
+        while (ib < keep) {
+            u64 pb = alloc_block();
+            if (pb == 0) { return(-ENOSPC); }
+            if (extent_append((u64)ibuf, (u32)ib, pb) != 0) { free_block(pb); return(-ENOSPC); }
+            u64 z = 0;
+            while (z < 4096) { mem_store_u8((u64)dbuf + z, 0); z = z + 1; }
+            write_block(pb, (u64)dbuf);
+            ib = ib + 1;
+        }
+    }
+    // Zero the tail of the last kept block when shrinking mid-block.
+    if (size < old && (size % 4096) != 0) {
+        u64 pb = extent_map((u64)ibuf, (u32)(size / 4096));
+        if (pb != 0) {
+            if (read_block(pb, (u64)dbuf) == 0) {
+                u64 off = size % 4096;
+                while (off < 4096) { mem_store_u8((u64)dbuf + off, 0); off = off + 1; }
+                write_block(pb, (u64)dbuf);
+            }
+        }
+    }
+    mem_store_u32((u64)ibuf + (u64)IN_SIZE_LO, (u32)size);
+    mem_store_u32((u64)ibuf + (u64)IN_SIZE_HIGH, (u32)(size >> 32));
+    u32 secs = rd_u32((u64)ibuf, (u64)IN_BLOCKS_LO);
+    if (size > old) { secs = secs + (u32)((keep - have) * 8); }
+    else { secs = secs - (u32)(freed * 8); }
+    mem_store_u32((u64)ibuf + (u64)IN_BLOCKS_LO, secs);
     if (write_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
-    mem_store_u64(node + (u64)VN_SIZE, 0);
+    mem_store_u64(node + (u64)VN_SIZE, size);
     return(0);
 }
 

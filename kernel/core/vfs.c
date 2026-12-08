@@ -312,6 +312,28 @@ static int ramfs_unmount(vfs_node_t* root) {
     return 0;
 }
 
+static int ramfs_truncate(vfs_node_t* node, u64 size) {
+    if (!node || node->type != VFS_FILE) return -1;
+    if (size > node->capacity) {
+        u64 new_cap = node->capacity ? node->capacity : 4096;
+        while (new_cap < size) new_cap *= 2;
+        u8* nd = kmalloc(new_cap);
+        if (!nd) return -1;
+        memset(nd, 0, new_cap);
+        if (node->data && node->size > 0) {
+            u64 keep = node->size < size ? node->size : size;
+            memcpy(nd, node->data, keep);
+        }
+        node->data = nd;
+        node->capacity = new_cap;
+        node->data_external = 0;
+    } else if (size < node->size && node->data) {
+        memset((u8*)node->data + size, 0, node->size - size);
+    }
+    node->size = size;
+    return 0;
+}
+
 static vfs_fs_ops_t ramfs_ops = {
     .name = "ramfs",
     .mount = ramfs_mount,
@@ -324,6 +346,7 @@ static vfs_fs_ops_t ramfs_ops = {
     .readlink = ramfs_readlink,
     .read = ramfs_read,
     .write = ramfs_write,
+    .truncate = ramfs_truncate,
     .readdir = ramfs_readdir,
     .stat = ramfs_stat,
     .rename = ramfs_rename,
