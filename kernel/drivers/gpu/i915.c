@@ -504,8 +504,19 @@ int i915_bios_pipe_size(u32* out_width, u32* out_height) {
         h = (i915_read32(0x6000C) & 0xFFFFu) + 1; /* VTOTAL_A */
     }
     if (w < 320 || w > 4096 || h < 200 || h > 4096) {
+        /* Pipe B (LVDS is often on B on Sandy Bridge) */
+        if ((i915_read32(0x71008) & PIPE_ENABLE) != 0) { /* PIPEBCONF */
+            w = (i915_read32(0x61000) & 0xFFFFu) + 1; /* HTOTAL_B */
+            h = (i915_read32(0x6100C) & 0xFFFFu) + 1; /* VTOTAL_B */
+        }
+    }
+    if (w < 320 || w > 4096 || h < 200 || h > 4096) {
         w = i915_pipe_hactive();
         h = i915_pipe_vactive();
+        if (w < 320 || w > 4096 || h < 200 || h > 4096) {
+            w = (i915_read32(0x6101C) >> 16) + 1; /* PIPEBSRC */
+            h = (i915_read32(0x6101C) & 0xFFFFu) + 1;
+        }
     }
     if (w < 320 || w > 4096 || h < 200 || h > 4096) return -1;
     if (out_width) *out_width = w;
