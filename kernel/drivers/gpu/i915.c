@@ -459,6 +459,16 @@ int i915_init(pci_dev_t* dev) {
     /* Map MMIO; writability depends on CONFIG_I915_MMIO_READONLY. */
     if (i915_mmio_map() == 0) {
         i915_snapshot_display_state();
+        print("  i915: raw A conf="); printhex(i915_read32(0x70008));
+        print(" htot="); printhex(i915_read32(0x60000));
+        print(" vtot="); printhex(i915_read32(0x6000C));
+        print(" src="); printhex(i915_read32(0x6001C));
+        print(" B conf="); printhex(i915_read32(0x71008));
+        print(" htot="); printhex(i915_read32(0x61000));
+        print(" vtot="); printhex(i915_read32(0x6100C));
+        print(" src="); printhex(i915_read32(0x6101C));
+        print(" pfit="); printhex(i915_read32(0x61230));
+        print("\n");
         i915_read_gmch_info();
         i915_read_stolen_info();
         if (sc.mmio_readonly) {
@@ -494,6 +504,16 @@ static u32 i915_pipe_vactive(void) {
 
 int i915_bios_pipe_size(u32* out_width, u32* out_height) {
     if (!sc.mmio_mapped) return -1;
+    print("  i915: raw A conf="); printhex(i915_read32(0x70008));
+    print(" htot="); printhex(i915_read32(0x60000));
+    print(" vtot="); printhex(i915_read32(0x6000C));
+    print(" src="); printhex(i915_read32(0x6001C));
+    print(" B conf="); printhex(i915_read32(0x71008));
+    print(" htot="); printhex(i915_read32(0x61000));
+    print(" vtot="); printhex(i915_read32(0x6100C));
+    print(" src="); printhex(i915_read32(0x6101C));
+    print(" pfit="); printhex(i915_read32(0x61230));
+    print("\n");
     u32 w = 0;
     u32 h = 0;
     /* The pipe timing is what the panel receives; the panel fitter scales
