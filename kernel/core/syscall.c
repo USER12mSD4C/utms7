@@ -1271,7 +1271,6 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
       if(pp[(va>>39)&0x1FF]&1){u64*q=(u64*)(pp[(va>>39)&0x1FF]&~0xFFFULL); if(q[(va>>30)&0x1FF]&1){u64*r=(u64*)(q[(va>>30)&0x1FF]&~0xFFFULL); if(r[(va>>21)&0x1FF]&1&&!(r[(va>>21)&0x1FF]&0x80)){u64*t=(u64*)(r[(va>>21)&0x1FF]&~0xFFFULL); pe=t[(va>>12)&0x1FF];}}}
       (void)pe; }
     kfree(elf_data);
-    kfree(argv_buf);
     return 0;
 }
 

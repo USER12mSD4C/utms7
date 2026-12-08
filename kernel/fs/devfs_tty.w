@@ -74,8 +74,8 @@ fn sb(u64 base, u64 i, u8 c) -> u64 { mem_store_u8(base + i, c); return(0); }
 fn init_ops(u64 ops, u64 name, u64 read, u64 write) -> u64 {
     for (u64 i = 0; i < 20; i++) { mem_store_u64(ops + i*8, 0); }
     mem_store_u64(ops, name);
-    mem_store_u64(ops + 72, read);
-    mem_store_u64(ops + 80, write);
+    mem_store_u64(ops + 80, read);
+    mem_store_u64(ops + 88, write);
     return(0);
 }
 
