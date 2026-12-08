@@ -1167,7 +1167,9 @@ int spawn_userspace_init(void) {
     u8 *init_data = NULL;
     u32 init_size = 0;
 
-    if (vfs_read_entire("/init", &init_data, &init_size) == 0) {
+    const char* init_paths[] = {"/sbin/init", "/bin/init", "/init", 0};
+    for (int i = 0; init_paths[i]; i++) {
+        if (vfs_read_entire(init_paths[i], &init_data, &init_size) != 0) continue;
         int pid = sched_create_process("init", init_data, init_size);
         kfree(init_data);
         if (pid >= 0) return 0;

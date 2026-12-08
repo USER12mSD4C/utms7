@@ -181,21 +181,25 @@ void multiboot_modules_to_ramfs(void) {
             }
             if (path[0] && strncmp(path, "/modules/", 9) == 0) {
                 const char* bname = strrchr(path, '/'); bname = bname ? bname + 1 : path;
-                char ap[256]; snprintf(ap, sizeof(ap), "/%s", bname);
-                node = vfs_open(ap, 0x40 | 0x200, 0644);
-                if (node) {
-                    if (node->data && !node->data_external) kfree(node->data);
-                    node->data = (u8*)(u64)mod_start; node->size = msz; node->capacity = msz; node->data_external = 1;
-                    vfs_close(node);
-                }
-                char* dot = strrchr(ap, '.');
-                if (dot && strcmp(dot, ".bin") == 0) {
-                    *dot = 0;
+                /* Executables also get a /bin alias; shared libraries stay in
+                 * /modules and are reached through the /lib64 symlinks. */
+                if (strstr(bname, ".so") == NULL) {
+                    char ap[256]; snprintf(ap, sizeof(ap), "/bin/%s", bname);
                     node = vfs_open(ap, 0x40 | 0x200, 0644);
                     if (node) {
                         if (node->data && !node->data_external) kfree(node->data);
                         node->data = (u8*)(u64)mod_start; node->size = msz; node->capacity = msz; node->data_external = 1;
                         vfs_close(node);
+                    }
+                    char* dot = strrchr(ap, '.');
+                    if (dot && strcmp(dot, ".bin") == 0) {
+                        *dot = 0;
+                        node = vfs_open(ap, 0x40 | 0x200, 0644);
+                        if (node) {
+                            if (node->data && !node->data_external) kfree(node->data);
+                            node->data = (u8*)(u64)mod_start; node->size = msz; node->capacity = msz; node->data_external = 1;
+                            vfs_close(node);
+                        }
                     }
                 }
             }

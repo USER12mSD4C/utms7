@@ -5,6 +5,15 @@
 int main(void) {
     /* stage dynamic loader/libs for Linux binaries - symlink to avoid ramfs heap bloat */
     mkdir("/lib64",0755); mkdir("/lib",0755); mkdir("/bin",0755); mkdir("/modules",0755);
+    /* Standard root hierarchy so files do not all live in /. */
+    mkdir("/etc",0755); mkdir("/home",0755); mkdir("/root",0755);
+    mkdir("/var",0755); mkdir("/var/log",0755); mkdir("/var/tmp",0755);
+    mkdir("/tmp",0755); mkdir("/run",0755);
+    mkdir("/usr",0755); mkdir("/usr/bin",0755); mkdir("/usr/sbin",0755);
+    mkdir("/usr/lib",0755); mkdir("/usr/share",0755);
+    mkdir("/sbin",0755); mkdir("/mnt",0755); mkdir("/media",0755);
+    mkdir("/opt",0755); mkdir("/srv",0755);
+    mkdir("/proc",0755); mkdir("/sys",0755); mkdir("/dev",0755);
     {
         const char* mods[]={"/ld-linux-x86-64.so.2","/modules/ld-linux-x86-64.so.2","/ld-linux.so.2","/modules/ld-linux.so.2","/ld-linux-x86-64.so.2.bin","/modules/ld-linux-x86-64.so.2.bin",0};
         struct stat st; if(stat("/lib64/ld-linux-x86-64.so.2",&st)!=0){
