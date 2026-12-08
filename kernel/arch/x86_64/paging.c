@@ -503,6 +503,25 @@ int paging_unmap_for_process(u64* pml4_ptr, u64 virt_addr) {
     return 0;
 }
 
+int paging_range_free(u64* pml4, u64 virt, u64 pages) {
+    if (!pml4) return 0;
+    for (u64 i = 0; i < pages; i++) {
+        u64 v = virt + i * 4096;
+        u64 pml4_idx = (v >> 39) & 0x1FF;
+        if (!(pml4[pml4_idx] & PAGE_PRESENT)) continue;
+        u64* pdpt = (u64*)(pml4[pml4_idx] & ~0xFFFULL);
+        u64 pdpt_idx = (v >> 30) & 0x1FF;
+        if (!(pdpt[pdpt_idx] & PAGE_PRESENT)) continue;
+        u64* pd = (u64*)(pdpt[pdpt_idx] & ~0xFFFULL);
+        u64 pd_idx = (v >> 21) & 0x1FF;
+        if (!(pd[pd_idx] & PAGE_PRESENT)) continue;
+        if (pd[pd_idx] & PAGE_HUGE) return 0;
+        u64* pt = (u64*)(pd[pd_idx] & ~0xFFFULL);
+        if (pt[(v >> 12) & 0x1FF] & PAGE_PRESENT) return 0;
+    }
+    return 1;
+}
+
 void paging_free_user_range(u64* pml4, u64 virt, u64 pages) {
     if (!pml4) return;
     for (u64 i = 0; i < pages; i++) {

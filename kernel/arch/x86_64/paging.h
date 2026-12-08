@@ -30,6 +30,7 @@ u64* copy_address_space(u64* src_pml4);
 u64 paging_virt_to_phys_for(u64* pml4_ptr, u64 virt_addr);
 int paging_unmap_for_process(u64* pml4, u64 virt_addr);
 void paging_free_user_range(u64* pml4, u64 virt, u64 pages);
+int paging_range_free(u64* pml4, u64 virt, u64 pages);
 int paging_zram_reclaim_process(u64* pml4, u64 max_pages);
 int paging_zram_fault(u64* pml4, u64 fault_addr);
 

@@ -734,7 +734,10 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
         virt = p->heap_end;
         if (addr) {
             u64 hint = (u64)addr & ~0xFFFULL;
-            if (hint >= 0x40000000ULL && hint + pages*4096 < 0x0000800000000000ULL) virt = hint;
+            /* A hint is advisory: only take it when the range is free,
+             * like Linux.  Otherwise fall back to the heap end. */
+            if (hint >= 0x40000000ULL && hint + pages*4096 < 0x0000800000000000ULL &&
+                paging_range_free((u64*)p->cr3, hint, pages)) virt = hint;
         }
         if (virt < 0x40000000ULL) virt = 0x40000000ULL;
     }
