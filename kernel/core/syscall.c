@@ -2946,6 +2946,10 @@ static int resolve_at(int dirfd, const char* path, char* out, u32 outsz) {
     snprintf(out,outsz,"/%s",path);
     return 0;
 }
+static long sys_fchmodat(trap_frame_t*,long,long,long,long,long,long);
+static long sys_chmod(trap_frame_t* frame,long path,long mode,long a3,long a4,long a5,long a6){
+    return sys_fchmodat(frame, -100 /* AT_FDCWD */, path, mode, 0, a5, a6);
+}
 static long sys_fchmodat(trap_frame_t* frame,long dirfd,long path,long mode,long flags,long a5,long a6){
     (void)frame;(void)flags;(void)a5;(void)a6;
     if(!is_user_pointer((void*)path)) return -14;
@@ -3428,6 +3432,8 @@ int syscall_init(void) {
     syscall_table[435] = sys_clone3;
     syscall_table[434] = sys_enosys; /* pidfd_open TODO */
     syscall_table[424] = sys_enosys; /* pidfd_send_signal TODO */
+    syscall_table[90] = sys_chmod;
+    syscall_table[268] = sys_fchmodat;
     syscall_table[452] = sys_fchmodat; /* fchmodat2 best-effort */
     syscall_table[332] = sys_statx; /* statx */
     syscall_table[439] = sys_faccessat; /* faccessat2 */

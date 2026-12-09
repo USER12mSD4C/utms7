@@ -1,6 +1,7 @@
 #include "unix.h"
 #include "sched.h"
 #include "memory.h"
+#include "vfs.h"
 #include "../../include/string.h"
 
 #define MAX_UNIX_SOCKETS 64
@@ -42,20 +43,21 @@ int unix_socket_create(void) {
     if (!p) return -1;
 
     int fd = -1;
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < MAX_FDS; i++) {
         if (!p->fds[i].used) { fd = i; break; }
     }
     if (fd == -1) return -1;
 
     p->fds[fd].used = 1;
     p->fds[fd].type = FD_TYPE_UNIX;
+    p->fds[fd].flags = 2; /* O_RDWR */
     p->fds[fd].data.unix_sock = sock;
     return fd;
 }
 
 int unix_bind(int fd, const char *path) {
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -65,12 +67,17 @@ int unix_bind(int fd, const char *path) {
 
     strncpy(sock->path, path, UNIX_MAX_PATH - 1);
     sock->path[UNIX_MAX_PATH - 1] = '\0';
+    /* Materialize the socket path in the VFS so chmod/stat/connect can see
+     * it, like Linux's socket inode.  The node is removed when the socket
+     * closes. */
+    vfs_node_t* node = vfs_open(path, 1|64, 0777); /* O_WRONLY|O_CREAT */
+    if (node) vfs_close(node);
     return 0;
 }
 
 int unix_listen(int fd, int backlog) {
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -86,7 +93,7 @@ int unix_listen(int fd, int backlog) {
 
 int unix_accept(int fd) {
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -97,20 +104,12 @@ int unix_accept(int fd) {
         sched_block_on(sock);
     }
 
-    unix_socket_t *client = sock->backlog[sock->backlog_head];
+    unix_socket_t *new_sock = sock->backlog[sock->backlog_head];
     sock->backlog_head = (sock->backlog_head + 1) % 16;
     sock->backlog_count--;
 
-    unix_socket_t *new_sock = alloc_socket();
-    if (!new_sock) return -1;
-
-    new_sock->connected = 1;
-    new_sock->peer = client;
-    client->peer = new_sock;
-    client->connected = 1;
-
     int new_fd = -1;
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < MAX_FDS; i++) {
         if (!p->fds[i].used) { new_fd = i; break; }
     }
     if (new_fd == -1) {
@@ -120,15 +119,15 @@ int unix_accept(int fd) {
 
     p->fds[new_fd].used = 1;
     p->fds[new_fd].type = FD_TYPE_UNIX;
+    p->fds[new_fd].flags = 2; /* O_RDWR */
     p->fds[new_fd].data.unix_sock = new_sock;
 
-    sched_wakeup(client);
     return new_fd;
 }
 
 int unix_connect(int fd, const char *path) {
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -138,23 +137,27 @@ int unix_connect(int fd, const char *path) {
     if (!server || !server->listening) return -1;
     if (server->backlog_count >= 16) return -1;
 
-    server->backlog[server->backlog_tail] = sock;
+    /* Linux semantics: connect completes as soon as the connection is
+     * queued; accept later hands out the server-side socket.  Create the
+     * server side now so data written before accept is buffered. */
+    unix_socket_t *new_sock = alloc_socket();
+    if (!new_sock) return -1;
+    new_sock->connected = 1;
+    new_sock->peer = sock;
+    sock->peer = new_sock;
+    sock->connected = 1;
+
+    server->backlog[server->backlog_tail] = new_sock;
     server->backlog_tail = (server->backlog_tail + 1) % 16;
     server->backlog_count++;
 
     sched_wakeup(server);
-
-    while (!sock->connected && !sock->closed) {
-        sched_block_on(sock);
-    }
-
-    if (sock->closed) return -1;
     return 0;
 }
 
 int unix_send(int fd, const void *buf, int len) {
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -190,7 +193,7 @@ int unix_send(int fd, const void *buf, int len) {
 }
 
 int unix_recv(int fd, void *buf, int len) {    process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -222,7 +225,7 @@ int unix_recv(int fd, void *buf, int len) {    process_t *p = sched_current();
  * entry; the receiver takes ownership when it installs them. */
 int unix_send_fds(int fd, const void *buf, int len, const fd_entry_t *fds, int nfds) {
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -252,7 +255,7 @@ int unix_send_fds(int fd, const void *buf, int len, const fd_entry_t *fds, int n
 
 int unix_recv_fds(int fd, void *buf, int len, fd_entry_t *fds, int *nfds) {
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -280,7 +283,7 @@ int unix_socketpair(int fds[2]) {
     a->connected = 1; b->connected = 1;
     a->peer = b; b->peer = a;
     int fd0=-1, fd1=-1;
-    for (int i=0;i<32;i++) if(!p->fds[i].used){ if(fd0<0) fd0=i; else { fd1=i; break; } }
+    for (int i=0;i<MAX_FDS;i++) if(!p->fds[i].used){ if(fd0<0) fd0=i; else { fd1=i; break; } }
     if (fd0<0 || fd1<0) { a->id=0; b->id=0; return -1; }
     p->fds[fd0].used=1; p->fds[fd0].type=FD_TYPE_UNIX; p->fds[fd0].data.unix_sock=a;
     p->fds[fd1].used=1; p->fds[fd1].type=FD_TYPE_UNIX; p->fds[fd1].data.unix_sock=b;
@@ -290,7 +293,7 @@ int unix_socketpair(int fds[2]) {
 
 int unix_close(int fd) {
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= 32 || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (p->fds[fd].type != FD_TYPE_UNIX) return -1;
 
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
@@ -305,6 +308,7 @@ int unix_close(int fd) {
     }
 
     sock->closed = 1;
+    if (sock->path[0] != '\0') { vfs_unlink(sock->path); sock->path[0] = '\0'; }
     sched_wakeup(sock);
 
     if (sock->peer) {
