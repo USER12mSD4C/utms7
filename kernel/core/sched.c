@@ -15,6 +15,7 @@
 #include "../arch/x86_64/gdt.h"
 #include "syscall.h"
 #include "elf.h"
+extern void kpipe_fd_ref(fd_entry_t* e);
 
 #define TIME_SLICE_MS       10
 #define MAX_PROCESSES       64
@@ -877,6 +878,8 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
         } else if (child->fds[i].type == FD_TYPE_KCHAN && child->fds[i].data.vnode) {
             typedef struct { int refcount; } kchan_ref_t;
             ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
+        } else if (child->fds[i].type == 6 || child->fds[i].type == 7) {
+            kpipe_fd_ref(&child->fds[i]);
         }
     }
 
@@ -1310,6 +1313,8 @@ int sched_fork(void *frame_ptr) {
         } else if (child->fds[i].type == FD_TYPE_KCHAN && child->fds[i].data.vnode) {
             typedef struct { int refcount; } kchan_ref_t;
             ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
+        } else if (child->fds[i].type == 6 || child->fds[i].type == 7) {
+            kpipe_fd_ref(&child->fds[i]);
         }
     }
 
@@ -1466,6 +1471,8 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
         } else if (child->fds[i].type == FD_TYPE_KCHAN && child->fds[i].data.vnode) {
             typedef struct { int refcount; } kchan_ref_t;
             ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
+        } else if (child->fds[i].type == 6 || child->fds[i].type == 7) {
+            kpipe_fd_ref(&child->fds[i]);
         }
     }
     (void)clone_files;

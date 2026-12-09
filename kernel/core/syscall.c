@@ -577,6 +577,34 @@ static long sys_open(trap_frame_t* frame, long path, long flags, long mode, long
 }
 
 
+/* Account for a duplicated or inherited pipe endpoint.  Every fd that
+ * refers to an end must be counted, otherwise closing one copy (e.g. the
+ * child's inherited write end after fork) makes the peer see EOF while
+ * the other process still holds the pipe open. */
+void kpipe_fd_ref(fd_entry_t* e) {
+    if (!e) return;
+    if (e->type == 6 || e->type == 7) {
+        int pi = (int)(unsigned long)e->data.vnode - 1;
+        if (pi >= 0 && pi < MAX_PIPES) {
+            if (e->type == 6) kpipes[pi].readers++;
+            else kpipes[pi].writers++;
+        }
+    }
+}
+
+/* Release a pipe endpoint's references; used by close and process exit. */
+void kpipe_release_fd(fd_entry_t* e) {
+    if (!e) return;
+    if (e->type == 6 || e->type == 7) {
+        int pi = (int)(unsigned long)e->data.vnode - 1;
+        if (pi >= 0 && pi < MAX_PIPES) {
+            if (e->type == 6 && kpipes[pi].readers > 0) kpipes[pi].readers--;
+            if (e->type == 7 && kpipes[pi].writers > 0) kpipes[pi].writers--;
+            if (kpipes[pi].readers == 0 && kpipes[pi].writers == 0) memset(&kpipes[pi], 0, sizeof(kpipes[pi]));
+        }
+    }
+}
+
 static long sys_close(trap_frame_t* frame, long fd, long a2, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
@@ -1769,7 +1797,7 @@ static void fd_entry_release(fd_entry_t* e) {
 
 static int fd_entry_install(process_t* p, fd_entry_t* e) {
     for (int i = 3; i < MAX_FDS; i++) {
-        if (!p->fds[i].used) { p->fds[i] = *e; return i; }
+        if (!p->fds[i].used) { p->fds[i] = *e; kpipe_fd_ref(&p->fds[i]); return i; }
     }
     return -1;
 }
@@ -2519,6 +2547,7 @@ static long sys_dup(trap_frame_t* frame, long oldfd, long a2, long a3, long a4, 
             p->fds[i].flags &= ~O_CLOEXEC;
             if ((p->fds[i].type == FD_TYPE_FILE || p->fds[i].type == FD_TYPE_DRM) && p->fds[i].data.vnode)
                 vfs_retain(p->fds[i].data.vnode);
+            kpipe_fd_ref(&p->fds[i]);
             return i;
         }
     }
@@ -2537,6 +2566,7 @@ static long sys_dup2(trap_frame_t* frame, long oldfd, long newfd, long a3, long 
     p->fds[newfd].flags &= ~O_CLOEXEC;
     if ((p->fds[newfd].type == FD_TYPE_FILE || p->fds[newfd].type == FD_TYPE_DRM) && p->fds[newfd].data.vnode)
         vfs_retain(p->fds[newfd].data.vnode);
+    kpipe_fd_ref(&p->fds[newfd]);
     return newfd;
 }
 
