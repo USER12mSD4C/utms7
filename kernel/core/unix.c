@@ -133,6 +133,10 @@ int unix_connect(int fd, const char *path) {
     unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
     if (!sock || sock->closed) return -1;
 
+    /* Abstract addresses ("\0name") share the name namespace with path
+     * sockets here: match on the effective name so clients trying
+     * "@/tmp/.X11-unix/X0" reach a server bound to "/tmp/.X11-unix/X0". */
+    if (path[0] == '\0') path = path + 1;
     unix_socket_t *server = find_socket_by_path(path);
     if (!server || !server->listening) return -1;
     if (server->backlog_count >= 16) return -1;
