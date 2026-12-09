@@ -2977,6 +2977,13 @@ static long sys_getuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,l
 static long sys_getgid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
 static long sys_geteuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
 static long sys_getegid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
+/* Credential changes: UTMS7 is single-user, every process is root
+ * (uid/gid 0).  No-op changes succeed; anything else is refused. */
+static long sys_setuid_gid(trap_frame_t* f,long id,long a2,long a3,long a4,long a5,long a6){
+    (void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
+    if (id == 0 || id == -1) return 0;
+    return -1; /* EPERM */
+}
 static long sys_gettid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; process_t* p=sched_current(); return p?p->pid:1;}
 static long sys_tgkill(trap_frame_t* f,long tgid,long tid,long sig,long a4,long a5,long a6){
     (void)f;(void)a4;(void)a5;(void)a6;
@@ -3318,6 +3325,12 @@ int syscall_init(void) {
     syscall_table[SYS_getgid] = sys_getgid;
     syscall_table[SYS_geteuid] = sys_geteuid;
     syscall_table[SYS_getegid] = sys_getegid;
+    syscall_table[SYS_setuid] = sys_setuid_gid;
+    syscall_table[SYS_setgid] = sys_setuid_gid;
+    syscall_table[SYS_setreuid] = sys_setuid_gid;
+    syscall_table[SYS_setregid] = sys_setuid_gid;
+    syscall_table[SYS_setresuid] = sys_setuid_gid;
+    syscall_table[SYS_setresgid] = sys_setuid_gid;
     syscall_table[SYS_tgkill] = sys_tgkill;
     syscall_table[SYS_gettid] = sys_gettid;
     syscall_table[SYS_getcwd] = sys_getcwd;

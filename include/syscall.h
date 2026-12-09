@@ -59,6 +59,12 @@
 #define SYS_getgid          104
 #define SYS_geteuid         107
 #define SYS_getegid         108
+#define SYS_setuid          105
+#define SYS_setgid          106
+#define SYS_setreuid        113
+#define SYS_setregid        114
+#define SYS_setresuid       117
+#define SYS_setresgid       119
 #define SYS_getppid         110
 #define SYS_setpgid         109
 #define SYS_arch_prctl      158
