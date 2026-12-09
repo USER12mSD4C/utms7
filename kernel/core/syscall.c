@@ -2760,6 +2760,7 @@ static long sys_poll(trap_frame_t* frame, long fds, long nfds, long timeout, lon
                 if (p->fds[fd].type == 9) { if((kfds[i].events&1) && p->fds[fd].pos!=0){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 10){ if(kfds[i].events&1){kfds[i].revents|=1; ready++;} continue; }
                 if (p->fds[fd].type == 11){ /* signalfd: never ready in minimal impl */ continue; }
+                if (p->fds[fd].type == FD_TYPE_UNIX) { short re = unix_poll_fd(fd, kfds[i].events); if (re != 0) { kfds[i].revents = re; ready++; } continue; }
                 if (p->fds[fd].type == FD_TYPE_KCHAN) { short re=0; if(kchan_poll_fd(p, fd, kfds[i].events, &re)){kfds[i].revents=re; ready++;} continue; }
                 if ((p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) && p->fds[fd].data.vnode) {
                     if (kfds[i].events & 1) { kfds[i].revents |= 1; ready++; }

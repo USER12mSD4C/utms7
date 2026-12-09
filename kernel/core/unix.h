@@ -51,5 +51,7 @@ int unix_send_fds(int fd, const void *buf, int len, const fd_entry_t *fds, int n
 int unix_recv_fds(int fd, void *buf, int len, fd_entry_t *fds, int *nfds);
 int unix_close(int fd);
 int unix_socketpair(int fds[2]);
+/* Poll revents for a unix socket fd; EPOLLIN = 1, EPOLLOUT = 4. */
+short unix_poll_fd(int fd, short events);
 
 #endif

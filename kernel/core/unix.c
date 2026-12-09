@@ -295,6 +295,22 @@ int unix_socketpair(int fds[2]) {
     return 0;
 }
 
+short unix_poll_fd(int fd, short events) {
+    process_t *p = sched_current();
+    short re = 0;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return 0;
+    if (p->fds[fd].type != FD_TYPE_UNIX) return 0;
+    unix_socket_t *sock = (unix_socket_t *)p->fds[fd].data.unix_sock;
+    if (!sock) return 0;
+    if (events & 1) {
+        if (sock->listening) { if (sock->backlog_count > 0) re |= 1; }
+        else if (sock->write_len > 0) re |= 1;             /* buffered data */
+        else if (!sock->peer || sock->peer->closed) re |= 1; /* EOF/hangup */
+    }
+    if ((events & 4) && !sock->listening && !sock->closed) re |= 4;
+    return re;
+}
+
 int unix_close(int fd) {
     process_t *p = sched_current();
     if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
