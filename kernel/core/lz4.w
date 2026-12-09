@@ -10,7 +10,11 @@ const LZ4_MAX_DIST = 65535;
 const LZ4_MFLIMIT = 12;
 
 fn lz4_hash(u32 seq) -> u32 {
-    return((seq * 2654435761) >> 20);
+    // Keep the product in 32-bit arithmetic: the literal is 64-bit, so
+    // without the u32 truncation the index explodes past the 4096-entry
+    // hash table and corrupts the kernel stack/heap.
+    u32 v = seq * 2654435761;
+    return(v >> 20);
 }
 
 fn lz4_read32(u8* p, i32 off) -> u32 {

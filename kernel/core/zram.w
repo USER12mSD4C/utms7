@@ -46,7 +46,8 @@ u64 zram_watermark = 0;
 u64 zram_used = 0;
 u64 zram_orig = 0;
 u32 zram_slot_count = 0;
-u64 zram_slots = 0;
+ZramSlot* zram_slots = 0;
+u32* zram_free_stack = 0;
 u64 zram_compress_ops = 0;
 u64 zram_decompress_ops = 0;
 u64 zram_reclaim_pages = 0;
@@ -57,6 +58,15 @@ u32 zram_ready = 0;
 
 fn zr_lock() -> u64 { zram_lock(); return(0); }
 fn zr_unlock() -> u64 { zram_unlock(); return(0); }
+
+// Slot table and free stack are allocated on first use so an idle zram
+// costs no RAM.  sizeof(ZramSlot) is 16 (8-byte data, u16 size, u16 pad).
+fn slots_ensure() -> u32 {
+    if (zram_slots == 0) { zram_slots = (ZramSlot*)kmalloc(ZRAM_MAX_SLOTS * 16); }
+    if (zram_free_stack == 0) { zram_free_stack = (u32*)kmalloc(ZRAM_MAX_SLOTS * 4); }
+    if (zram_slots == 0 || zram_free_stack == 0) { return(0); }
+    return(1);
+}
 
 export fn zram_init(u64 max_bytes) -> i32 {
     max_bytes = max_bytes;
@@ -71,7 +81,8 @@ export fn zram_init(u64 max_bytes) -> i32 {
 export fn zram_enabled() -> i32 { return((i32)zram_ready); }
 
 fn alloc_slot_locked() -> u32 {
-    if (zram_free_top > 0) { zram_free_top = zram_free_top - 1; return(zram.free_stack[zram_free_top]); }
+    if (slots_ensure() == 0) { return(0xFFFFFFFF); }
+    if (zram_free_top > 0) { zram_free_top = zram_free_top - 1; return(zram_free_stack[zram_free_top]); }
     if (zram_watermark < ZRAM_MAX_SLOTS) {
         u32 idx = zram_watermark; zram_watermark = zram_watermark + 1;
         zram_slots[idx].data = (u8*)0; zram_slots[idx].size = 0; return(idx);
@@ -81,6 +92,7 @@ fn alloc_slot_locked() -> u32 {
 
 fn release_slot_locked(u32 idx) -> u64 {
     if (idx >= ZRAM_MAX_SLOTS) { return(0); }
+    if (slots_ensure() == 0) { return(0); }
     if (zram_slots[idx].data == 0 && zram_slots[idx].size == 0) { return(0); }
     if (zram_slots[idx].data != 0) {
         u64 bsz = ZRAM_CHUNK;
@@ -93,7 +105,7 @@ fn release_slot_locked(u32 idx) -> u64 {
     zram_slots[idx].size = 0;
     if (zram_slot_count > 0) { zram_slot_count = zram_slot_count - 1; }
     if (zram_orig >= ZRAM_CHUNK) { zram_orig = zram_orig - ZRAM_CHUNK; }
-    if (zram_free_top < ZRAM_MAX_SLOTS) { zram.free_stack[zram_free_top] = idx; zram_free_top = zram_free_top + 1; }
+    if (zram_free_top < ZRAM_MAX_SLOTS) { zram_free_stack[zram_free_top] = idx; zram_free_top = zram_free_top + 1; }
     return(0);
 }
 
@@ -116,7 +128,7 @@ export fn zram_compress_page(u64 phys, u64* out_slot) -> u64 {
     u8* buf = kmalloc(store_bytes);
     if (buf == 0) {
         zr_lock(); zram_fail_alloc = zram_fail_alloc + 1;
-        if (zram_free_top < ZRAM_MAX_SLOTS) { zram.free_stack[zram_free_top] = idx; zram_free_top = zram_free_top + 1; }
+        if (zram_free_top < ZRAM_MAX_SLOTS) { zram_free_stack[zram_free_top] = idx; zram_free_top = zram_free_top + 1; }
         zr_unlock();
         return(0);
     }

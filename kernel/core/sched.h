@@ -5,6 +5,10 @@
 #include "vfs.h"
 
 #define PROC_UNUSED     0
+/* XSAVE area for x87|SSE|AVX is 832 bytes; round up and keep 64-byte
+ * alignment required by XSAVE/XRSTOR. */
+#define FPU_STATE_SIZE  1024
+
 #define PROC_READY      1
 #define PROC_RUNNING    2
 #define PROC_SLEEPING   3
@@ -19,7 +23,18 @@
 
 #define TIME_SLICE_MS   10
 #define MAX_PROCESSES       64
-#define KERNEL_STACK_SIZE   16384
+/* Must cover the deepest kernel call chain: zram reclaim calls
+ * zram_compress_page (4 KB temp) -> lz4_compress (16 KB hash table).
+ * 16 KB overflowed and silently corrupted the heap. */
+#define KERNEL_STACK_SIZE   32768
+/* Per-process file descriptor table size. Real Linux programs (Xorg's
+ * dynamic loader alone keeps one fd per library open) need far more than
+ * the 29 usable slots a 32-entry table provides. */
+#define MAX_FDS             256
+/* Base of the per-process mmap region. brk/heap lives in the low region
+ * (starting at the loaded image end); mmap allocations grow up from here
+ * so the two allocators can never hand out the same address range. */
+#define MMAP_BASE           0x100000000ULL
 
 typedef struct {
     int used;
@@ -51,7 +66,8 @@ typedef struct process {
     struct process* next;
     u64 heap_start;
     u64 heap_end;
-    fd_entry_t fds[32];
+    u64 mmap_end;
+    fd_entry_t fds[MAX_FDS];
     u64 user_rip;
     u64 user_rsp;
     u32 irq_mask;
@@ -61,7 +77,7 @@ typedef struct process {
     int pending_signal;
     u32 terminal_pgid;
     char chroot_path[256];
-    u8 fpu_context[512] __attribute__((aligned(16)));
+    u8 fpu_context[FPU_STATE_SIZE] __attribute__((aligned(64)));
     u64 fs_base;
     u64 gs_base;
     int* clear_child_tid;

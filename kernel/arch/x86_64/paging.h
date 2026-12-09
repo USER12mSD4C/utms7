@@ -33,5 +33,6 @@ void paging_free_user_range(u64* pml4, u64 virt, u64 pages);
 int paging_range_free(u64* pml4, u64 virt, u64 pages);
 int paging_zram_reclaim_process(u64* pml4, u64 max_pages);
 int paging_zram_fault(u64* pml4, u64 fault_addr);
+u64 paging_count_user_pages(u64* pml4);
 
 #endif

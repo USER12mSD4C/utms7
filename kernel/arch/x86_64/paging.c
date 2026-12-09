@@ -335,6 +335,34 @@ u64* copy_address_space(u64* src_pml4) {
     return dst_pml4;
 }
 
+/* Count user pages mapped in an address space.  Used by the OOM killer to
+ * pick the largest victim; the walk is read-only and allocates nothing. */
+u64 paging_count_user_pages(u64* pml4_ptr) {
+    if (!pml4_ptr || pml4_ptr == (u64*)PML4_ADDR) return 0;
+    u64 count = 0;
+    for (int i = 0; i < 256; i++) {
+        if (!(pml4_ptr[i] & PAGE_PRESENT)) continue;
+        u64* pdpt = (u64*)(pml4_ptr[i] & ~0xFFFULL);
+        for (int j = 0; j < 512; j++) {
+            if (!(pdpt[j] & PAGE_PRESENT)) continue;
+            u64* pd = (u64*)(pdpt[j] & ~0xFFFULL);
+            for (int k = 0; k < 512; k++) {
+                if (!(pd[k] & PAGE_PRESENT)) continue;
+                if (pd[k] & PAGE_HUGE) {
+                    if (pd[k] & PAGE_USER) count += 512;
+                    continue;
+                }
+                u64* pt = (u64*)(pd[k] & ~0xFFFULL);
+                for (int l = 0; l < 512; l++) {
+                    u64 pte = pt[l];
+                    if ((pte & PAGE_USER) && ((pte & PAGE_PRESENT) || (pte & PAGE_ZRAM))) count++;
+                }
+            }
+        }
+    }
+    return count;
+}
+
 void free_address_space(u64* pml4_ptr) {
     if (!pml4_ptr || pml4_ptr == (u64*)PML4_ADDR) return;
     for (int i = 0; i < 256; i++) {
@@ -425,6 +453,7 @@ int paging_zram_reclaim_process(u64* pml4_ptr, u64 max_pages) {
     u64* pdpt = (u64*)(pml4_ptr[0] & ~0xFFFULL);
     for (u64 pdpti = 0; pdpti < 512 && reclaimed < max_pages; pdpti++) {
         if (!(pdpt[pdpti] & PAGE_PRESENT)) continue;
+        if (pdpt[pdpti] & PAGE_HUGE) continue; /* 1 GB mapping, not a table */
         u64* pd = (u64*)(pdpt[pdpti] & ~0xFFFULL);
         for (u64 pdi = 0; pdi < 512 && reclaimed < max_pages; pdi++) {
             u64 pde = pd[pdi];
@@ -435,6 +464,15 @@ int paging_zram_reclaim_process(u64* pml4_ptr, u64 max_pages) {
                 if (!zram_pt_can_reclaim(pte)) continue;
                 u64 phys = pte & PTE_ADDR_MASK;
                 if (phys < 0x200000) continue;
+                extern int pmm_page_valid(u64 addr);
+                if (!pmm_page_valid(phys)) {
+                    extern void print(const char*); extern void printhex(u64);
+                    print("[zram] bogus pte va="); printhex((pdpti << 30) | (pdi << 21) | (pti << 12));
+                    print(" pte="); printhex(pte); print(" pde="); printhex(pde);
+                    print(" pdpt="); printhex(pdpt[pdpti]); print(" pml4="); printhex(pml4_ptr[0]);
+                    print("\n");
+                    continue;
+                }
                 u64 slot = 0;
                 if (zram_compress_page(phys, &slot) == 0) continue;
                 u64 cur = pt[pti];

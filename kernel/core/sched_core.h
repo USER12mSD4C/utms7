@@ -75,6 +75,8 @@ u32 ws_find_pid(u64* s, u32 pid, u32 zombie_only);
 u64 ws_exit(u64* s, u32 slot, u32 code);
 u64 ws_reap(u64* s, u32 slot, u64* kstack, u64* cr3);
 u32 ws_kill(u64* s, u32 pid);
+u32 ws_oom_pick(u64* s, u64* scores, u32 cur);
+u64 ws_oom_reap(u64* s, u32 slot, u64* kstack, u64* cr3);
 u32 ws_set_priority(u64* s, u32 pid, u32 prio);
 u32 ws_signal_fg(u64* s, u32 pgid, u32 sig);
 u32 ws_get_processes(u64* s, u32* slots, u32 max);

@@ -212,7 +212,7 @@ void pmm_init_region(u64 base, u64 size) {
 static int pmm_reclaiming = 0;
 void* pmm_alloc_page(void) {
     if (!pmm_bitmap) return NULL;
-    for (int pass = 0; pass < 2; pass++) {
+    for (int pass = 0; pass < 4; pass++) {
         u64 flags = mem_lock();
         void* p = NULL;
         for (u64 i = 0; i < pmm_total; i++) {
@@ -228,23 +228,36 @@ void* pmm_alloc_page(void) {
         }
         mem_unlock(flags);
         if (p) { memset(p, 0, PMM_PAGE_SIZE); return p; }
-        if (pass == 0 && !pmm_reclaiming) {
+        if (pmm_reclaiming) break;
+        int reclaimed = 0;
+        pmm_reclaiming = 1;
+        if (pass == 0) {
             extern int zram_enabled(void);
             extern u64 sched_current_cr3(void);
             extern int paging_zram_reclaim_process(u64* pml4, u64 max_pages);
             if (zram_enabled()) {
                 u64 cr3 = sched_current_cr3();
                 if (cr3) {
-                    pmm_reclaiming = 1;
                     paging_zram_reclaim_process((u64*)cr3, 64);
-                    pmm_reclaiming = 0;
-                    continue;
+                    reclaimed = 1;
                 }
             }
         }
-        break;
+        if (!reclaimed) {
+            extern int sched_oom_kill(void);
+            reclaimed = sched_oom_kill();
+        }
+        pmm_reclaiming = 0;
+        if (!reclaimed) break;
     }
     return NULL;
+}
+
+/* Is addr a page the PMM owns?  Guards reclaim walks against bogus PTEs. */
+int pmm_page_valid(u64 addr) {
+    if (!pmm_bitmap || addr < pmm_base) return 0;
+    u64 idx = (addr - pmm_base) / PMM_PAGE_SIZE;
+    return idx < pmm_total;
 }
 
 void pmm_free_page(void* ptr) {

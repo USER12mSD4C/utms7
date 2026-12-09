@@ -71,14 +71,32 @@ static volatile u64 tsc_offset = 0;
 static volatile u64 tsc_freq_hz = 0;
 static volatile int tsc_calibrated = 0;
 
-static u8 clean_fpu_state[512] __attribute__((aligned(16)));
+static u8 clean_fpu_state[FPU_STATE_SIZE] __attribute__((aligned(64)));
+
+static inline int fpu_use_xsave(void) {
+    u64 cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    return (cr4 & (1ULL << 18)) != 0;
+}
 
 static inline void save_fpu(void* buffer) {
-    __asm__ volatile("fxsave %0" : "=m"(*(char*)buffer) : : "memory");
+    if (fpu_use_xsave()) {
+        u32 lo, hi;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        __asm__ volatile("xsave %0" : "=m"(*(char*)buffer) : "a"(lo), "d"(hi) : "memory");
+    } else {
+        __asm__ volatile("fxsave %0" : "=m"(*(char*)buffer) : : "memory");
+    }
 }
 
 static inline void restore_fpu(void* buffer) {
-    __asm__ volatile("fxrstor %0" : : "m"(*(char*)buffer) : "memory");
+    if (fpu_use_xsave()) {
+        u32 lo, hi;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        __asm__ volatile("xrstor %0" : : "m"(*(char*)buffer), "a"(lo), "d"(hi) : "memory");
+    } else {
+        __asm__ volatile("fxrstor %0" : : "m"(*(char*)buffer) : "memory");
+    }
 }
 
 /* --- process_t <-> Wand state bridge ------------------------------------ */
@@ -374,7 +392,7 @@ int sched_init(void) {
     sched_initialized = 0;
 
     __asm__ volatile("fninit");
-    __asm__ volatile("fxsave %0" : "=m"(*(char*)clean_fpu_state) : : "memory");
+    save_fpu(clean_fpu_state);
 
     process_t *idle = &processes[0];
     idle->pid = 0;
@@ -419,7 +437,7 @@ int sched_init(void) {
     frame->rsp = stack_top;
     frame->ss = 0x10;
 
-    memcpy(idle->fpu_context, clean_fpu_state, 512);
+    memcpy(idle->fpu_context, clean_fpu_state, FPU_STATE_SIZE);
 
     tss_set_rsp0(stack_top);
 
@@ -506,14 +524,15 @@ int sched_create_kthread(const char* name, void (*entry)(void*), void* arg) {
     frame->rsp = stack_top - 8;
     frame->ss = 0x10;
 
-    memcpy(p->fpu_context, clean_fpu_state, 512);
+    memcpy(p->fpu_context, clean_fpu_state, FPU_STATE_SIZE);
 
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < MAX_FDS; i++) {
         p->fds[i].used = 0;
     }
 
     p->heap_start = 0x40000000;
     p->heap_end = 0x40000000;
+    p->mmap_end = MMAP_BASE;
 
     sync_to(slot);
     ws_enqueue_ready(sched_state, slot);
@@ -581,9 +600,13 @@ void sched_exit(int code) {
 
     /* Close fds on exit. Minimal cleanup: kchan endpoints need wakeups;
      * VFS nodes need refcount drop. Other fd types are best-effort. */
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < MAX_FDS; i++) {
         if (!current->fds[i].used) continue;
-        if (current->fds[i].type == FD_TYPE_KCHAN) {
+        if (current->fds[i].type == 6 || current->fds[i].type == 7) {
+            extern void kpipe_release_fd(fd_entry_t*);
+            kpipe_release_fd(&current->fds[i]);
+            current->fds[i].used = 0;
+        } else if (current->fds[i].type == FD_TYPE_KCHAN) {
             kchan_close_fd(current, i);
         } else if ((current->fds[i].type == FD_TYPE_FILE || current->fds[i].type == FD_TYPE_DRM) &&
                    current->fds[i].data.vnode) {
@@ -728,6 +751,43 @@ int sched_kill(int pid) {
     return result == 0 ? 0 : -1;
 }
 
+/* Last-resort reclaim: kill the process with the largest address space.
+ * Called by the physical allocator when it runs out of pages; returns 1 if
+ * memory was reclaimed.  Never kills pid 0/1 or the caller. */
+static u64 oom_scores[MAX_PROCESSES];
+int sched_oom_kill(void) {
+    if (!sched_initialized || !current) return 0;
+    __asm__ volatile ("cli");
+    u32 cur = cur_slot();
+    for (u32 i = 0; i < MAX_PROCESSES; i++) {
+        u64 cr3 = sf(i, WS_CR3_C);
+        if (i == cur || sf(i, WS_STATE_C) == PROC_UNUSED ||
+            sf(i, WS_PID_C) <= 1 || cr3 < 0x2000) {
+            oom_scores[i] = 0;
+            continue;
+        }
+        oom_scores[i] = paging_count_user_pages((u64*)cr3);
+    }
+    u32 slot = ws_oom_pick(sched_state, oom_scores, cur);
+    int reclaimed = 0;
+    if (slot != WS_NONE_C) {
+        char victim[32];
+        strncpy(victim, processes[slot].name, 31);
+        victim[31] = '\0';
+        u32 vpid = (u32)sf(slot, WS_PID_C);
+        u64 kstack = 0, cr3 = 0;
+        ws_oom_reap(sched_state, slot, &kstack, &cr3);
+        sync_from(slot);
+        if (kstack) kfree((void*)kstack);
+        if (cr3) sched_cr3_drop(cr3);
+        print("OOM: killed pid "); printnum(vpid); print(" ("); print(victim);
+        print(") pages="); printnum(oom_scores[slot]); print("\n");
+        reclaimed = 1;
+    }
+    __asm__ volatile ("sti");
+    return reclaimed;
+}
+
 
 int sched_set_priority(int pid, u32 prio) {
     if (!sched_initialized) return -1;
@@ -804,10 +864,11 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
 
     child->heap_start = parent->heap_start;
     child->heap_end = parent->heap_end;
+    child->mmap_end = parent->mmap_end;
     child->user_rip = user_rip;
     child->user_rsp = user_rsp;
 
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < MAX_FDS; i++) {
         child->fds[i] = parent->fds[i];
         if (!child->fds[i].used) continue;
         if ((child->fds[i].type == FD_TYPE_FILE || child->fds[i].type == FD_TYPE_DRM) &&
@@ -819,7 +880,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
         }
     }
 
-    memcpy(child->fpu_context, parent->fpu_context, 512);
+    memcpy(child->fpu_context, parent->fpu_context, FPU_STATE_SIZE);
     child->fs_base = parent->fs_base;
     child->gs_base = parent->gs_base;
     child->sig_mask = parent->sig_mask;
@@ -960,6 +1021,7 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
     p->user_rip = has_interp ? interp_entry : entry;
     p->heap_start = (max_vaddr + 4095) & ~4095ULL;
     p->heap_end = p->heap_start;
+    p->mmap_end = MMAP_BASE;
 
     u64 user_stack_top = 0x0000004000000000ULL;
     u64 stack_pages = 64;
@@ -1102,9 +1164,9 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
     frame->rsp = rsp;
     frame->ss = 0x23;
 
-    memcpy(p->fpu_context, clean_fpu_state, 512);
+    memcpy(p->fpu_context, clean_fpu_state, FPU_STATE_SIZE);
 
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < MAX_FDS; i++) {
         p->fds[i].used = 0;
         p->fds[i].type = 0;
         p->fds[i].data.vnode = NULL;
@@ -1237,8 +1299,9 @@ int sched_fork(void *frame_ptr) {
 
     child->heap_start = parent->heap_start;
     child->heap_end = parent->heap_end;
+    child->mmap_end = parent->mmap_end;
 
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < MAX_FDS; i++) {
         child->fds[i] = parent->fds[i];
         if (!child->fds[i].used) continue;
         if ((child->fds[i].type == FD_TYPE_FILE || child->fds[i].type == FD_TYPE_DRM) &&
@@ -1250,7 +1313,7 @@ int sched_fork(void *frame_ptr) {
         }
     }
 
-    memcpy(child->fpu_context, parent->fpu_context, 512);
+    memcpy(child->fpu_context, parent->fpu_context, FPU_STATE_SIZE);
     child->fs_base = parent->fs_base;
     child->gs_base = parent->gs_base;
     child->sig_mask = parent->sig_mask;
@@ -1390,10 +1453,11 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
 
     child->heap_start = parent->heap_start;
     child->heap_end = parent->heap_end;
+    child->mmap_end = parent->mmap_end;
     child->user_rip = parent_rip;
     child->user_rsp = child_stack ? child_stack : parent->user_rsp;
 
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < MAX_FDS; i++) {
         child->fds[i] = parent->fds[i];
         if (!child->fds[i].used) continue;
         if ((child->fds[i].type == FD_TYPE_FILE || child->fds[i].type == FD_TYPE_DRM) &&
@@ -1406,7 +1470,7 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
     }
     (void)clone_files;
 
-    memcpy(child->fpu_context, parent->fpu_context, 512);
+    memcpy(child->fpu_context, parent->fpu_context, FPU_STATE_SIZE);
 
     child->fs_base = parent->fs_base;
     if (clone_settls) {
@@ -1472,10 +1536,6 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
 
     sync_to(slot);
     ws_enqueue_ready(sched_state, slot);
-    { extern u64 paging_virt_to_phys_for(u64*, u64); extern void print(const char*); extern void printhex(u64);
-      if (child->user_rsp >= 0x40200000ULL && child->user_rsp < 0x40300000ULL) {
-        print("[thread-end] cr3="); printhex(child->cr3); print(" topmap="); printhex(paging_virt_to_phys_for((u64*)child->cr3, child->user_rsp - 4096)); print("\n");
-      } }
     hf_put(WS_H_PROC_COUNT_C, hf(WS_H_PROC_COUNT_C) + 1);
 
     sched_irq_restore(irq_flags);

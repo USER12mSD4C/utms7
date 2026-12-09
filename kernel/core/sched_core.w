@@ -334,6 +334,38 @@ fn ws_kill(u64* S, u32 pid) -> u32 {
     return(0);
 }
 
+// OOM policy: pick the process with the largest mapped address space.
+// pid 0 (idle), pid 1 (init) and the caller are never candidates.
+fn ws_oom_pick(u64* S, u64* scores, u32 cur) -> u32 {
+    u32 best = WS_NONE;
+    u64 best_score = 0;
+    for (u32 i = 0; i < WS_SLOTS; i++) {
+        if (i == cur) { continue; }
+        u64 st = ws_get(S, i, WS_STATE);
+        if (st == WS_PROC_UNUSED) { continue; }
+        if ((u32)ws_get(S, i, WS_PID) <= 1) { continue; }
+        u64 sc = scores[i];
+        if (sc > best_score) { best_score = sc; best = i; }
+    }
+    return(best);
+}
+
+// Reclaim a victim's memory now: drop its kernel stack and address space
+// but keep the slot as a zombie so the parent's waitpid still completes.
+fn ws_oom_reap(u64* S, u32 slot, u64* kstack*o, u64* cr3*o) -> u64 {
+    u64 st = ws_get(S, slot, WS_STATE);
+    kstack = ws_get(S, slot, WS_KSTACK);
+    cr3 = ws_get(S, slot, WS_CR3);
+    ws_put(S, slot, WS_KSTACK, 0);
+    ws_put(S, slot, WS_KSTACK_TOP, 0);
+    ws_put(S, slot, WS_CR3, 0);
+    if (st != WS_PROC_ZOMBIE) {
+        ws_put(S, slot, WS_STATE, WS_PROC_ZOMBIE);
+        ws_put(S, slot, WS_EXIT_CODE, 137);
+    }
+    return(0);
+}
+
 fn ws_set_priority(u64* S, u32 pid, u32 prio) -> u32 {
     if (prio > 63) { prio = 63; }
     u32 slot = ws_find_pid(S, pid, 0);
