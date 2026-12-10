@@ -1,4 +1,7 @@
 #include "unix.h"
+
+/* Same value as O_NONBLOCK in syscall.c: honor non-blocking fds. */
+#define UNIX_O_NONBLOCK 0x800
 #include "sched.h"
 #include "memory.h"
 #include "vfs.h"
@@ -101,6 +104,7 @@ int unix_accept(int fd) {
 
     while (sock->backlog_count == 0) {
         if (sock->closed) return -1;
+        if (p->fds[fd].flags & UNIX_O_NONBLOCK) return -11; /* EAGAIN */
         sched_block_on(sock);
     }
 
@@ -176,6 +180,7 @@ int unix_send(int fd, const void *buf, int len) {
     while (written < len) {
         while (peer->write_len >= UNIX_BUF_SIZE) {
             if (peer->closed || sock->closed) return written > 0 ? written : -1;
+            if (p->fds[fd].flags & UNIX_O_NONBLOCK) return written > 0 ? written : -11;
             sched_block_on(peer);
         }
 
@@ -205,6 +210,7 @@ int unix_recv(int fd, void *buf, int len) {    process_t *p = sched_current();
 
     while (sock->write_len == 0) {
         if (sock->closed || (sock->peer && sock->peer->closed)) return 0;
+        if (p->fds[fd].flags & UNIX_O_NONBLOCK) return -11; /* EAGAIN */
         sched_block_on(sock);
     }
 

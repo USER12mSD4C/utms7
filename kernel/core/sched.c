@@ -586,12 +586,17 @@ void sched_sleep(u32 ms) {
     if (ticks == 0) ticks = 1;
 
     u32 slot = cur_slot();
+    /* The state change and the sleep-list insert must be atomic with
+     * respect to the timer: an IRQ rescheduling us in between would
+     * leave us SLEEPING but absent from the list, never to be woken. */
+    __asm__ volatile ("cli");
     current->state = PROC_SLEEPING;
     current->sleep_until = get_ticks_internal() + ticks;
     sync_to(slot);
     ws_sleep_insert(sched_state, slot);
 
     sched_do_switch_yield();
+    __asm__ volatile ("sti");
 }
 
 

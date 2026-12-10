@@ -189,7 +189,7 @@ static void cons_render_cell(u32 x, u32 y, int with_cursor) {
     u32 fg = cell->fg;
     u32 bg = cell->bg;
     if (with_cursor) { u32 t = fg; fg = bg; bg = t; }
-    drm_framebuffer_t* fb = drm_dev.crtc.fb;
+    drm_framebuffer_t* fb = &drm_dev.primary_fb;
     u32 wpl = fb->pitch / 4;
     volatile u32* base = (volatile u32*)fb->vaddr;
     u32 px = x * 8;
@@ -655,7 +655,7 @@ int drm_mode_set_crtc(u32 crtc_id,
 
 void drm_clear(u8 r, u8 g, u8 b) {
     if (!drm_dev.initialized) return;
-    drm_framebuffer_t* fb = drm_dev.crtc.fb;
+    drm_framebuffer_t* fb = &drm_dev.primary_fb;
     if (!drm_fb_sane(fb)) return;
     u32 color = (u32)r << 16 | (u32)g << 8 | b;
     u32 words_per_line = fb->pitch / 4;
@@ -858,21 +858,23 @@ static int drm_uapi_version(struct drm_version* v) {
     const char name[]  = "utms7-drm";
     const char date[]  = "20261129";
     const char desc[]  = "UTMS7 KMS";
-    if (v->name_len  > 0 && v->name) {
-        u32 n = v->name_len; if (n > sizeof(name)) n = sizeof(name);
-        for (u32 i = 0; i < n; i++) v->name[i] = name[i];
-        v->name[n - 1] = '\0';
+    /* Linux protocol: copy min(len, caller_len) and always report the
+     * full length so callers can size their buffers first. */
+    if (v->name) {
+        u64 n = v->name_len < sizeof(name) ? v->name_len : sizeof(name);
+        for (u64 i = 0; i < n; i++) v->name[i] = name[i];
     }
-    if (v->date_len  > 0 && v->date) {
-        u32 n = v->date_len; if (n > sizeof(date)) n = sizeof(date);
-        for (u32 i = 0; i < n; i++) v->date[i] = date[i];
-        v->date[n - 1] = '\0';
+    v->name_len = sizeof(name);
+    if (v->date) {
+        u64 n = v->date_len < sizeof(date) ? v->date_len : sizeof(date);
+        for (u64 i = 0; i < n; i++) v->date[i] = date[i];
     }
-    if (v->desc_len  > 0 && v->desc) {
-        u32 n = v->desc_len; if (n > sizeof(desc)) n = sizeof(desc);
-        for (u32 i = 0; i < n; i++) v->desc[i] = desc[i];
-        v->desc[n - 1] = '\0';
+    v->date_len = sizeof(date);
+    if (v->desc) {
+        u64 n = v->desc_len < sizeof(desc) ? v->desc_len : sizeof(desc);
+        for (u64 i = 0; i < n; i++) v->desc[i] = desc[i];
     }
+    v->desc_len = sizeof(desc);
     v->version_major     = 1;
     v->version_minor     = 4;
     v->version_patchlevel = 0;
@@ -1526,7 +1528,7 @@ void drm_cursor_set_image(u32* image, u32 width, u32 height) {
 void drm_cursor_hide(void) {
     if (!drm_cursor.visible || !drm_dev.initialized) return;
 
-    drm_framebuffer_t* fb = drm_dev.crtc.fb;
+    drm_framebuffer_t* fb = &drm_dev.primary_fb;
     u32 wpl = fb->pitch / 4;
     volatile u32* base = (volatile u32*)fb->vaddr;
 
@@ -1553,7 +1555,7 @@ void drm_cursor_show(u32 x, u32 y) {
         drm_cursor_hide();
     }
 
-    drm_framebuffer_t* fb = drm_dev.crtc.fb;
+    drm_framebuffer_t* fb = &drm_dev.primary_fb;
     u32 wpl = fb->pitch / 4;
     volatile u32* base = (volatile u32*)fb->vaddr;
 

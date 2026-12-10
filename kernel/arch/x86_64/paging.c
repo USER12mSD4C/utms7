@@ -465,14 +465,9 @@ int paging_zram_reclaim_process(u64* pml4_ptr, u64 max_pages) {
                 u64 phys = pte & PTE_ADDR_MASK;
                 if (phys < 0x200000) continue;
                 extern int pmm_page_valid(u64 addr);
-                if (!pmm_page_valid(phys)) {
-                    extern void print(const char*); extern void printhex(u64);
-                    print("[zram] bogus pte va="); printhex((pdpti << 30) | (pdi << 21) | (pti << 12));
-                    print(" pte="); printhex(pte); print(" pde="); printhex(pde);
-                    print(" pdpt="); printhex(pdpt[pdpti]); print(" pml4="); printhex(pml4_ptr[0]);
-                    print("\n");
-                    continue;
-                }
+                /* Device, framebuffer or heap-backed mappings are not
+                 * PMM memory: not reclaimable here. */
+                if (!pmm_page_valid(phys)) continue;
                 u64 slot = 0;
                 if (zram_compress_page(phys, &slot) == 0) continue;
                 u64 cur = pt[pti];

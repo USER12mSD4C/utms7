@@ -135,7 +135,7 @@ static void last_fault_num(long v) {
 void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 rsp) {
     __asm__ volatile ("cli");
 
-    if (num == 14) {
+    if (num == 14 && (cs & 3) == 3) {
         extern int paging_zram_fault(u64* pml4, u64 fault_addr);
         process_t* cp = sched_current();
         if (cp && cp->cr3) {

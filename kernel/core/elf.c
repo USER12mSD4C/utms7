@@ -222,6 +222,7 @@ int elf_load_current(u8 *data, u32 size, process_t *p) {
     p->user_rip = entry;
     p->heap_start = max_vaddr;
     p->heap_end = p->heap_start;
+    p->mmap_end = MMAP_BASE;
     p->user_rsp = user_stack_top;
 
     if (old_as && old_as != 0x1000) {

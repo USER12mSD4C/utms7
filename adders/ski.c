@@ -64,7 +64,11 @@ static void add_avail_region(u64 s, u64 e) {
 
         if (base < e) {
             u64 avail = e - base;
-            u64 psz = avail / 4;
+            /* The PMM serves all user pages, page tables and kernel
+             * per-page allocations; the heap only serves block
+             * allocations.  Give the PMM the majority of RAM so normal
+             * workloads do not live in constant reclaim. */
+            u64 psz = (avail / 4) * 3;
 
             if (psz > 256 * 1024 * 1024) psz = 256 * 1024 * 1024;
 

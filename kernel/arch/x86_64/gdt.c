@@ -71,6 +71,24 @@ int gdt_init(void) {
     cr4 |= (1ULL << 10);
     __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
 
+    /* Enable XSAVE (and AVX when the CPU has it) so userspace may use
+     * VEX-encoded instructions.  XCR0 is limited to x87|SSE|AVX so the
+     * XSAVE area stays small enough for the fixed context buffers. */
+    {
+        u32 eax = 1, ebx, ecx, edx;
+        __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+        if (ecx & (1u << 26)) { /* XSAVE */
+            u64 c4;
+            __asm__ volatile("mov %%cr4, %0" : "=r"(c4));
+            c4 |= (1ULL << 18); /* OSXSAVE */
+            __asm__ volatile("mov %0, %%cr4" : : "r"(c4));
+            u32 lo = 0x3;
+            if (ecx & (1u << 28)) lo |= 0x4; /* AVX */
+            u32 hi = 0;
+            __asm__ volatile("xsetbv" : : "c"(0), "a"(lo), "d"(hi));
+        }
+    }
+
     return 0;
 }
 

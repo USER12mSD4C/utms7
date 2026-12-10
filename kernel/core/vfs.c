@@ -174,6 +174,32 @@ static int ramfs_unlink(vfs_node_t* dir, const char* name) {
     return 0;
 }
 
+static int ramfs_link(vfs_node_t* old_dir, const char* old_name, vfs_node_t* new_dir, const char* new_name) {
+    if (!old_dir || old_dir->type != VFS_DIR || !old_name || !new_dir || new_dir->type != VFS_DIR || !new_name) return -1;
+    vfs_node_t* src = ramfs_find_child(old_dir, old_name);
+    if (!src) return -2;
+    if (ramfs_find_child(new_dir, new_name)) return -17;
+    if (src->type == VFS_DIR) return -1;
+    /* Copy-on-link: this tree model has no shared inode. The Xorg/tmp
+     * lock-file idiom (write, link, unlink the old name) is covered. */
+    vfs_node_t* n = vfs_create_node(new_name, src->type);
+    if (!n) return -1;
+    n->mode = src->mode;
+    n->fs = new_dir->fs;
+    if (src->type == VFS_FILE && src->size > 0) {
+        u8* nd = kmalloc(src->size);
+        if (!nd) { kfree(n); return -1; }
+        memcpy(nd, src->data, src->size);
+        n->data = nd;
+        n->size = src->size;
+        n->capacity = src->size;
+    } else if (src->type == VFS_SYMLINK) {
+        strncpy(n->symlink, src->symlink, VFS_MAX_NAME - 1);
+    }
+    ramfs_add_child(new_dir, n);
+    return 0;
+}
+
 static int ramfs_symlink(vfs_node_t* dir, const char* name, const char* target) {
     if (!dir || dir->type != VFS_DIR || !name || !target) return -1;
     if (ramfs_find_child(dir, name)) return -1;
@@ -350,6 +376,7 @@ static vfs_fs_ops_t ramfs_ops = {
     .readdir = ramfs_readdir,
     .stat = ramfs_stat,
     .rename = ramfs_rename,
+    .link = ramfs_link,
     .chmod = ramfs_chmod,
     .format = NULL
 };
@@ -425,6 +452,21 @@ static vfs_node_t* resolve_path_internal(const char* path, int depth) {
             return NULL;
         }
         node = next;
+        /* Follow symlinks in every component, including the last, like
+         * POSIX stat/open/access (lstat-style lookups use the _nofollow
+         * variant instead). */
+        if (node->type == VFS_SYMLINK) {
+            char target[VFS_MAX_NAME];
+            if (node->fs && node->fs->readlink) {
+                node->fs->readlink(node, target, VFS_MAX_NAME);
+                char tail[1024]; tail[0]='\0';
+                if (saved) { strncpy(tail, p+1, sizeof(tail)-1); tail[sizeof(tail)-1]='\0'; }
+                char merged[1024];
+                if (target[0]=='/') snprintf(merged,sizeof(merged),"%s/%s",target,tail);
+                else snprintf(merged,sizeof(merged),"/%s/%s", target, tail);
+                return resolve_path_internal(merged[0]=='/'?merged:target, depth+1);
+            }
+        }
         if (saved) *p = saved;
     }
     return node;

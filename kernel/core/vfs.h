@@ -10,7 +10,7 @@
 
 #define VFS_MAX_NAME   256
 #define VFS_MAX_MOUNTS 16
-#define VFS_MAX_FDS    64
+#define VFS_MAX_FDS    256
 
 typedef struct vfs_node vfs_node_t;
 typedef struct vfs_fs_ops vfs_fs_ops_t;

@@ -180,11 +180,11 @@ struct drm_version {
     int version_major;
     int version_minor;
     int version_patchlevel;
-    u32 name_len;
+    u64 name_len;
     char* name;
-    u32 date_len;
+    u64 date_len;
     char* date;
-    u32 desc_len;
+    u64 desc_len;
     char* desc;
 };
 

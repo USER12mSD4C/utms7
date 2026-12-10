@@ -24,6 +24,7 @@
 #define SYS_brk             12
 #define SYS_rt_sigaction    13
 #define SYS_rt_sigprocmask  14
+#define SYS_rt_sigtimedwait 128
 #define SYS_ioctl           16
 #define SYS_access          21
 #define SYS_pipe            22

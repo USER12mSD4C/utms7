@@ -18,7 +18,6 @@
 #include "../drivers/pci/pci.h"
 #include "../../include/io.h"
 
-#define MAX_FDS 32
 #ifndef O_NONBLOCK
 #define O_CLOEXEC 0x80000
 #define O_NONBLOCK 0x800
@@ -263,11 +262,11 @@ static long sys_pipe2(trap_frame_t* frame, long pipefd, long flags, long a3, lon
     process_t *p=sched_current(); if(!p) return -1;
     int pi=kpipe_alloc(); if(pi<0) return -24;
     int rfd=-1,wfd=-1;
-    for(int i=0;i<32;i++){ if(!p->fds[i].used){ if(rfd<0) rfd=i; else if(wfd<0){wfd=i; break;} } }
+    for(int i=0;i<MAX_FDS;i++){ if(!p->fds[i].used){ if(rfd<0) rfd=i; else if(wfd<0){wfd=i; break;} } }
     if(rfd<0||wfd<0) return -24;
     int f = (int)flags;
-    p->fds[rfd].used=1; p->fds[rfd].type=6; p->fds[rfd].data.vnode=(vfs_node_t*)(unsigned long)(pi+1); p->fds[rfd].pos=0; p->fds[rfd].flags=f;
-    p->fds[wfd].used=1; p->fds[wfd].type=7; p->fds[wfd].data.vnode=(vfs_node_t*)(unsigned long)(pi+1); p->fds[wfd].pos=0; p->fds[wfd].flags=f;
+    p->fds[rfd].used=1; p->fds[rfd].type=6; p->fds[rfd].data.vnode=(vfs_node_t*)(unsigned long)(pi+1); p->fds[rfd].pos=0; p->fds[rfd].flags=(f & ~3) | 0; /* O_RDONLY */
+    p->fds[wfd].used=1; p->fds[wfd].type=7; p->fds[wfd].data.vnode=(vfs_node_t*)(unsigned long)(pi+1); p->fds[wfd].pos=0; p->fds[wfd].flags=(f & ~3) | 1; /* O_WRONLY */
     int fds[2]={rfd,wfd};
     if(copy_to_user((void*)pipefd,fds,sizeof(fds))!=0){ p->fds[rfd].used=0; p->fds[wfd].used=0; kpipes[pi].readers=0; kpipes[pi].writers=0; return -14; }
     return 0;
@@ -326,12 +325,16 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
             if((e->items[i].events&4) && (fd==1||fd==2)) re|=4;
             if((e->items[i].events&1) && p->fds[fd].type==6){ int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if(pi>=0&&pi<MAX_PIPES && kpipes[pi].r!=kpipes[pi].w) re|=1; }
             if((e->items[i].events&4) && p->fds[fd].type==7) re|=4;
+            if(p->fds[fd].type==FD_TYPE_UNIX) re |= (u32)unix_poll_fd(fd, (short)e->items[i].events);
         }
         if(re){ out[ready].events=re; out[ready].data=e->items[i].data; ready++; }
     }
     if(ready==0 && timeout!=0){ int ms=(timeout<0)?10:(timeout>10?10:(int)timeout); sched_sleep(ms); }
     if(ready>0) { if(copy_to_user((void*)events,out,ready*sizeof(out[0]))!=0) return -14; }
     return ready;
+}
+static long sys_epoll_wait(trap_frame_t*f,long epfd,long events,long maxevents,long timeout,long a5,long a6){
+    return sys_epoll_pwait(f, epfd, events, maxevents, timeout, 0, a6);
 }
 static long sys_epoll_pwait2(trap_frame_t*f,long epfd,long events,long maxevents,long timeout_ts,long sigmask,long sigsetsize){
     /* timeout_ts is pointer to struct timespec or NULL */
@@ -759,15 +762,16 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
         virt = (u64)addr & ~0xFFFULL;
         if (virt == 0) return -22;
     } else {
-        virt = p->heap_end;
+        virt = p->mmap_end;
         if (addr) {
             u64 hint = (u64)addr & ~0xFFFULL;
-            /* A hint is advisory: only take it when the range is free,
-             * like Linux.  Otherwise fall back to the heap end. */
-            if (hint >= 0x40000000ULL && hint + pages*4096 < 0x0000800000000000ULL &&
+            /* A hint is advisory: only take it when it lies in the mmap
+             * region and the range is free, like Linux. */
+            if (hint >= MMAP_BASE && hint + pages*4096 < 0x0000800000000000ULL &&
                 paging_range_free((u64*)p->cr3, hint, pages)) virt = hint;
         }
-        if (virt < 0x40000000ULL) virt = 0x40000000ULL;
+        /* Never hand out an address range that is already mapped. */
+        while (!paging_range_free((u64*)p->cr3, virt, pages)) virt += 0x1000;
     }
 
     if (fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].type == FD_TYPE_DRM) {
@@ -781,10 +785,11 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
         u64* pml4 = (u64*)p->cr3;
         u64 old_cr3; __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
         if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(p->cr3) : "memory");
+        /* GPU-visible memory: never hand it to zram reclaim. */
         for (u64 i = 0; i < pages; i++)
-            paging_map_for_process(pml4, phys + i * 4096, virt + i * 4096, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX | PAGE_ZRAMABLE);
+            paging_map_for_process(pml4, phys + i * 4096, virt + i * 4096, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX);
         if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
-        if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->heap_end) p->heap_end = virt + pages * 4096;
+        if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
         return (long)virt;
     }
 
@@ -820,7 +825,7 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
         if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
     }
 
-    if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->heap_end) p->heap_end = virt + pages * 4096;
+    if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
     return (long)virt;
 }
 
@@ -1239,7 +1244,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
         envp_ptrs[i] = rsp;
     }
 
-    u64 args_area = ((u64)argc + 1 + (u64)envc + 1) * 8 + (u64)ai*8;
+    u64 args_area = ((u64)argc + (u64)envc + 3) * 8 + (u64)ai*8;
     rsp -= args_area;
     rsp &= ~0xFULL;
 
@@ -2288,6 +2293,47 @@ static long sys_rt_sigprocmask(trap_frame_t* frame, long how, long set, long old
     return 0;
 }
 
+/* rt_sigtimedwait: consume a pending signal from `set`.  Used by
+ * sigwait() (e.g. Xorg's input thread).  The kernel tracks one pending
+ * signal per process, so this is a simple polling wait. */
+static long sys_rt_sigtimedwait(trap_frame_t* frame, long set, long info, long timeout,
+                               long sigsetsize, long a5, long a6) {
+    (void)frame; (void)a5; (void)a6;
+    process_t *p = sched_current();
+    if (!p || sigsetsize != 8) return -22;
+    u64 mask;
+    if (copy_from_user(&mask, (void*)set, 8) != 0) return -14;
+    u64 deadline = 0;
+    int has_timeout = 0;
+    if (timeout) {
+        u64 ts[2];
+        if (copy_from_user(ts, (void*)timeout, 16) != 0) return -14;
+        deadline = sched_uptime_ms() + ts[0] * 1000 + ts[1] / 1000000;
+        has_timeout = 1;
+    }
+    for (;;) {
+        int sig = p->pending_signal;
+        if (sig > 0 && sig < 64 && (mask & (1ULL << (sig - 1)))) {
+            p->pending_signal = 0;
+            if (info) {
+                u8 si[128];
+                for (int i = 0; i < 128; i++) si[i] = 0;
+                *(int*)si = sig;      /* si_signo */
+                *(int*)(si + 8) = 0;   /* si_code = SI_USER */
+                if (copy_to_user((void*)info, si, sizeof(si)) != 0) return -14;
+            }
+            return sig;
+        }
+        if (has_timeout) {
+            u64 now = sched_uptime_ms();
+            if (now >= deadline) return -11; /* EAGAIN */
+            sched_sleep(deadline - now > 10 ? 10 : (u32)(deadline - now));
+        } else {
+            sched_sleep(10);
+        }
+    }
+}
+
 static long sys_set_robust_list(trap_frame_t* frame, long head, long len,
                                 long a3, long a4, long a5, long a6) {
     (void)frame; (void)len; (void)a3; (void)a4; (void)a5; (void)a6;
@@ -2743,8 +2789,8 @@ static long sys_poll(trap_frame_t* frame, long fds, long nfds, long timeout, lon
     (void)frame; (void)a4; (void)a5; (void)a6;
     if (nfds > 0 && !is_user_pointer((void*)fds)) return -14;
     process_t* p = sched_current();
-    struct sys_pollfd kfds[32];
-    if (nfds > 32) nfds = 32;
+    struct sys_pollfd kfds[MAX_FDS];
+    if (nfds > MAX_FDS) nfds = MAX_FDS;
     if (nfds < 0) return -22;
     if (nfds > 0 && copy_from_user(kfds, (void*)fds, nfds * sizeof(struct sys_pollfd)) != 0) return -14;
     u64 start = sched_uptime_ms();
@@ -2975,6 +3021,10 @@ static long sys_linkat(trap_frame_t* frame,long olddirfd,long oldpath,long newdi
     if(resolve_at((int)newdirfd,nb,nf,sizeof(nf))!=0) return -14;
     if (flags & 0x100) return vfs_symlink(ob,nf); /* AT_SYMLINK_FOLLOW not handled; AT_SYMLINK_FOLLOW? no, symlinkat handled separately */
     return vfs_link(of,nf);
+}
+static long sys_link(trap_frame_t* frame, long oldpath, long newpath, long a3, long a4, long a5, long a6){
+    (void)a3;(void)a4;(void)a5;
+    return sys_linkat(frame, -100, oldpath, -100, newpath, 0, a6);
 }
 static long sys_renameat2(trap_frame_t* frame, long olddirfd, long oldpath, long newdirfd, long newpath, long flags, long a6) {
     (void)frame;(void)flags;(void)a6;
@@ -3401,6 +3451,7 @@ int syscall_init(void) {
     syscall_table[SYS_rt_sigaction]    = sys_rt_sigaction;
     syscall_table[15]                 = sys_rt_sigreturn;
     syscall_table[SYS_rt_sigprocmask]  = sys_rt_sigprocmask;
+    syscall_table[SYS_rt_sigtimedwait] = sys_rt_sigtimedwait;
     syscall_table[SYS_set_robust_list] = sys_set_robust_list;
     syscall_table[SYS_get_robust_list] = sys_get_robust_list;
     syscall_table[SYS_getrandom]       = sys_getrandom;
@@ -3415,6 +3466,7 @@ int syscall_init(void) {
     syscall_table[40] = sys_sendfile;
     syscall_table[SYS_readlinkat]      = sys_readlinkat;
     syscall_table[265] = sys_linkat;
+    syscall_table[86] = sys_link;
     syscall_table[SYS_faccessat]       = sys_faccessat;
     syscall_table[SYS_faccessat2]      = sys_faccessat;
     syscall_table[SYS_rseq]            = sys_enosys;
@@ -3447,11 +3499,11 @@ int syscall_init(void) {
     syscall_table[274] = sys_stub_zero; /* compat */
     syscall_table[SYS_ppoll] = sys_ppoll;
     syscall_table[SYS_pselect6] = sys_enosys; /* TODO: proper fd_set translation */
-    syscall_table[72]  = sys_stub_zero; /* fcntl? no, fcntl exists at SYS_fcntl; 72 is fcntl linux */
     syscall_table[73]  = sys_stub_zero; /* flock */
     syscall_table[280] = sys_stub_zero; /* utimensat best-effort */
     syscall_table[221] = sys_fadvise64;
     syscall_table[291] = sys_epoll_create1;
+    syscall_table[232] = sys_epoll_wait;
     syscall_table[233] = sys_epoll_ctl;
     syscall_table[281] = sys_epoll_pwait;
     syscall_table[441] = sys_epoll_pwait2; /* epoll_pwait2 */

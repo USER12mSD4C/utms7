@@ -204,6 +204,116 @@ int main(void) {
         _exit(127);
     }
 
+    /* X11 session: start the X server, a window manager and a client
+     * when an Xorg tree is available (already at /xorg or on a disk). */
+    {
+        mkdir("/xorg", 0755);
+        mkdir("/tmp/.X11-unix", 0777);
+        struct stat xst;
+        int xlog = open("/xorg/xt.log", 1|64|512, 0644);
+        if (stat("/xorg/bin/Xorg", &xst) != 0) {
+            const char* devs[] = { "/dev/sdb", "/dev/sda" };
+            for (int di = 0; di < 2; di++) {
+                int mp = fork();
+                if (mp == 0) {
+                    char *av[] = { "/bin/udisk", "mount", (char*)devs[di], "/xorg", NULL };
+                    char *ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
+                    execve("/bin/udisk", av, ev);
+                    _exit(127);
+                } else if (mp > 0) { int mst; waitpid(mp, &mst, 0); }
+                if (stat("/xorg/bin/Xorg", &xst) == 0) break;
+            }
+        }
+        if (stat("/xorg/bin/Xorg", &xst) == 0) {
+            if (xlog >= 0) write(xlog, "xorg tree ok\n", 13);
+            mkdir("/usr/share", 0755);
+            mkdir("/usr/share/X11", 0755);
+            symlink("/xorg/usr/share/xkeyboard-config-2", "/usr/share/X11/xkb");
+            mkdir("/usr/bin", 0755);
+            symlink("/xorg/bin/xkbcomp", "/usr/bin/xkbcomp");
+
+            /* inputtest drivers block in accept() until a control client
+             * connects; provide one per socket and keep it alive. */
+            int hp = fork();
+            if (hp == 0) {
+                for (int k = 0; k < 2; k++) {
+                    const char* sp = k == 0 ? "/tmp/it-kbd.sock" : "/tmp/it-ptr.sock";
+                    for (int t = 0; t < 600; t++) {
+                        int cf = (int)socket(1, 1, 0);
+                        if (cf < 0) break;
+                        struct { unsigned short fam; char path[108]; } sa;
+                        sa.fam = 1;
+                        for (int zi = 0; zi < 108; zi++) sa.path[zi] = 0;
+                        int pl = 0; while (sp[pl]) { sa.path[pl] = sp[pl]; pl++; }
+                        if (syscall(SYS_connect, cf, (long)&sa, (long)sizeof(sa), 0, 0, 0) == 0) break;
+                        close(cf);
+                        sleep(1);
+                    }
+                }
+                while (1) sleep(3600);
+            }
+
+            int xp = fork();
+            if (xp == 0) {
+                char *av[] = { "/xorg/bin/Xorg", ":0", "-config", "/xorg/xorg.conf",
+                               "-modulepath", "/xorg/modules", "-logfile", "/xorg/X.log",
+                               "-noreset", "-novtswitch", "-sharevts", NULL };
+                char *ev[] = { "PATH=/xorg/bin:/bin:/usr/bin:/sbin", "HOME=/root",
+                               "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib", NULL };
+                int efd = open("/xorg/xerr", 1|64|512, 0644);
+                if (efd >= 0) { dup2(efd, 2); close(efd); }
+                int ofd = open("/xorg/xout", 1|64|512, 0644);
+                if (ofd >= 0) { dup2(ofd, 1); close(ofd); }
+                execve("/xorg/bin/Xorg", av, ev);
+                _exit(127);
+            } else if (xp > 0) {
+                int seen = 0;
+                for (int wi = 0; wi < 400 && !seen; wi++) {
+                    int wst = 0;
+                    if (waitpid(xp, &wst, 1) == xp) break;
+                    for (volatile u64 d = 0; d < 20000000ULL; d++) { }
+                    if (stat("/tmp/.X11-unix/X0", &xst) == 0) seen = 1;
+                }
+                if (xlog >= 0) { if (seen) write(xlog, "sock up\n", 8); else write(xlog, "no sock\n", 8); }
+                if (seen) {
+                    char *xenv[] = { "DISPLAY=:0", "PATH=/xorg/bin:/bin:/usr/bin", "HOME=/root",
+                                     "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib", NULL };
+                    if (stat("/xorg/bin/dwm", &xst) == 0) {
+                        int wf = fork();
+                        if (wf == 0) {
+                            int wl = open("/xorg/wm.log", 1|64|512, 0644);
+                            if (wl >= 0) { dup2(wl, 1); dup2(wl, 2); close(wl); }
+                            char* av[] = { "/xorg/bin/dwm", NULL };
+                            execve(av[0], av, xenv);
+                            _exit(127);
+                        }
+                    }
+                    if (stat("/xorg/bin/xmessage", &xst) == 0) {
+                        int mf = fork();
+                        if (mf == 0) {
+                            char* av[] = { "/xorg/bin/xmessage", "-geometry", "320x140", "UTMS7 X11 session", NULL };
+                            execve(av[0], av, xenv);
+                            _exit(127);
+                        }
+                    }
+                    /* One-shot protocol check, logged for diagnostics. */
+                    int cf = fork();
+                    if (cf == 0) {
+                        int of = open("/xorg/xset.log", 1|64|512, 0644);
+                        if (of >= 0) { dup2(of, 1); dup2(of, 2); close(of); }
+                        char* av[] = { "/xorg/bin/xset", "q", NULL };
+                        execve(av[0], av, xenv);
+                        _exit(127);
+                    } else if (cf > 0) {
+                        int cst = 0; waitpid(cf, &cst, 0);
+                        if (xlog >= 0) { char lb[48]; int ln = snprintf(lb, sizeof(lb), "xset st=%d\n", cst); write(xlog, lb, ln); }
+                    }
+                }
+            }
+        }
+        if (xlog >= 0) close(xlog);
+    }
+
     while (1) {
         int pid = fork();
         if (pid == 0) {

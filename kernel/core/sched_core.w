@@ -179,13 +179,13 @@ fn ws_sleep_insert(u64* S, u32 slot) -> u32 {
 }
 
 fn ws_wake_due(u64* S, u32 now) -> u32 {
-    u32 n = (u32)ws_hdr_get(S, WS_H_SLEEP_COUNT);
+    // Rebuild the sleep list from the authoritative slot state.  A
+    // sleeper whose list entry was lost (or duplicated) is recovered
+    // here instead of waiting forever.
     u32 kept = 0;
     u32 woke = 0;
-    for (u32 i = 0; i < n; i++) {
-        u32 slot = (u32)S[WS_SBASE + i];
-        u32 st = (u32)ws_get(S, slot, WS_STATE);
-        if (st != WS_PROC_SLEEPING) {
+    for (u32 slot = 0; slot < WS_SLOTS; slot++) {
+        if (ws_get(S, slot, WS_STATE) != WS_PROC_SLEEPING) {
             continue;
         }
         if (ws_get(S, slot, WS_SLEEP_UNTIL) <= now) {
@@ -258,11 +258,12 @@ fn ws_tick(u64* S, u32 slice) -> u32 {
         return(1);
     }
 
-    u32 n = (u32)ws_hdr_get(S, WS_H_SLEEP_COUNT);
     u32 now = (u32)ws_hdr_get(S, WS_H_TICKS);
-    for (u32 i = 0; i < n; i++) {
-        u32 s = (u32)S[WS_SBASE + i];
-        if (ws_get(S, s, WS_SLEEP_UNTIL) <= now) {
+    // Scan the authoritative slot state, not the sleep list: a process
+    // must never be lost because its list entry went missing.
+    for (u32 i = 0; i < WS_SLOTS; i++) {
+        if (ws_get(S, i, WS_STATE) != WS_PROC_SLEEPING) { continue; }
+        if (ws_get(S, i, WS_SLEEP_UNTIL) <= now) {
             ws_hdr_put(S, WS_H_NEED_RESCHED, 1);
             return(1);
         }

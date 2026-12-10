@@ -598,6 +598,16 @@ run: iso
 	qemu-system-x86_64 -cdrom utms.iso -m 512 -drive id=disk1,file=disk1g.img,format=raw,if=none -device ahci,id=ahci -device ide-hd,drive=disk1,bus=ahci.0 -vga none -netdev user,id=net0 -device rtl8139,netdev=net0 -boot d -serial stdio -display gtk -device virtio-gpu-pci,xres=1920,yres=1080
 eoc
 
+xorgdisk: 
+	echo "BUILDING XORG SESSION DISK"
+	tools/mkxorg.sh build/xorgdisk.img
+eoc
+
+run-xorg: iso xorgdisk
+	echo "STARTING UTMS WITH X11 SESSION"
+	qemu-system-x86_64 -cdrom utms.iso -m 1024 -drive id=disk2,file=build/xorgdisk.img,format=raw,if=none -device ahci,id=ahci -device ide-hd,drive=disk2,bus=ahci.0 -vga std -boot d -serial stdio -display gtk
+eoc
+
 debug: iso disk1g.img
 	echo " STARTING UTMS (debug) "
 	qemu-system-x86_64 -cdrom utms.iso -m 512 -drive id=disk1,file=disk1g.img,format=raw,if=none -device ahci,id=ahci -device ide-hd,drive=disk1,bus=ahci.0 -vga vmware -global VGA.vgamem_mb=64 -netdev user,id=net0 -device rtl8139,netdev=net0 -boot d -s -S

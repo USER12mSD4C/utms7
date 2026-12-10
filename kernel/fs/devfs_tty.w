@@ -43,15 +43,21 @@ fn serial_probe() -> u64 {
     return(0);
 }
 
+// Drain as much input as is available into one read.  Returning a single
+// byte per call made the 16-byte UART FIFO overflow while the shell redrew
+// the line, dropping characters from typed commands.
 export fn tty_read(u64 n, u64 buf, u64 size, u64 off) -> i32 {
     n=n; off=off;
     if (size == 0) { return(0); }
+    u64 got = 0;
     while (1) {
+        if (got >= size) { return((i32)got); }
         if (keyboard_data_ready() != 0) {
             u8 c = keyboard_getc();
             if (c != 0 && utf8_accept(c) != 0) {
-                mem_store_u8(buf, c);
-                return(1);
+                mem_store_u8(buf + got, c);
+                got = got + 1;
+                continue;
             }
         }
         if (serial_in != 0) {
@@ -61,11 +67,13 @@ export fn tty_read(u64 n, u64 buf, u64 size, u64 off) -> i32 {
                 // discard overrun/parity/framing/break garbage
                 if (sc != 0 && (lsr & 0x1E) == 0 && utf8_accept(sc) != 0) {
                     if (sc == 13) { sc = 10; }
-                    mem_store_u8(buf, sc);
-                    return(1);
+                    mem_store_u8(buf + got, sc);
+                    got = got + 1;
+                    continue;
                 }
             }
         }
+        if (got > 0) { return((i32)got); }
         sched_yield();
     }
 }
