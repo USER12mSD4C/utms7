@@ -8,6 +8,16 @@ int main(void) {
     /* Standard root hierarchy so files do not all live in /. */
     mkdir("/etc",0755); mkdir("/home",0755); mkdir("/root",0755);
     mkdir("/var",0755); mkdir("/var/log",0755); mkdir("/var/tmp",0755);
+    /* Install the fetch logo for fasterfetch (every invocation falls
+     * back to ascii.txt).  Symlink to the module: no ramfs copy. */
+    mkdir("/etc/fasterfetch",0755);
+    mkdir("/etc/fasterfetch/ascii",0755);
+    {
+        struct stat fst;
+        if (stat("/modules/utms7-art.bin",&fst)==0 && stat("/etc/fasterfetch/ascii/ascii.txt",&fst)!=0) {
+            symlink("/modules/utms7-art.bin","/etc/fasterfetch/ascii/ascii.txt");
+        }
+    }
     mkdir("/tmp",0755); mkdir("/run",0755);
     mkdir("/usr",0755); mkdir("/usr/bin",0755); mkdir("/usr/sbin",0755);
     mkdir("/usr/lib",0755); mkdir("/usr/share",0755);

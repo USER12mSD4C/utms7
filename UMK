@@ -131,6 +131,11 @@ $(B)/apps/core/fdpass.o: apps/core/fdpass.w
 	/usr/bin/wand2c $< -fo -o $@
 eoc
 
+$(B)/apps/core/xinputd.o: apps/core/xinputd.w
+	mkdir -p $(B)/apps/core
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+
 $(B)/apps/core/oomtest.o: apps/core/oomtest.w
 	mkdir -p $(B)/apps/core
 	/usr/bin/wand2c $< -fo -o $@
@@ -149,6 +154,11 @@ eoc
 $(B)/bin/fdpass.bin: $(B)/apps/core/fdpass.o $(CRT) force
 	mkdir -p $(B)/bin
 	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/core/fdpass.o
+eoc
+
+$(B)/bin/xinputd.bin: $(B)/apps/core/xinputd.o $(CRT) force
+	mkdir -p $(B)/bin
+	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/core/xinputd.o
 eoc
 
 $(B)/bin/oomtest.bin: $(B)/apps/core/oomtest.o $(CRT) force
@@ -454,7 +464,7 @@ $(B)/bin/ping.bin: $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/
 eoc
 
 # All binaries
-BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/hex.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin $(B)/bin/busyboxsmoke.bin $(B)/bin/drmsmoke.bin $(B)/bin/wlmini.bin $(B)/bin/fdpass.bin $(B)/bin/oomtest.bin $(B)/bin/abitest.bin $(B)/bin/abisweep.bin
+BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/hex.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin $(B)/bin/busyboxsmoke.bin $(B)/bin/drmsmoke.bin $(B)/bin/wlmini.bin $(B)/bin/fdpass.bin $(B)/bin/oomtest.bin $(B)/bin/abitest.bin $(B)/bin/abisweep.bin $(B)/bin/xinputd.bin
 
 # Modules
 kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(MOD_KO) $(MOD_WEXP)
@@ -517,6 +527,8 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	cp $(B)/bin/wlmini.bin iso/modules/wlmini.bin
 	cp $(B)/bin/fdpass.bin iso/modules/fdpass.bin
 	cp $(B)/bin/oomtest.bin iso/modules/oomtest.bin
+	cp $(B)/bin/xinputd.bin iso/modules/xinputd.bin
+	cp assets/utms7-art.txt iso/modules/utms7-art.bin
 	cp $(B)/bin/abitest.bin iso/modules/abitest.bin
 	cp $(B)/bin/abisweep.bin iso/modules/abisweep.bin
 	sh -c 'for f in modules/*.ko; do if [ -f "$$f" ]; then cp "$$f" iso/modules/; fi; done'
@@ -553,6 +565,8 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	sh -c 'echo "    module2 /modules/wlmini.bin wlmini" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/fdpass.bin fdpass" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/oomtest.bin oomtest" >> iso/boot/grub/grub.cfg'
+	sh -c 'echo "    module2 /modules/xinputd.bin xinputd" >> iso/boot/grub/grub.cfg'
+	sh -c 'echo "    module2 /modules/utms7-art.bin utms7-art" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/abitest.bin abitest" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/abisweep.bin abisweep" >> iso/boot/grub/grub.cfg'
 	sh -c 'if [ -f iso/modules/busybox ]; then echo "    module2 /modules/busybox busybox" >> iso/boot/grub/grub.cfg; fi'
