@@ -18,7 +18,10 @@ void pci_write_config(u8 bus, u8 slot, u8 func, u8 offset, u32 value) {
     outl(PCI_CONFIG_DATA, value);
 }
 
-static pci_dev_t pci_devices[32];
+/* 128 functions: real desktops/servers (bridges, GPU + audio, NVMe, USB,
+ * NICs) easily exceed 32 PCI functions, and a truncated table would silently
+ * drop a GPU probed late in scan order. */
+static pci_dev_t pci_devices[128];
 static int pci_device_count = 0;
 
 int pci_init(void) {
@@ -62,7 +65,7 @@ int pci_init(void) {
                 if (class == 0x03) print(" VGA");
                 print("\n");
 
-                if (pci_device_count < 32) {
+                if (pci_device_count < (int)(sizeof(pci_devices) / sizeof(pci_devices[0]))) {
                     pci_dev_t* d = &pci_devices[pci_device_count];
                     d->vendor_id = vendor;
                     d->device_id = device;

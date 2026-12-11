@@ -480,7 +480,8 @@ int i915_init(pci_dev_t* dev) {
     } else {
         print("  i915: MMIO map unavailable, staying in safe probe mode\n");
     }
-    sc.initialized = 0;
+    /* Do not clear sc.initialized here: i915_display_enable_seq() set it on
+     * success, and i915_present() (GEM backing, modeset gating) keys off it. */
     sc.programming_enabled = 0;
     return 0;
 }
@@ -578,6 +579,7 @@ int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
                  u32 bpp, u32 pitch) {
     (void)mode; (void)bpp;
     if (!sc.detected || !sc.mmio_mapped) return -1;
+    if (!fb_phys || !fb_size) return -1;
     if (!i915_experimental_modeset_enabled()) return -1;
 
     /* Conservative BIOS-mode scanout swap: keep existing pipe/timing, only
@@ -593,7 +595,7 @@ int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
     if (stride > 16384u) return -1;
 
     u32 gtt_offset = 0;
-    i915_gtt_bind(fb_phys, fb_size, gtt_offset);
+    if (i915_gtt_bind(fb_phys, fb_size, gtt_offset) == 0xFFFFFFFFu) return -1;
 
     sc.programming_enabled = 1;
     i915_write32_force(DSPASTRIDE, stride);

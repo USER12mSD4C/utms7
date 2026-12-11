@@ -37,9 +37,12 @@ static void amdgpu_mmio_map(u64 phys, u64 size) {
 }
 
 static u64 amdgpu_pci_bar_addr(pci_dev_t *pci, int bar) {
-    u32 lo = pci->bar[bar] & 0xFFFFFFF0u;
-    u64 addr = lo;
-    if (pci->bar[bar] & 0x4) {
+    if (!pci || bar < 0 || bar > 5) return 0;
+    u32 raw = pci->bar[bar];
+    u64 addr = raw & 0xFFFFFFF0u;
+    /* 64-bit memory BARs only (bit2 is an address bit on I/O BARs), and the
+     * high dword must not be read past bar[5]. */
+    if (!(raw & 0x1u) && (raw & 0x4u) && bar < 5) {
         addr |= ((u64)pci->bar[bar + 1] << 32);
     }
     return addr;
@@ -75,9 +78,23 @@ static u64 amdgpu_pci_bar_size(pci_dev_t *pci, int bar) {
 }
 
 static void amdgpu_capture_bars(amdgpu_device_t *adev, pci_dev_t *pci) {
+    int high_half = 0;
     for (int i = 0; i < 6; i++) {
         u32 raw = pci->bar[i];
         adev->bars[i] = raw;
+        if (high_half) {
+            /* High dword of the previous 64-bit BAR: not a separate BAR.
+             * The 64-bit size probe in the previous iteration already sized
+             * the pair; probing this slot standalone would write all-ones
+             * to the high dword and mis-decode it as its own BAR. */
+            adev->bar_is_io[i] = 0;
+            adev->bar_is_64[i] = 0;
+            adev->bar_is_prefetch[i] = 0;
+            adev->bar_phys[i] = 0;
+            adev->bar_size[i] = 0;
+            high_half = 0;
+            continue;
+        }
         adev->bar_is_io[i] = (raw & 0x1u) ? 1u : 0u;
         adev->bar_is_64[i] = (!adev->bar_is_io[i] && (raw & 0x4u)) ? 1u : 0u;
         adev->bar_is_prefetch[i] = (!adev->bar_is_io[i] && (raw & 0x8u)) ? 1u : 0u;
@@ -91,6 +108,7 @@ static void amdgpu_capture_bars(amdgpu_device_t *adev, pci_dev_t *pci) {
             adev->bar_phys[i] = (u64)(raw & 0xFFFFFFF0u);
             adev->bar_size[i] = amdgpu_pci_bar_size(pci, i);
         }
+        if (adev->bar_is_64[i] && i < 5) high_half = 1;
     }
 }
 

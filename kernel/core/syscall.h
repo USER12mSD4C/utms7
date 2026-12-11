@@ -107,8 +107,27 @@
 #define SYS_waitid          247
 #define SYS_socketpair      53
 #define SYS_accept4         288
+#define SYS_setsockopt      54
+#define SYS_getsockopt      55
 #define SYS_rseq            334
 #define SYS_madvise         28
+
+#define SYS_shutdown        48
+#define SYS_getsockname     51
+#define SYS_getpeername     52
+#define SYS_vfork           58
+#define SYS_fchdir          81
+#define SYS_fchmod          91
+#define SYS_chown           92
+#define SYS_fchown          93
+#define SYS_lchown          94
+#define SYS_getrlimit       97
+#define SYS_sysinfo         99
+#define SYS_setsid          112
+#define SYS_getpgid         121
+#define SYS_setrlimit       160
+#define SYS_fchownat        260
+#define SYS_pause           34
 
 /* UTMS-specific syscalls: moved to 1000+ to avoid colliding with Linux
  * prlimit64(302), getrandom(318), memfd_create(319), bpf(321), execveat(322). */

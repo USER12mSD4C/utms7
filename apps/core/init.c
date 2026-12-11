@@ -220,7 +220,7 @@ int main(void) {
         mkdir("/xorg", 0755);
         mkdir("/tmp/.X11-unix", 0777);
         struct stat xst;
-        int xlog = open("/xorg/xt.log", 1|64|512, 0644);
+        int xlog = -1;
         if (stat("/xorg/bin/Xorg", &xst) != 0) {
             const char* devs[] = { "/dev/sdb", "/dev/sda" };
             for (int di = 0; di < 2; di++) {
@@ -235,32 +235,37 @@ int main(void) {
             }
         }
         if (stat("/xorg/bin/Xorg", &xst) == 0) {
+            xlog = open("/xorg/xt.log", 1|64|512, 0644);
             if (xlog >= 0) write(xlog, "xorg tree ok\n", 13);
             mkdir("/usr/share", 0755);
             mkdir("/usr/share/X11", 0755);
             symlink("/xorg/usr/share/xkeyboard-config-2", "/usr/share/X11/xkb");
             mkdir("/usr/bin", 0755);
             symlink("/xorg/bin/xkbcomp", "/usr/bin/xkbcomp");
+            mkdir("/var/cache", 0755);
+            mkdir("/var/cache/fontconfig", 0755);
+            symlink("/xorg/usr/share/fonts", "/usr/share/fonts");
+            symlink("/xorg/usr/share/terminfo", "/usr/share/terminfo");
+            symlink("/xorg/etc/fonts", "/etc/fonts");
+            {
+                struct stat pst;
+                int sr = stat("/xorg/etc/fonts/fonts.conf", &pst);
+                int fo = open("/xorg/etc/fonts/fonts.conf", 0);
+                printf("XT: fonts stat=%d open=%d\n", sr, fo);
+                if (fo >= 0) close(fo);
+                sr = stat("/etc/fonts/fonts.conf", &pst);
+                fo = open("/etc/fonts/fonts.conf", 0);
+                printf("XT: /etc/fonts stat=%d open=%d\n", sr, fo);
+                if (fo >= 0) close(fo);
+            }
 
-            /* inputtest drivers block in accept() until a control client
-             * connects; provide one per socket and keep it alive. */
+            /* Bridge kernel input devices into the inputtest drivers. */
             int hp = fork();
             if (hp == 0) {
-                for (int k = 0; k < 2; k++) {
-                    const char* sp = k == 0 ? "/tmp/it-kbd.sock" : "/tmp/it-ptr.sock";
-                    for (int t = 0; t < 600; t++) {
-                        int cf = (int)socket(1, 1, 0);
-                        if (cf < 0) break;
-                        struct { unsigned short fam; char path[108]; } sa;
-                        sa.fam = 1;
-                        for (int zi = 0; zi < 108; zi++) sa.path[zi] = 0;
-                        int pl = 0; while (sp[pl]) { sa.path[pl] = sp[pl]; pl++; }
-                        if (syscall(SYS_connect, cf, (long)&sa, (long)sizeof(sa), 0, 0, 0) == 0) break;
-                        close(cf);
-                        sleep(1);
-                    }
-                }
-                while (1) sleep(3600);
+                char* av[] = { "/modules/xinputd.bin", NULL };
+                char* ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
+                execve(av[0], av, ev);
+                _exit(127);
             }
 
             int xp = fork();
@@ -269,7 +274,8 @@ int main(void) {
                                "-modulepath", "/xorg/modules", "-logfile", "/xorg/X.log",
                                "-noreset", "-novtswitch", "-sharevts", NULL };
                 char *ev[] = { "PATH=/xorg/bin:/bin:/usr/bin:/sbin", "HOME=/root",
-                               "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib", NULL };
+                               "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib",
+                               "LD_PRELOAD=/xorg/libmalloclog.so", NULL };
                 int efd = open("/xorg/xerr", 1|64|512, 0644);
                 if (efd >= 0) { dup2(efd, 2); close(efd); }
                 int ofd = open("/xorg/xout", 1|64|512, 0644);
@@ -278,16 +284,88 @@ int main(void) {
                 _exit(127);
             } else if (xp > 0) {
                 int seen = 0;
-                for (int wi = 0; wi < 400 && !seen; wi++) {
+                for (int wi = 0; wi < 600 && !seen; wi++) {
                     int wst = 0;
                     if (waitpid(xp, &wst, 1) == xp) break;
                     for (volatile u64 d = 0; d < 20000000ULL; d++) { }
-                    if (stat("/tmp/.X11-unix/X0", &xst) == 0) seen = 1;
+                    if (stat("/tmp/.X11-unix/X0", &xst) == 0) {
+                        /* socket file exists at bind(); only proceed once the
+                         * server is actually listening (connect succeeds) */
+                        long cs = syscall(41, 1, 1, 0, 0, 0, 0);
+                        if (cs >= 0) {
+                            struct { unsigned short fam; char path[108]; } un;
+                            un.fam = 1;
+                            for (int pi = 0; pi < 108; pi++) un.path[pi] = 0;
+                            const char *sp = "/tmp/.X11-unix/X0";
+                            for (int pi = 0; sp[pi] && pi < 107; pi++) un.path[pi] = sp[pi];
+                            if (syscall(42, cs, (long)&un, sizeof(un), 0, 0, 0) == 0) seen = 1;
+                            syscall(3, cs, 0, 0, 0, 0, 0); /* close */
+                        }
+                    }
                 }
                 if (xlog >= 0) { if (seen) write(xlog, "sock up\n", 8); else write(xlog, "no sock\n", 8); }
+                /* DEBUG: epoll readiness probe -- unconditional so E10/E11
+                 * (FS + abstract bind/listen/connect) give kernel verdicts
+                 * even while the Xorg socket is down. */
+                if (stat("/xorg/bin/epolltest", &xst) == 0) {
+                    int ef = fork();
+                    if (ef == 0) {
+                        int el = open("/xorg/epoll.log", 1|64|512, 0644);
+                        if (el >= 0) { dup2(el, 1); dup2(el, 2); close(el); }
+                        char* av[] = { "/xorg/bin/epolltest", NULL };
+                        char* eev[] = { "PATH=/bin:/usr/bin", NULL };
+                        execve(av[0], av, eev);
+                        _exit(127);
+                    }
+                }
                 if (seen) {
                     char *xenv[] = { "DISPLAY=:0", "PATH=/xorg/bin:/bin:/usr/bin", "HOME=/root",
-                                     "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib", NULL };
+                                     "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib",
+                                     "LD_PRELOAD=/xorg/libchk.so", "TERM=xterm",
+                                     "FONTCONFIG_FILE=/xorg/etc/fonts/fonts.conf",
+                                     "FONTCONFIG_PATH=/xorg/etc/fonts", NULL };
+                    /* DEBUG: fontconfig alone, no X */
+                    if (stat("/xorg/bin/fc-list", &xst) == 0) {
+                        int ff = fork();
+                        if (ff == 0) {
+                            int fl = open("/xorg/fc.log", 1|64|512, 0644);
+                            if (fl >= 0) { dup2(fl, 1); dup2(fl, 2); close(fl); }
+                            char* av[] = { "/xorg/bin/fc-list", NULL };
+                            execve(av[0], av, xenv);
+                            _exit(127);
+                        } else if (ff > 0) {
+                            int fst = 0; waitpid(ff, &fst, 0);
+                            if (xlog >= 0) { char lb[48]; int ln = snprintf(lb, sizeof(lb), "fc-list st=%d\n", fst); write(xlog, lb, ln); }
+                        }
+                    }
+                    /* DEBUG: pointer position poller */
+                    if (stat("/xorg/bin/xwatch", &xst) == 0) {
+                        int xf = fork();
+                        if (xf == 0) {
+                            int xl = open("/xorg/xwatch.log", 1|64|512, 0644);
+                            if (xl >= 0) { dup2(xl, 1); dup2(xl, 2); close(xl); }
+                            char* av[] = { "/xorg/bin/xwatch", NULL };
+                            execve(av[0], av, xenv);
+                            _exit(127);
+                        }
+                    }
+                    /* DEBUG: font file read integrity */
+                    {
+                        const char* fps[] = { "/usr/share/fonts/truetype/DejaVuSansMono.ttf",
+                                              "/usr/share/fonts/truetype/JetBrainsMonoNLNerdFontMono-Regular.ttf" };
+                        for (int fi = 0; fi < 2; fi++) {
+                            int f = open(fps[fi], 0);
+                            if (f < 0) continue;
+                            u8 fb[4096]; u32 sum = 0; u64 total = 0; long n;
+                            while ((n = read(f, fb, 4096)) > 0) {
+                                for (long i = 0; i < n; i++) sum = sum * 131 + fb[i];
+                                total += n;
+                            }
+                            close(f);
+                            if (xlog >= 0) { char lb[96]; int ln = snprintf(lb, sizeof(lb), "font%d len=%d sum=%x\n", fi, (int)total, sum); write(xlog, lb, ln); }
+                        }
+                    }
+                    int wpid = -1, mpid = -1, tpid = -1;
                     if (stat("/xorg/bin/dwm", &xst) == 0) {
                         int wf = fork();
                         if (wf == 0) {
@@ -297,12 +375,86 @@ int main(void) {
                             execve(av[0], av, xenv);
                             _exit(127);
                         }
+                        wpid = wf;
                     }
                     if (stat("/xorg/bin/xmessage", &xst) == 0) {
                         int mf = fork();
                         if (mf == 0) {
                             char* av[] = { "/xorg/bin/xmessage", "-geometry", "320x140", "UTMS7 X11 session", NULL };
                             execve(av[0], av, xenv);
+                            _exit(127);
+                        }
+                        mpid = mf;
+                    }
+                    /* DEBUG: Xft probe */
+                    if (stat("/xorg/bin/xterm", &xst) == 0) {
+                        int tf = fork();
+                        if (tf == 0) {
+                            int tl = open("/xorg/xterm.log", 1|64|512, 0644);
+                            if (tl >= 0) { dup2(tl, 1); dup2(tl, 2); close(tl); }
+                            char* av[] = { "/xorg/bin/xterm", "-fa", "Mono", "-geometry", "40x10", "-e", "/bin/sleep", "5", NULL };
+                            /* DEBUG: credspy traces xterm's setgid failure */
+                            char* xtev[] = { "DISPLAY=:0", "PATH=/xorg/bin:/bin:/usr/bin", "HOME=/root",
+                                             "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib",
+                                             "LD_PRELOAD=/xorg/libchk.so:/xorg/credspy.so", "TERM=xterm",
+                                             "FONTCONFIG_FILE=/xorg/etc/fonts/fonts.conf",
+                                             "FONTCONFIG_PATH=/xorg/etc/fonts", NULL };
+                            execve(av[0], av, xtev);
+                            _exit(127);
+                        }
+                        tpid = tf;
+                    }
+                    /* DEBUG: Xft step probe */
+                    int fpid = -1;
+                    if (stat("/xorg/bin/xftprobe", &xst) == 0) {
+                        int pf = fork();
+                        if (pf == 0) {
+                            int pl = open("/xorg/xft.log", 1|64|512, 0644);
+                            if (pl >= 0) { dup2(pl, 1); dup2(pl, 2); close(pl); }
+                            char* av[] = { "/xorg/bin/xftprobe", NULL };
+                            /* DEBUG: xspy traces connect/read failures */
+                            char* xftev[] = { "DISPLAY=:0", "PATH=/xorg/bin:/bin:/usr/bin", "HOME=/root",
+                                              "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib",
+                                              "LD_PRELOAD=/xorg/libchk.so:/xorg/xspy.so", "TERM=xterm",
+                                              "FONTCONFIG_FILE=/xorg/etc/fonts/fonts.conf",
+                                              "FONTCONFIG_PATH=/xorg/etc/fonts", NULL };
+                            execve(av[0], av, xftev);
+                            _exit(127);
+                        }
+                        fpid = pf;
+                    }
+                    /* DEBUG: pointer drag client */
+                    if (stat("/xorg/bin/dragtest", &xst) == 0) {
+                        int df = fork();
+                        if (df == 0) {
+                            int dl = open("/xorg/drag.log", 1|64|512, 0644);
+                            if (dl >= 0) { dup2(dl, 1); dup2(dl, 2); close(dl); }
+                            char* av[] = { "/xorg/bin/dragtest", NULL };
+                            execve(av[0], av, xenv);
+                            _exit(127);
+                        }
+                    }
+                    /* DEBUG: Wayland compositor + libwayland client */
+                    int wcp = fork();
+                    if (wcp == 0) {
+                        int wl = open("/xorg/wlcomp.log", 1|64|512, 0644);
+                        if (wl >= 0) { dup2(wl, 1); dup2(wl, 2); close(wl); }
+                        char* av[] = { "/modules/wlcomp.bin", NULL };
+                        char* ev[] = { "PATH=/bin:/usr/bin", NULL };
+                        execve(av[0], av, ev);
+                        _exit(127);
+                    }
+                    int wlp = -1;
+                    if (stat("/xorg/bin/wlclient", &xst) == 0) {
+                        wlp = fork();
+                        if (wlp == 0) {
+                            int cl = open("/xorg/wlclient.log", 1|64|512, 0644);
+                            if (cl >= 0) { dup2(cl, 1); dup2(cl, 2); close(cl); }
+                            char* av[] = { "/xorg/bin/wlclient", NULL };
+                            char* ev[] = { "WAYLAND_DISPLAY=/tmp/wayland-0", "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib",
+                                           "PATH=/xorg/bin:/bin", "HOME=/root", "WAYLAND_DEBUG=1",
+                                           "LD_PRELOAD=/xorg/libwlspy.so", NULL };
+                            execve(av[0], av, ev);
                             _exit(127);
                         }
                     }
@@ -315,8 +467,74 @@ int main(void) {
                         execve(av[0], av, xenv);
                         _exit(127);
                     } else if (cf > 0) {
-                        int cst = 0; waitpid(cf, &cst, 0);
-                        if (xlog >= 0) { char lb[48]; int ln = snprintf(lb, sizeof(lb), "xset st=%d\n", cst); write(xlog, lb, ln); }
+                        /* bounded wait: a hung xset (dead Xorg) must not stall
+                         * the rest of the session bring-up */
+                        int cst = 0;
+                        int done = 0;
+                        for (int wi2 = 0; wi2 < 300 && !done; wi2++) {
+                            if (waitpid(cf, &cst, 1) == cf) done = 1;
+                            else { volatile u64 d2 = 0; for (d2 = 0; d2 < 2000000ULL; d2++) { } }
+                        }
+                        if (xlog >= 0) { char lb[56]; int ln = snprintf(lb, sizeof(lb), "xset st=%d done=%d\n", cst, done); write(xlog, lb, ln); }
+                    }
+                    /* DEBUG: give clients a few seconds, then report liveness */
+                    {
+                        int slp = fork();
+                        if (slp == 0) { char* av[] = { "/bin/sleep", "3", NULL }; char* ev[] = { "PATH=/bin:/usr/bin", NULL }; execve("/bin/sleep", av, ev); _exit(127); }
+                        else if (slp > 0) { int sst = 0; waitpid(slp, &sst, 0); }
+                        int st1 = 0, st2 = 0, st3 = 0, st4 = 0;
+                        int w1 = wpid > 0 ? waitpid(wpid, &st1, 1) : -2;
+                        int m1 = mpid > 0 ? waitpid(mpid, &st2, 1) : -2;
+                        int t1 = tpid > 0 ? waitpid(tpid, &st3, 1) : -2;
+                        int f1 = fpid > 0 ? waitpid(fpid, &st4, 1) : -2;
+                        int st5 = 0, st6 = 0;
+                        int wl1 = wlp > 0 ? waitpid(wlp, &st5, 1) : -2;
+                        int wl2 = wcp > 0 ? waitpid(wcp, &st6, 1) : -2;
+                        if (xlog >= 0) { char lb[192]; int ln = snprintf(lb, sizeof(lb), "XT: dwm=%d st=%d xmsg=%d st=%d xterm=%d st=%d xft=%d st=%d wlc=%d st=%d wls=%d st=%d\n", w1, st1, m1, st2, t1, st3, f1, st4, wl1, st5, wl2, st6); write(xlog, lb, ln); }
+                        printf("XT: dwm=%d st=%d xmsg=%d st=%d xterm=%d st=%d xft=%d st=%d wlc=%d st=%d wls=%d st=%d\n", w1, st1, m1, st2, t1, st3, f1, st4, wl1, st5, wl2, st6);
+                    }
+                    /* DEBUG: plain fb X server (Xvfb) on the same kernel.
+                     * If the Xft glyph probe passes here the glyph bug is
+                     * in the Xorg driver/config, not in the kernel. */
+                    if (stat("/xorg/bin/Xvfb", &xst) == 0) {
+                        int vf = fork();
+                        if (vf == 0) {
+                            int vl = open("/xorg/xvfb.log", 1|64|512, 0644);
+                            if (vl >= 0) { dup2(vl, 1); dup2(vl, 2); close(vl); }
+                            char* av[] = { "/xorg/bin/Xvfb", ":1", "-screen", "0", "1024x768x24", NULL };
+                            char* ev[] = { "PATH=/xorg/bin:/bin:/usr/bin", "HOME=/root",
+                                           "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib", NULL };
+                            execve(av[0], av, ev);
+                            _exit(127);
+                        }
+                        int vseen = 0;
+                        for (int vi = 0; vi < 60 && !vseen; vi++) {
+                            sleep(1);
+                            if (stat("/tmp/.X11-unix/X1", &xst) == 0) vseen = 1;
+                        }
+                        if (vseen) {
+                            sleep(3);
+                            int qf = fork();
+                            if (qf == 0) {
+                                int ql = open("/xorg/xvfbprobe.log", 1|64|512, 0644);
+                                if (ql >= 0) { dup2(ql, 1); dup2(ql, 2); close(ql); }
+                                char* av[] = { "/xorg/bin/xset", "q", NULL };
+                                char* ev[] = { "DISPLAY=:1", "PATH=/xorg/bin:/bin", "HOME=/root",
+                                               "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib", NULL };
+                                execve(av[0], av, ev);
+                                _exit(127);
+                            } else if (qf > 0) { int qst = 0; waitpid(qf, &qst, 0); }
+                            int pf = fork();
+                            if (pf == 0) {
+                                int pl = open("/xorg/xvfbprobe.log", 1|64|512, 0644);
+                                if (pl >= 0) { dup2(pl, 1); dup2(pl, 2); close(pl); }
+                                char* av[] = { "/xorg/bin/xftprobe", NULL };
+                                char* ev[] = { "DISPLAY=:1", "PATH=/xorg/bin:/bin", "HOME=/root",
+                                               "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib", NULL };
+                                execve(av[0], av, ev);
+                                _exit(127);
+                            } else if (pf > 0) { int pst = 0; waitpid(pf, &pst, 0); }
+                        }
                     }
                 }
             }

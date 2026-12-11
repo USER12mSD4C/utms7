@@ -126,6 +126,16 @@ $(B)/bin/wlmini.bin: $(B)/apps/wayland/wlmini.o $(CRT) force
 	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/wayland/wlmini.o
 eoc
 
+$(B)/apps/wayland/wlcomp.o: apps/wayland/wlcomp.w
+	mkdir -p $(B)/apps/wayland
+	/usr/bin/wand2c $< -fo -o $@
+eoc
+
+$(B)/bin/wlcomp.bin: $(B)/apps/wayland/wlcomp.o $(CRT) force
+	mkdir -p $(B)/bin
+	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/wayland/wlcomp.o
+eoc
+
 $(B)/apps/core/fdpass.o: apps/core/fdpass.w
 	mkdir -p $(B)/apps/core
 	/usr/bin/wand2c $< -fo -o $@
@@ -464,7 +474,7 @@ $(B)/bin/ping.bin: $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/
 eoc
 
 # All binaries
-BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/hex.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin $(B)/bin/busyboxsmoke.bin $(B)/bin/drmsmoke.bin $(B)/bin/wlmini.bin $(B)/bin/fdpass.bin $(B)/bin/oomtest.bin $(B)/bin/abitest.bin $(B)/bin/abisweep.bin $(B)/bin/xinputd.bin
+BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/hex.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin $(B)/bin/busyboxsmoke.bin $(B)/bin/drmsmoke.bin $(B)/bin/wlmini.bin $(B)/bin/wlcomp.bin $(B)/bin/fdpass.bin $(B)/bin/oomtest.bin $(B)/bin/abitest.bin $(B)/bin/abisweep.bin $(B)/bin/xinputd.bin
 
 # Modules
 kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(MOD_KO) $(MOD_WEXP)
@@ -525,6 +535,7 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	cp $(B)/bin/ping.bin iso/modules/ping.bin
 	cp $(B)/bin/drmsmoke.bin iso/modules/drmsmoke.bin
 	cp $(B)/bin/wlmini.bin iso/modules/wlmini.bin
+	cp $(B)/bin/wlcomp.bin iso/modules/wlcomp.bin
 	cp $(B)/bin/fdpass.bin iso/modules/fdpass.bin
 	cp $(B)/bin/oomtest.bin iso/modules/oomtest.bin
 	cp $(B)/bin/xinputd.bin iso/modules/xinputd.bin
@@ -563,6 +574,7 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	sh -c 'echo "    module2 /modules/ping.bin ping" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/drmsmoke.bin drmsmoke" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/wlmini.bin wlmini" >> iso/boot/grub/grub.cfg'
+	sh -c 'echo "    module2 /modules/wlcomp.bin wlcomp" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/fdpass.bin fdpass" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/oomtest.bin oomtest" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/xinputd.bin xinputd" >> iso/boot/grub/grub.cfg'

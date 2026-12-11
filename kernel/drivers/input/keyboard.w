@@ -9,6 +9,7 @@ extern fn kbd_shim_set_leds(u8 mask) -> u64;
 extern fn sched_signal_current(i32 sig) -> i32;
 extern fn sched_wakeup_irq_kbd() -> u64;
 extern fn kbd_state_ptr() -> u64;
+extern fn evdev_push_event(u16 type, u16 code, i32 value) -> u64;
 extern fn kbd_buf_ptr() -> u64;
 
 fn kbd_st() -> u64 { return(kbd_state_ptr()); }
@@ -25,6 +26,27 @@ fn kbd_queue(u8 c) -> u64 {
     return(1);
 }
 
+// Map an E0-prefixed set-1 scancode to a Linux evdev key code (0 = none).
+fn e0_code(u8 sc) -> u16 {
+    if (sc == 0x48) { return(103); }   // up
+    if (sc == 0x50) { return(108); }   // down
+    if (sc == 0x4D) { return(106); }   // right
+    if (sc == 0x4B) { return(105); }   // left
+    if (sc == 0x47) { return(102); }   // home
+    if (sc == 0x4F) { return(107); }   // end
+    if (sc == 0x49) { return(104); }   // pageup
+    if (sc == 0x51) { return(109); }   // pagedown
+    if (sc == 0x52) { return(110); }   // insert
+    if (sc == 0x53) { return(111); }   // delete
+    if (sc == 0x1D) { return(97); }    // right ctrl
+    if (sc == 0x38) { return(100); }   // right alt
+    if (sc == 0x5B) { return(125); }   // left super
+    if (sc == 0x5C) { return(126); }   // right super
+    if (sc == 0x35) { return(98); }    // keypad /
+    if (sc == 0x1C) { return(96); }    // keypad enter
+    return(0);
+}
+
 export fn kbd_handle_scancode(u8 sc) -> u64 {
     u64 s = kbd_st();
     u32 e0 = mem_load_u32(s + 20);
@@ -38,12 +60,22 @@ export fn kbd_handle_scancode(u8 sc) -> u64 {
         sched_wakeup_irq_kbd();
         return(0);
     }
-    if (sc == 0xAA || sc == 0xB6) { mem_store_u32(s + 8, 0); sched_wakeup_irq_kbd(); return(0); }
-    if (sc == 0x1D) { mem_store_u32(s + 16, 1); sched_wakeup_irq_kbd(); return(0); }
-    if (sc == 0x9D) { mem_store_u32(s + 16, 0); sched_wakeup_irq_kbd(); return(0); }
+    if (sc == 0xAA || sc == 0xB6) {
+        mem_store_u32(s + 8, 0);
+        if (sc == 0xAA) { evdev_push_event(1, 42, 0); } else { evdev_push_event(1, 54, 0); }
+        sched_wakeup_irq_kbd(); return(0);
+    }
+    if (sc == 0x1D) { mem_store_u32(s + 16, 1); evdev_push_event(1, 29, 1); sched_wakeup_irq_kbd(); return(0); }
+    if (sc == 0x9D) { mem_store_u32(s + 16, 0); evdev_push_event(1, 29, 0); sched_wakeup_irq_kbd(); return(0); }
     if (e0 != 0) {
         mem_store_u32(s + 20, 0);
-        if ((sc & 0x80) != 0) { sched_wakeup_irq_kbd(); return(0); }
+        if ((sc & 0x80) != 0) {
+        u16 ec = e0_code((u8)(sc & 0x7F));
+        if (ec != 0) { evdev_push_event(1, ec, 0); }
+        sched_wakeup_irq_kbd(); return(0);
+    }
+        u16 mc = e0_code(sc);
+        if (mc != 0) { evdev_push_event(1, mc, 1); }
         if (sc == 0x48) { kbd_queue(27); kbd_queue((u8)'['); kbd_queue((u8)'A'); }
         else if (sc == 0x50) { kbd_queue(27); kbd_queue((u8)'['); kbd_queue((u8)'B'); }
         else if (sc == 0x4D) { kbd_queue(27); kbd_queue((u8)'['); kbd_queue((u8)'C'); }
@@ -57,9 +89,19 @@ export fn kbd_handle_scancode(u8 sc) -> u64 {
         sched_wakeup_irq_kbd();
         return(0);
     }
-    if ((sc & 0x80) != 0) { sched_wakeup_irq_kbd(); return(0); }
-    if (sc == 0x2A || sc == 0x36) { mem_store_u32(s + 8, 1); sched_wakeup_irq_kbd(); return(0); }
+    if ((sc & 0x80) != 0) {
+        // key release: evdev consumers (Xorg via xinputd) need the up edge,
+        // otherwise keys/modifiers stick forever
+        evdev_push_event(1, (u16)(sc & 0x7F), 0);
+        sched_wakeup_irq_kbd(); return(0);
+    }
+    if (sc == 0x2A || sc == 0x36) {
+        mem_store_u32(s + 8, 1);
+        if (sc == 0x2A) { evdev_push_event(1, 42, 1); } else { evdev_push_event(1, 54, 1); }
+        sched_wakeup_irq_kbd(); return(0);
+    }
     if (sc == 0x3A) {
+        evdev_push_event(1, 58, 1);
         u32 caps = mem_load_u32(s + 12);
         if (caps == 0) { caps = 1; } else { caps = 0; }
         mem_store_u32(s + 12, caps);
@@ -67,6 +109,7 @@ export fn kbd_handle_scancode(u8 sc) -> u64 {
         sched_wakeup_irq_kbd();
         return(0);
     }
+    evdev_push_event(1, (u16)sc, 1);
     if (sc < 58) {
         u32 shift = mem_load_u32(s + 8);
         u32 caps = mem_load_u32(s + 12);

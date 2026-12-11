@@ -3,6 +3,7 @@
 // the hardware/resource shim: process_t storage, paging, FPU, IRQ setup and
 // the context-switch assembly.  No queue or policy decisions remain here.
 #include "sched.h"
+#include "unix.h" /* unix_socket_t refs accounting in fork/exit below */
 #include "sched_core.h"
 #include "sched_policy.h"
 #include "memory.h"
@@ -39,6 +40,15 @@ static inline sched_irqflags_t sched_irq_save(void) {
 
 static inline void sched_irq_restore(sched_irqflags_t flags) {
     __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory");
+}
+
+/* Exported IRQ save/restore for syscall paths that need an atomic
+ * check-and-block sequence (e.g. futex). */
+sched_irqflags_t_pub sched_irq_save_any(void) {
+    return (sched_irqflags_t_pub)sched_irq_save();
+}
+void sched_irq_restore_any(sched_irqflags_t_pub flags) {
+    sched_irq_restore((sched_irqflags_t)flags);
 }
 
 extern int ufs_ismounted(void);
@@ -620,6 +630,27 @@ void sched_exit(int code) {
             vfs_close(current->fds[i].data.vnode);
             current->fds[i].used = 0;
             current->fds[i].data.vnode = NULL;
+        } else if (current->fds[i].type == 8 && current->fds[i].data.vnode) {
+            /* Epoll instances are refcounted shared objects: dropping this
+             * process/thread's reference is safe (frees only at zero). */
+            extern void epoll_close_ref(vfs_node_t* obj);
+            epoll_close_ref(current->fds[i].data.vnode);
+            current->fds[i].used = 0;
+            current->fds[i].data.vnode = NULL;
+        } else if (current->fds[i].type == 9 && current->fds[i].data.vnode) {
+            extern void eventfd_close_ref(vfs_node_t* obj);
+            eventfd_close_ref(current->fds[i].data.vnode);
+            current->fds[i].used = 0;
+            current->fds[i].data.vnode = NULL;
+        } else if (current->fds[i].type == FD_TYPE_UNIX && current->fds[i].data.unix_sock) {
+            /* Deliberately NOT unix_close(): threads have their own
+             * process_t with a copied fd table, so a thread exit/fault
+             * here would tear down the whole process's sockets (Xorg's
+             * listeners vanished when a thread faulted). Refs leak on
+             * process exit instead -- the parent's sockets stay alive,
+             * which is the safe direction. */
+            current->fds[i].used = 0;
+            current->fds[i].data.unix_sock = NULL;
         } else {
             current->fds[i].used = 0;
             current->fds[i].data.vnode = NULL;
@@ -885,6 +916,19 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
             ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
         } else if (child->fds[i].type == 6 || child->fds[i].type == 7) {
             kpipe_fd_ref(&child->fds[i]);
+        } else if (child->fds[i].type == 9 && child->fds[i].data.vnode) {
+            extern void eventfd_fork_ref(vfs_node_t* obj);
+            eventfd_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == FD_TYPE_UNIX && child->fds[i].data.unix_sock) {
+            /* Without this, a fork+exec child's CLOEXEC close (sys_close ->
+             * unix_close refs--) drops the PARENT's socket refcount to 0
+             * and recycles its slot: Xorg's xkbcomp subprocess inheriting
+             * the CLOEXEC X listeners made both listener slots vanish
+             * (clients then got found=0 on connect). */
+            ((unix_socket_t *)child->fds[i].data.unix_sock)->refs++;
+        } else if (child->fds[i].type == 8 && child->fds[i].data.vnode) {
+            extern void epoll_fork_ref(vfs_node_t* obj);
+            epoll_fork_ref(child->fds[i].data.vnode);
         }
     }
 
@@ -898,6 +942,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
     child->sigaltstack_flags = parent->sigaltstack_flags;
     memcpy(child->sig_handlers, parent->sig_handlers, sizeof(parent->sig_handlers));
     memcpy(child->sig_disp, parent->sig_disp, sizeof(parent->sig_disp));
+    memcpy(child->sig_flags, parent->sig_flags, sizeof(parent->sig_flags));
     child->sig_restorer = parent->sig_restorer;
 
     child->fs_base = parent->fs_base;
@@ -1320,6 +1365,18 @@ int sched_fork(void *frame_ptr) {
             ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
         } else if (child->fds[i].type == 6 || child->fds[i].type == 7) {
             kpipe_fd_ref(&child->fds[i]);
+        } else if (child->fds[i].type == 9 && child->fds[i].data.vnode) {
+            extern void eventfd_fork_ref(vfs_node_t* obj);
+            eventfd_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == FD_TYPE_UNIX && child->fds[i].data.unix_sock) {
+            /* Same fix as sched_clone's copy loop: without refs++ here a
+             * fork+exec child's CLOEXEC close recycles the PARENT's unix
+             * sockets (this is the loop sys_fork/sys_clone actually use;
+             * Xorg's xkbcomp child was killing its inherited listeners). */
+            ((unix_socket_t *)child->fds[i].data.unix_sock)->refs++;
+        } else if (child->fds[i].type == 8 && child->fds[i].data.vnode) {
+            extern void epoll_fork_ref(vfs_node_t* obj);
+            epoll_fork_ref(child->fds[i].data.vnode);
         }
     }
 
@@ -1333,6 +1390,7 @@ int sched_fork(void *frame_ptr) {
     child->sigaltstack_flags = parent->sigaltstack_flags;
     memcpy(child->sig_handlers, parent->sig_handlers, sizeof(parent->sig_handlers));
     memcpy(child->sig_disp, parent->sig_disp, sizeof(parent->sig_disp));
+    memcpy(child->sig_flags, parent->sig_flags, sizeof(parent->sig_flags));
     child->sig_restorer = parent->sig_restorer;
 
     child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
@@ -1478,6 +1536,14 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
             ((kchan_ref_t *)child->fds[i].data.vnode)->refcount++;
         } else if (child->fds[i].type == 6 || child->fds[i].type == 7) {
             kpipe_fd_ref(&child->fds[i]);
+        } else if (child->fds[i].type == 9 && child->fds[i].data.vnode) {
+            extern void eventfd_fork_ref(vfs_node_t* obj);
+            eventfd_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == FD_TYPE_UNIX && child->fds[i].data.unix_sock) {
+            ((unix_socket_t *)child->fds[i].data.unix_sock)->refs++;
+        } else if (child->fds[i].type == 8 && child->fds[i].data.vnode) {
+            extern void epoll_fork_ref(vfs_node_t* obj);
+            epoll_fork_ref(child->fds[i].data.vnode);
         }
     }
     (void)clone_files;

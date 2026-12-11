@@ -91,6 +91,7 @@ typedef struct process {
     u64 sigaltstack_sp;
     u64 sigaltstack_size;
     u32 sigaltstack_flags;
+    u64 sig_flags[64];   /* rt_sigaction sa_flags per signal (SA_RESTART et al) */
 } process_t;
 
 struct interrupt_frame {
@@ -146,6 +147,9 @@ u64 sched_do_switch(struct interrupt_frame* frame);
 void sched_block_on(void* channel);
 void sched_wakeup(void* channel);
 void sched_wakeup_irq(void* channel);
+typedef unsigned long sched_irqflags_t_pub;
+sched_irqflags_t_pub sched_irq_save_any(void);
+void sched_irq_restore_any(sched_irqflags_t_pub flags);
 int sched_fork(void* frame);
 void sched_wake_irq(int irq);
 int sched_clone(u64 user_rip, u64 user_rsp);

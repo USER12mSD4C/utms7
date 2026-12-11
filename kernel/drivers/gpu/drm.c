@@ -864,17 +864,17 @@ static int drm_uapi_version(struct drm_version* v) {
         u64 n = v->name_len < sizeof(name) ? v->name_len : sizeof(name);
         for (u64 i = 0; i < n; i++) v->name[i] = name[i];
     }
-    v->name_len = sizeof(name);
+    v->name_len = sizeof(name) - 1;
     if (v->date) {
         u64 n = v->date_len < sizeof(date) ? v->date_len : sizeof(date);
         for (u64 i = 0; i < n; i++) v->date[i] = date[i];
     }
-    v->date_len = sizeof(date);
+    v->date_len = sizeof(date) - 1;
     if (v->desc) {
         u64 n = v->desc_len < sizeof(desc) ? v->desc_len : sizeof(desc);
         for (u64 i = 0; i < n; i++) v->desc[i] = desc[i];
     }
-    v->desc_len = sizeof(desc);
+    v->desc_len = sizeof(desc) - 1;
     v->version_major     = 1;
     v->version_minor     = 4;
     v->version_patchlevel = 0;
@@ -883,27 +883,39 @@ static int drm_uapi_version(struct drm_version* v) {
 
 static int drm_uapi_get_cap(struct drm_get_cap* c) {
     if (!c) return -22;
-    u64 value = drm_cap_value(c->capability);
-    if (value == 0) return -22;
-    c->value = value;
+    /* Known capabilities may legitimately report 0 (Linux returns success
+     * with value 0); only unknown capabilities are EINVAL. The set mirrors
+     * the table in drm_caps.w, which conflates unknown and known-zero. */
+    switch (c->capability) {
+        case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9:
+        case 0x10: case 0x12: case 0x13: case 0x14:
+            break;
+        default:
+            return -22;
+    }
+    c->value = drm_cap_value(c->capability);
     return 0;
 }
 
 extern u64 drm_fill_resources_n(void* r, u64 crtcs, u64 connectors, u64 encoders, u64 maxw, u64 maxh);
 static int drm_uapi_get_resources(struct drm_mode_card_res* r) {
     if (!r) return -22;
+    /* Wand overwrites count_* with the actual totals; save the caller's
+     * buffer capacities first so copies never exceed the supplied arrays. */
+    u32 cap_fbs = r->count_fbs, cap_crtcs = r->count_crtcs;
+    u32 cap_connectors = r->count_connectors, cap_encoders = r->count_encoders;
     drm_fill_resources_n(r, drm_dev.crtc_count, drm_dev.connector_count, drm_dev.encoder_count,
                          drm_dev.primary_fb.width, drm_dev.primary_fb.height);
     if (r->crtc_id_ptr) {
-        for (u32 i=0;i<r->count_crtcs && i<drm_dev.crtc_count;i++) ((u32*)r->crtc_id_ptr)[i]=drm_dev.crtcs[i].id;
+        for (u32 i=0;i<cap_crtcs && i<drm_dev.crtc_count;i++) ((u32*)r->crtc_id_ptr)[i]=drm_dev.crtcs[i].id;
     }
     if (r->connector_id_ptr) {
-        for (u32 i=0;i<r->count_connectors && i<drm_dev.connector_count;i++) ((u32*)r->connector_id_ptr)[i]=drm_dev.connectors[i].id;
+        for (u32 i=0;i<cap_connectors && i<drm_dev.connector_count;i++) ((u32*)r->connector_id_ptr)[i]=drm_dev.connectors[i].id;
     }
     if (r->encoder_id_ptr) {
-        for (u32 i=0;i<r->count_encoders && i<drm_dev.encoder_count;i++) ((u32*)r->encoder_id_ptr)[i]=drm_dev.encoders[i].id;
+        for (u32 i=0;i<cap_encoders && i<drm_dev.encoder_count;i++) ((u32*)r->encoder_id_ptr)[i]=drm_dev.encoders[i].id;
     }
-    if (r->fb_id_ptr) {
+    if (r->fb_id_ptr && cap_fbs > 0) {
         ((u32*)r->fb_id_ptr)[0] = 1;
     }
     return 0;
@@ -925,16 +937,17 @@ static int drm_uapi_get_connector(struct drm_mode_get_connector* c) {
     if (!c) return -22;
     drm_connector_t* con = drm_find_connector(c->connector_id ? c->connector_id : 1);
     if(!con) return -2;
+    /* Save caller capacities: drm_fill_connector overwrites them with totals. */
+    u32 cap_modes = c->count_modes, cap_encoders = c->count_encoders;
     drm_fill_connector(c, con->mode_count, con->connected ? 1 : 0);
     c->connector_id = con->id;
     c->encoder_id = con->id; /* simple 1:1 */
-    if (c->modes_ptr && c->count_modes > 0) {
-        u32 n = c->count_modes;
+    if (c->modes_ptr && cap_modes > 0) {
+        u32 n = cap_modes;
         if (n > con->mode_count) n = con->mode_count;
         for (u32 i = 0; i < n; i++) mode_to_uapi(&con->modes[i], ((struct drm_mode_modeinfo*)c->modes_ptr) + i);
-        c->count_modes = n;
     }
-    if (c->encoders_ptr && c->count_encoders>0) {
+    if (c->encoders_ptr && cap_encoders>0) {
         ((u32*)c->encoders_ptr)[0] = con->id;
         c->count_encoders = 1;
     }
@@ -1233,8 +1246,9 @@ static int drm_uapi_rm_fb(unsigned int* fb_id) {
 
 static int drm_uapi_get_planes(struct drm_mode_get_plane_res* p) {
     if (!p) return -22;
+    u32 cap_planes = p->count_planes;
     drm_fill_plane_res(p);
-    if (p->plane_id_ptr) {
+    if (p->plane_id_ptr && cap_planes > 0) {
         ((u32*)p->plane_id_ptr)[0] = 1;
     }
     return 0;
@@ -1249,15 +1263,15 @@ static int drm_uapi_get_plane(struct drm_mode_get_plane* p) {
         int slot = drm_user_fb_slot(drm_dev.crtc.fb);
         fb_id = (slot >= 0) ? (u32)slot + 2 : 1;
     }
+    u32 cap_formats = p->count_format_types;
     drm_fill_plane(p, drm_dev.crtc.id ? drm_dev.crtc.id : 1, fb_id);
 
-    if (p->format_type_ptr && p->count_format_types > 0) {
-        u32 n = p->count_format_types;
+    if (p->format_type_ptr && cap_formats > 0) {
+        u32 n = cap_formats;
         if (n > 1) n = 1;
         for (u32 i = 0; i < n; i++) {
             ((u32*)p->format_type_ptr)[i] = (u32)drm_plane_format(i);
         }
-        p->count_format_types = n;
     }
     return 0;
 }
@@ -1321,6 +1335,9 @@ static int drm_uapi_gem_close(struct drm_gem_close* g) {
 
 static int drm_uapi_gem_mmap(struct drm_gem_mmap* m) {
     if (!m) return -22;
+    u64 paddr = 0, vaddr = 0, buf_size = 0;
+    u32 pitch = 0;
+    if (gem_lookup(m->handle, &paddr, &vaddr, &pitch, &buf_size) != 0) return -2;
     m->offset = gem_mmap_offset(m->handle);
     return 0;
 }
@@ -1347,6 +1364,9 @@ static int drm_uapi_create_dumb(struct drm_mode_create_dumb* c) {
 
 static int drm_uapi_map_dumb(struct drm_mode_map_dumb* m) {
     if (!m) return -22;
+    u64 paddr = 0, vaddr = 0, buf_size = 0;
+    u32 pitch = 0;
+    if (gem_lookup(m->handle, &paddr, &vaddr, &pitch, &buf_size) != 0) return -2;
     m->offset = gem_mmap_offset(m->handle);
     return 0;
 }
@@ -1367,12 +1387,19 @@ int drm_ioctl(unsigned int cmd, unsigned long arg) {
             if(!u) return -22;
             const char uniq[]="pci:0000:00:02.0";
             if(u->unique_len>0 && u->unique){ u32 n=u->unique_len; if(n>sizeof(uniq)) n=sizeof(uniq); for(u32 i=0;i<n;i++) u->unique[i]=uniq[i]; u->unique[n-1]='\0'; }
-            u->unique_len=sizeof(uniq);
+            u->unique_len=sizeof(uniq)-1;
             return 0;
         }
         case DRM_IOCTL_GET_MAGIC:             { if(a) ((struct drm_auth*)a)->magic=1; return 0; }
         case DRM_IOCTL_AUTH_MAGIC:            return 0;
-        case DRM_IOCTL_IRQ_BUSID:             return 0;
+        case DRM_IOCTL_IRQ_BUSID:             {
+            struct drm_irq_busid* b=(struct drm_irq_busid*)a;
+            if(!b) return -22;
+            const char busid[]="pci:0000:00:02.0";
+            if(b->busid_len>0 && b->busid){ u64 n=b->busid_len; if(n>sizeof(busid)) n=sizeof(busid); for(u64 i=0;i<n;i++) b->busid[i]=busid[i]; b->busid[n-1]='\0'; }
+            b->busid_len=sizeof(busid)-1;
+            return 0;
+        }
         case DRM_IOCTL_SET_CLIENT_CAP:        {
             if(a){
                 struct drm_set_client_cap* c=(struct drm_set_client_cap*)a;

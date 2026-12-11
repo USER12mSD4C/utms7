@@ -404,7 +404,7 @@ struct drm_mode_obj_get_properties { u64 props_ptr; u64 prop_values_ptr; u32 cou
 struct drm_mode_obj_set_property { u64 value; u32 prop_id; u32 obj_id; u32 obj_type; };
 struct drm_mode_get_property { u64 values_ptr; u64 enum_blob_ptr; u32 prop_id; u32 flags; char name[32]; u32 count_values; u32 count_enum_blobs; };
 struct drm_mode_get_blob { u32 blob_id; u32 length; u64 data; };
-struct drm_mode_create_blob { u64 data; u32 length; u32 blob_id; };
+struct drm_mode_create_blob { u64 data; u32 length; u32 pad; u32 blob_id; };
 struct drm_mode_destroy_blob { u32 blob_id; };
 struct drm_mode_cursor { u32 flags; u32 crtc_id; u32 x; u32 y; u32 width; u32 height; u32 handle; };
 struct drm_mode_cursor2 { u32 flags; u32 crtc_id; u32 x; u32 y; u32 width; u32 height; u32 handle; i32 hot_x; i32 hot_y; };
@@ -417,9 +417,10 @@ struct drm_mode_cursor2 { u32 flags; u32 crtc_id; u32 x; u32 y; u32 width; u32 h
 #define DRM_IOCTL_GEM_MMAP              DRM_IOWR(0x11, struct drm_gem_mmap)
 #define DRM_IOCTL_VERSION               DRM_IOWR(0x00, struct drm_version)
 struct drm_unique { u64 unique_len; char* unique; };
-#define DRM_IOCTL_GET_UNIQUE            DRM_IOWR(0x01, struct drm_version)
+#define DRM_IOCTL_GET_UNIQUE            DRM_IOWR(0x01, struct drm_unique)
 #define DRM_IOCTL_GET_MAGIC             DRM_IOR (0x02, struct drm_auth)
-#define DRM_IOCTL_IRQ_BUSID             DRM_IOWR(0x03, struct drm_version)
+struct drm_irq_busid { u32 busid_flags; u32 pad; u64 busid_len; char* busid; };
+#define DRM_IOCTL_IRQ_BUSID             DRM_IOWR(0x03, struct drm_irq_busid)
 #define DRM_IOCTL_AUTH_MAGIC            DRM_IOW (0x11, struct drm_auth)
 #define DRM_IOCTL_SET_CLIENT_CAP        DRM_IOW (0x0d, struct drm_set_client_cap)
 #define DRM_IOCTL_GET_CAP               DRM_IOWR(0x0c, struct drm_get_cap)

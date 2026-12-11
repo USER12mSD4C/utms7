@@ -58,6 +58,28 @@ done
 for f in /usr/share/fonts/misc /usr/share/fonts/X11/misc; do
     if [ -d "$f" ]; then cp -a "$f" "$R/usr/share/fonts/misc"; break; fi
 done
+# Xft fonts for dwm and fontconfig configuration
+mkdir -p "$R/etc" "$R/usr/share/fonts/truetype"
+if [ -d /etc/fonts ]; then cp -a /etc/fonts "$R/etc/"; fi
+for f in /usr/share/fonts/nerdfonts/*Mono-Regular.ttf /usr/share/fonts/dejavu/*Mono*.ttf /usr/share/fonts/truetype/*/*Mono*.ttf; do
+    [ -f "$f" ] && cp -a "$f" "$R/usr/share/fonts/truetype/" 2>/dev/null || true
+done
+mkdir -p "$R/var/cache/fontconfig"
+
+# Terminfo entries: data files, not covered by ldd(lib) collection above.
+# xterm needs one of these to open its terminal; stage a minimal set.
+# NOTE: these land under /xorg/usr/share/terminfo in the guest, so the
+# session starter still needs to expose them (symlink or TERMINFO env).
+for t in xterm xterm-256color screen screen-256color linux vt100 dumb ansi; do
+    for d in /usr/share/terminfo /lib/terminfo /etc/terminfo; do
+        f="$d/${t:0:1}/$t"
+        if [ -f "$f" ]; then
+            mkdir -p "$R/usr/share/terminfo/${t:0:1}"
+            cp -L "$f" "$R/usr/share/terminfo/${t:0:1}/$t" 2>/dev/null || true
+            break
+        fi
+    done
+done
 
 cat > "$R/xorg.conf" <<'EOF'
 Section "ServerFlags"
@@ -70,6 +92,7 @@ EndSection
 Section "Files"
     ModulePath "/xorg/modules"
     FontPath "/xorg/usr/share/fonts/misc"
+    FontPath "/xorg/usr/share/fonts/truetype"
 EndSection
 
 Section "Module"

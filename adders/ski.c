@@ -70,7 +70,7 @@ static void add_avail_region(u64 s, u64 e) {
              * workloads do not live in constant reclaim. */
             u64 psz = (avail / 4) * 3;
 
-            if (psz > 256 * 1024 * 1024) psz = 256 * 1024 * 1024;
+            if (psz > 512 * 1024 * 1024) psz = 512 * 1024 * 1024;
 
             psz &= ~4095ULL;
 

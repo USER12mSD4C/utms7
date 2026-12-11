@@ -31,16 +31,17 @@ fn get_u32(u8* b, u32 off) -> u32 {
 
 fn hdr(u8* b, u32 obj, u32 size, u32 op) -> u32 {
     u32 off = put_u32(b, 0, obj);
-    off = put_u32(b, off, size | (op << 16));
+    // Wayland header: u32 object; u16 opcode; u16 size (incl. header).
+    off = put_u32(b, off, op | (size << 16));
     return(off);
 }
 
 fn msg_size(u8* b) -> u32 {
-    return(get_u32(b, 4) & 0xFFFF);
+    return(get_u32(b, 4) >> 16);
 }
 
 fn msg_op(u8* b) -> u32 {
-    return(get_u32(b, 4) >> 16);
+    return(get_u32(b, 4) & 0xFFFF);
 }
 
 fn put_string(u8* b, u32 off, u8* s) -> u32 {
@@ -137,7 +138,7 @@ export fn main(i32 argc, u64 argv) -> i32 {
     off = put_u32(cbuf, off, 1);
     off = put_string(cbuf, off, "wl_compositor");
     off = put_u32(cbuf, off, 1);
-    put_u32(cbuf, 4, off | (0 << 16));
+    put_u32(cbuf, 4, 0 | (off << 16));
     if (write(b, cbuf, off) != (i64)off) { return(fail("write global")); }
     n = read(a, sbuf, 512);
     if (n != (i64)off) { return(fail("read global size")); }

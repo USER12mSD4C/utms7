@@ -63,7 +63,10 @@ int mouse_get_dy(void){ return legacy.y_delta; }
 
 int mouse_init_boot(void){
     u32 w=drm_dev.primary_fb.width, h=drm_dev.primary_fb.height;
-    if(w==0||h==0) return -1;
+    /* The input devices are probed before the display comes up; fall
+     * back to sane console dimensions so the PS/2 mouse still works. */
+    if(w==0) w=1024;
+    if(h==0) h=768;
     return mouse_init(w,h,1);
 }
 

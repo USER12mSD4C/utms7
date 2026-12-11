@@ -12,8 +12,8 @@ fn drm_cap_value(u64 cap) -> u64 {
     if (cap == 5) { return(3); }
     if (cap == 6) { return(1); }
     if (cap == 7) { return(0); }
-    if (cap == 8) { return(0); }
-    if (cap == 9) { return(0); }
+    if (cap == 8) { return(64); } // CURSOR_WIDTH: modesetting treats success+0 as a 0x0 cursor and faults
+    if (cap == 9) { return(64); } // CURSOR_HEIGHT
     if (cap == 0x10) { return(0); }
     if (cap == 0x12) { return(1); }
     if (cap == 0x13) { return(1); }

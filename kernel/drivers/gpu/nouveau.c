@@ -44,9 +44,12 @@ static void nv_map_bar(u64 phys, u64 size) {
 }
 
 static u64 pci_bar_addr(pci_dev_t *pci, int bar) {
-    u32 lo = pci->bar[bar] & 0xFFFFFFF0u;
-    u64 addr = lo;
-    if (pci->bar[bar] & 0x4) addr |= ((u64)pci->bar[bar + 1] << 32);
+    if (!pci || bar < 0 || bar > 5) return 0;
+    u32 raw = pci->bar[bar];
+    u64 addr = raw & 0xFFFFFFF0u;
+    if (!(raw & 0x1u) && (raw & 0x4u) && bar < 5) {
+        addr |= ((u64)pci->bar[bar + 1] << 32);
+    }
     return addr;
 }
 
