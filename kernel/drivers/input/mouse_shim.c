@@ -24,6 +24,11 @@ static int mouse_wait(u8 type){
 }
 static void mouse_write(u8 data){ mouse_wait(0); outb(0x64,0xD4); mouse_wait(0); outb(0x60,data); }
 static u8 mouse_read(void){ mouse_wait(1); return inb(0x60); }
+/* Read with an explicit poll budget; -1 on timeout (no byte consumed). */
+static int mouse_read_tmo(int loops){
+    while(loops--){ if(inb(0x64)&0x01) return inb(0x60); }
+    return -1;
+}
 
 void mouse_handler_c(void){
     if(!mouse_present) return;
@@ -43,8 +48,15 @@ int mouse_init(u32 width, u32 height, int is_graphic){
     for(int i=0;i<100000 && (inb(0x64)&1);i++) (void)inb(0x60);
     mouse_wait(0); outb(0x64,0x20); u8 status=mouse_read(); status|=0x02;
     mouse_wait(0); outb(0x64,0x60); mouse_wait(0); outb(0x60,status);
-    mouse_write(0xFF); if(mouse_read()!=0xFA) return -1; mouse_read();
-    mouse_write(0xF4); if(mouse_read()!=0xFA) return -1;
+    mouse_write(0xFF); if(mouse_read_tmo(2000000)!=0xFA) return -1;
+    /* Reset replies FA, then BAT-done 0xAA, then the device ID (0x00).
+     * All three must be consumed: a stale ID byte otherwise poisons the
+     * enable-stream ACK check below (this was the "mouse SKIP" bug:
+     * only FA+AA were read, leaving 0x00 to fail the 0xF4 check). */
+    for(int i=0;i<4;i++){ int b=mouse_read_tmo(200000); if(b<0) break; if(b==0xAA){ (void)mouse_read_tmo(200000); break; } }
+    /* drain anything else stale before the enable command */
+    for(int i=0;i<4;i++){ if(mouse_read_tmo(20000)<0) break; }
+    mouse_write(0xF4); if(mouse_read_tmo(2000000)!=0xFA) return -1;
     mouse_wand_reset(width,height,is_graphic?1:0);
     legacy.x=width/2; legacy.y=height/2; legacy.width=width; legacy.height=height; legacy.buttons=0; legacy.x_delta=0; legacy.y_delta=0;
     idt_register_irq(12, mouse_handler_c); irq_unmask(12);
