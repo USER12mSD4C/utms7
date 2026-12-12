@@ -407,6 +407,17 @@ static int devfs_mount(vfs_node_t** root, const char* dev) {
     if (serr) { serr->mode=0777; serr->fs=&devfs_ops; strncpy(serr->symlink,"/proc/self/fd/2",VFS_MAX_NAME-1); serr->parent=n; serr->next=n->children; n->children=serr; }
     vfs_node_t* ptmx = vfs_create_node("ptmx", VFS_FILE);
     if (ptmx) { ptmx->mode=0666; ptmx->fs=&devfs_ops; ptmx->parent=n; ptmx->next=n->children; n->children=ptmx; }
+    /* /dev/pts/N slave nodes (stat/open targets for pty pairs; the actual
+     * pty data path lives in syscall.c keyed by pair index). */
+    vfs_node_t* ptsdir = vfs_create_node("pts", VFS_DIR);
+    if (ptsdir) {
+        ptsdir->mode=0755; ptsdir->fs=&devfs_ops; ptsdir->parent=n; ptsdir->next=n->children; n->children=ptsdir;
+        for (int pi = 0; pi < 8; pi++) {
+            char nm[4]; nm[0] = (char)('0' + pi); nm[1] = 0;
+            vfs_node_t* sn = vfs_create_node(nm, VFS_FILE);
+            if (sn) { sn->mode=0666; sn->fs=&devfs_ops; sn->parent=ptsdir; sn->next=ptsdir->children; ptsdir->children=sn; }
+        }
+    }
 
     vfs_node_t* dri = vfs_create_node("dri", VFS_DIR);
     if (dri) {

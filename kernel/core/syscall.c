@@ -323,6 +323,63 @@ void epoll_close_ref(vfs_node_t* obj) {
     }
 }
 
+/* ---- Pseudoterminal pairs (for xterm & friends) ----
+ * /dev/ptmx open allocates a pair; /dev/pts/N opens its slave side.
+ * Two byte rings carry master<->slave traffic. No line discipline yet:
+ * bytes pass through raw in both directions (termios is stored per pair
+ * and returned via TCGETS/TCSETS but not processed). That suffices for
+ * xterm, which puts the slave in raw mode itself. */
+#define MAX_PTYS 8
+#define PTY_BUF_SZ 4096
+typedef struct {
+    int used;
+    int master_open, slave_open;
+    int locked;
+    u8 to_slave[PTY_BUF_SZ];  int ts_r, ts_w, ts_n;
+    u8 to_master[PTY_BUF_SZ]; int tm_r, tm_w, tm_n;
+    struct termios term;
+    unsigned short ws_row, ws_col, ws_x, ws_y;
+} pty_pair_t;
+static pty_pair_t ptys[MAX_PTYS];
+
+static pty_pair_t* pty_of(fd_entry_t* e) {
+    int i = (int)(unsigned long)e->data.vnode - 1;
+    return (i >= 0 && i < MAX_PTYS && ptys[i].used) ? &ptys[i] : NULL;
+}
+void pty_ref_inc(fd_entry_t* e) {
+    pty_pair_t* pp = pty_of(e); if (!pp) return;
+    if (e->type == FD_TYPE_PTYM) pp->master_open++;
+    else if (e->type == FD_TYPE_PTYS) pp->slave_open++;
+}
+void pty_ref_dec(fd_entry_t* e) {
+    pty_pair_t* pp = pty_of(e); if (!pp) return;
+    if (e->type == FD_TYPE_PTYM && pp->master_open > 0) pp->master_open--;
+    else if (e->type == FD_TYPE_PTYS && pp->slave_open > 0) pp->slave_open--;
+    if (pp->master_open == 0 && pp->slave_open == 0) memset(pp, 0, sizeof(*pp));
+}
+static int pty_alloc(void) {
+    for (int i = 0; i < MAX_PTYS; i++) {
+        if (!ptys[i].used) {
+            memset(&ptys[i], 0, sizeof(ptys[i]));
+            ptys[i].used = 1; ptys[i].master_open = 1; ptys[i].locked = 1;
+            ptys[i].term = global_termios;
+            ptys[i].ws_row = 24; ptys[i].ws_col = 80;
+            return i;
+        }
+    }
+    return -1;
+}
+static int pty_push(u8* buf, int* wpos, int* cnt, u8 ch) {
+    if (*cnt >= PTY_BUF_SZ) return -1;
+    buf[*wpos] = ch; *wpos = (*wpos + 1) % PTY_BUF_SZ; (*cnt)++;
+    return 0;
+}
+static int pty_pop(u8* buf, int* rpos, int* cnt) {
+    if (*cnt <= 0) return -1;
+    u8 ch = buf[*rpos]; *rpos = (*rpos + 1) % PTY_BUF_SZ; (*cnt)--;
+    return ch;
+}
+
 static int signal_interruptible(process_t *p);
 static long sys_timerfd_create(trap_frame_t*f,long clockid,long flags,long a3,long a4,long a5,long a6){(void)f;(void)clockid;(void)a3;(void)a4;(void)a5;(void)a6; process_t*p=sched_current(); if(!p) return -1; int fd=-1; for(int i=3;i<MAX_FDS;i++) if(!p->fds[i].used){fd=i;break;} if(fd<0) return -24; p->fds[fd].used=1; p->fds[fd].type=10; p->fds[fd].data.vnode=NULL; p->fds[fd].pos=0; p->fds[fd].flags=(int)flags & (0x800|0x80000); return fd; }
 static long sys_timerfd_settime(trap_frame_t*f,long fd,long flags,long newv,long oldv,long a5,long a6){(void)f;(void)flags;(void)newv;(void)oldv;(void)a5;(void)a6; process_t*p=sched_current(); if(!p||fd<0||fd>=MAX_FDS||!p->fds[fd].used||p->fds[fd].type!=10) return -9; return 0;}
@@ -374,6 +431,7 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
                 if((e->items[i].events&4) && p->fds[fd].type==7) re|=4;
                 if(p->fds[fd].type==9){ eventfd_obj_t* eo=eventfd_get(p,fd); if((e->items[i].events&1) && eo && eo->count!=0) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==FD_TYPE_UNIX) re |= (u32)unix_poll_fd(fd, (short)e->items[i].events);
+                if(p->fds[fd].type==FD_TYPE_PTYM || p->fds[fd].type==FD_TYPE_PTYS){ pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:pp->ts_n; int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); if(e->items[i].events&1){ if(avail>0) re|=1; if(!peer_open) re|=16; } if((e->items[i].events&4)&&space>0) re|=4; } }
             }
             if(re){ out[ready].events=re; out[ready].data=e->items[i].data; ready++; }
         }
@@ -473,6 +531,24 @@ static long sys_write(trap_frame_t* frame, long fd, long buf, long count, long a
         int res = unix_send(fd, data, (int)count);
         kfree(data);
         return res;
+    }
+    if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) {
+        pty_pair_t* pp = pty_of(&p->fds[fd]); if (!pp) return -5; /* EIO */
+        int to_slave = (p->fds[fd].type == FD_TYPE_PTYM);
+        if (to_slave && pp->slave_open == 0) return -5;
+        if (!to_slave && pp->master_open == 0) return -5;
+        u64 put = 0;
+        while (put < (u64)count) {
+            u8 ch; if (copy_from_user(&ch, (u8*)buf + put, 1) != 0) return put ? (long)put : -14;
+            int pr = to_slave ? pty_push(pp->to_slave, &pp->ts_w, &pp->ts_n, ch)
+                              : pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, ch);
+            if (pr != 0) {
+                if (p->fds[fd].flags & O_NONBLOCK) return put ? (long)put : -EAGAIN;
+                sched_yield(); continue;
+            }
+            put++;
+        }
+        return (long)put;
     }
     if (p->fds[fd].type != 0) return -1;
     vfs_node_t* node = p->fds[fd].data.vnode;
@@ -604,6 +680,27 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
         kfree(data);
         return res;
     }
+    if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) {
+        pty_pair_t* pp = pty_of(&p->fds[fd]); if (!pp) return -5; /* EIO */
+        int from_slave = (p->fds[fd].type == FD_TYPE_PTYM);
+        u64 got = 0;
+        while (got < (u64)count) {
+            int ch = from_slave ? pty_pop(pp->to_master, &pp->tm_r, &pp->tm_n)
+                                : pty_pop(pp->to_slave, &pp->ts_r, &pp->ts_n);
+            if (ch < 0) {
+                int peer_closed = from_slave ? (pp->slave_open == 0) : (pp->master_open == 0);
+                if (got > 0) break;
+                if (peer_closed) return 0;
+                if (signal_interruptible(p)) return -4; /* EINTR */
+                if (p->fds[fd].flags & O_NONBLOCK) return -EAGAIN;
+                sched_yield(); continue;
+            }
+            u8 b = (u8)ch;
+            if (copy_to_user((u8*)buf + got, &b, 1) != 0) return got ? (long)got : -14;
+            got++;
+        }
+        return (long)got;
+    }
 
     if (p->fds[fd].type != 0) { if(fd==2) {print("[w badtype fd2 t="); printnum((u64)p->fds[fd].type); print("]");} return -1; }
     vfs_node_t* node = p->fds[fd].data.vnode;
@@ -642,6 +739,27 @@ static long sys_open(trap_frame_t* frame, long path, long flags, long mode, long
             if (p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) vfs_retain(p->fds[fd].data.vnode);
             return fd;
         }
+    }
+    /* Pseudoterminals: /dev/ptmx (master) and /dev/pts/N (slave). */
+    if (strcmp(path_buf, "/dev/ptmx") == 0) {
+        int pi = pty_alloc();
+        if (pi < 0) return -24; /* EMFILE-ish: no pty pairs left */
+        p->fds[fd].used = 1; p->fds[fd].type = FD_TYPE_PTYM;
+        p->fds[fd].data.vnode = (vfs_node_t*)(unsigned long)(pi + 1);
+        p->fds[fd].pos = 0; p->fds[fd].flags = f;
+        return fd;
+    }
+    if (strncmp(path_buf, "/dev/pts/", 9) == 0) {
+        int pi = 0, ok = path_buf[9] != 0;
+        for (int i = 9; path_buf[i]; i++) { if (path_buf[i] < '0' || path_buf[i] > '9') { ok = 0; break; } pi = pi * 10 + (path_buf[i] - '0'); }
+        if (ok && pi >= 0 && pi < MAX_PTYS && ptys[pi].used) {
+            ptys[pi].slave_open++;
+            p->fds[fd].used = 1; p->fds[fd].type = FD_TYPE_PTYS;
+            p->fds[fd].data.vnode = (vfs_node_t*)(unsigned long)(pi + 1);
+            p->fds[fd].pos = 0; p->fds[fd].flags = f;
+            return fd;
+        }
+        if (ok) return -6; /* ENXIO: no such pty */
     }
     vfs_node_t* node = vfs_open(path_buf, (f & ~O_CLOEXEC), (int)mode);
     if (!node) return -2;
@@ -703,6 +821,7 @@ static long sys_close(trap_frame_t* frame, long fd, long a2, long a3, long a4, l
         p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0;
     }
     if (p->fds[fd].type == 10 || p->fds[fd].type == 11){ p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
+    if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_ref_dec(&p->fds[fd]); p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
     if (p->fds[fd].type == FD_TYPE_KCHAN) return kchan_close_fd(p, fd);
     if ((p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) &&
         p->fds[fd].data.vnode) {
@@ -1937,6 +2056,7 @@ static void fd_entry_retain(fd_entry_t* e) {
     if ((e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) && e->data.vnode) vfs_retain(e->data.vnode);
     else if (e->type == 8 && e->data.vnode) epoll_fork_ref(e->data.vnode);
     else if (e->type == 9 && e->data.vnode) eventfd_fork_ref(e->data.vnode);
+    else if (e->type == FD_TYPE_PTYM || e->type == FD_TYPE_PTYS) pty_ref_inc(e);
     else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) ((unix_socket_t*)e->data.unix_sock)->refs++;
 }
 
@@ -1944,6 +2064,7 @@ static void fd_entry_release(fd_entry_t* e) {
     if ((e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) && e->data.vnode) vfs_close(e->data.vnode);
     else if (e->type == 8 && e->data.vnode) epoll_close_ref(e->data.vnode);
     else if (e->type == 9 && e->data.vnode) eventfd_close_ref(e->data.vnode);
+    else if (e->type == FD_TYPE_PTYM || e->type == FD_TYPE_PTYS) pty_ref_dec(e);
     else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) {
         unix_socket_t* s = (unix_socket_t*)e->data.unix_sock;
         if (s->refs > 0) s->refs--;
@@ -2136,6 +2257,57 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
     process_t *p = sched_current();
     if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
     if (request == 0x5421) { /* FIONBIO */ return 0; }
+
+    if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) {
+        pty_pair_t* pp = pty_of(&p->fds[fd]); if (!pp) return -5;
+        int pidx = (int)((unsigned long)p->fds[fd].data.vnode - 1);
+        if (request == 0x80045430) { /* TIOCGPTN */
+            if (copy_to_user((void*)arg, &pidx, 4) != 0) return -14; return 0;
+        }
+        if (request == 0x40045431) { /* TIOCSPTLCK */
+            int v = 0; if (copy_from_user(&v, (void*)arg, 4) != 0) return -14;
+            pp->locked = v; return 0;
+        }
+        if (request == 0x80045431) { /* TIOCGPTLCK */
+            if (copy_to_user((void*)arg, &pp->locked, 4) != 0) return -14; return 0;
+        }
+        if (request == TCGETS || request == TCSETS || request == TCSETSW || request == TCSETSF) {
+            if (!is_user_pointer((void*)arg)) return -14;
+            if (request == TCGETS) { if (copy_to_user((void*)arg, &pp->term, sizeof(pp->term)) != 0) return -14; }
+            else if (copy_from_user(&pp->term, (void*)arg, sizeof(pp->term)) != 0) return -14;
+            return 0;
+        }
+        if (request == 0x802C542A || request == 0x402C542B || request == 0x402C542C || request == 0x402C542D) {
+            if (!is_user_pointer((void*)arg)) return -14;
+            u8 t2[44]; u32 *u = (u32*)t2;
+            if (request == 0x802C542A) { /* TCGETS2 */
+                memset(t2, 0, 44);
+                u[0]=pp->term.c_iflag; u[1]=pp->term.c_oflag; u[2]=pp->term.c_cflag; u[3]=pp->term.c_lflag;
+                t2[16]=0; memcpy(t2+17, pp->term.c_cc, 19);
+                u[9]=15; u[10]=15;
+                if (copy_to_user((void*)arg, t2, 44) != 0) return -14;
+            } else {
+                if (copy_from_user(t2, (void*)arg, 44) != 0) return -14;
+                pp->term.c_iflag=u[0]; pp->term.c_oflag=u[1]; pp->term.c_cflag=u[2]; pp->term.c_lflag=u[3];
+                memcpy(pp->term.c_cc, t2+17, 19);
+            }
+            return 0;
+        }
+        if (request == TIOCGWINSZ) {
+            struct winsize ws; ws.ws_row = pp->ws_row; ws.ws_col = pp->ws_col; ws.ws_xpixel = pp->ws_x; ws.ws_ypixel = pp->ws_y;
+            if (copy_to_user((void*)arg, &ws, sizeof(ws)) != 0) return -14; return 0;
+        }
+        if (request == TIOCSWINSZ) {
+            struct winsize ws; if (copy_from_user(&ws, (void*)arg, sizeof(ws)) != 0) return -14;
+            pp->ws_row = ws.ws_row; pp->ws_col = ws.ws_col; pp->ws_x = ws.ws_xpixel; pp->ws_y = ws.ws_ypixel; return 0;
+        }
+        if (request == 0x540E) return 0; /* TIOCSCTTY: accepted, no ctty tracking yet */
+        if (request == 0x541B) { /* FIONREAD */
+            int n = (p->fds[fd].type == FD_TYPE_PTYM) ? pp->tm_n : pp->ts_n;
+            if (copy_to_user((void*)arg, &n, 4) != 0) return -14; return 0;
+        }
+        return 0;
+    }
 
     if (fd == 0 || fd == 1 || fd == 2) {
         if (request == TCGETS) {
@@ -2776,6 +2948,7 @@ static long sys_dup(trap_frame_t* frame, long oldfd, long a2, long a3, long a4, 
             kpipe_fd_ref(&p->fds[i]);
             if (p->fds[i].type == 8) epoll_fork_ref(p->fds[i].data.vnode);
             else if (p->fds[i].type == 9) eventfd_fork_ref(p->fds[i].data.vnode);
+            else if (p->fds[i].type == FD_TYPE_PTYM || p->fds[i].type == FD_TYPE_PTYS) pty_ref_inc(&p->fds[i]);
             else if (p->fds[i].type == FD_TYPE_UNIX && p->fds[i].data.unix_sock) ((unix_socket_t*)p->fds[i].data.unix_sock)->refs++;
             return i;
         }
@@ -2990,6 +3163,7 @@ static long poll_core(struct sys_pollfd* kfds, long nfds, long timeout) {
                 if (p->fds[fd].type == 9) { eventfd_obj_t* eo=eventfd_get(p,fd); if((kfds[i].events&1) && eo && eo->count!=0){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 10){ if(kfds[i].events&1){kfds[i].revents|=1; ready++;} continue; }
                 if (p->fds[fd].type == 11){ /* signalfd: never ready in minimal impl */ continue; }
+                if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:pp->ts_n; int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); short rr=0; if(kfds[i].events&1){ if(avail>0) rr|=1; if(!peer_open) rr|=16; } if((kfds[i].events&4)&&space>0) rr|=4; if(rr){ kfds[i].revents=rr; ready++; } } continue; }
                 if (p->fds[fd].type == FD_TYPE_UNIX) { short re = unix_poll_fd(fd, kfds[i].events); if (re != 0) { kfds[i].revents = re; ready++; } continue; }
                 if (p->fds[fd].type == FD_TYPE_KCHAN) { short re=0; if(kchan_poll_fd(p, fd, kfds[i].events, &re)){kfds[i].revents=re; ready++;} continue; }
                 if ((p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) && p->fds[fd].data.vnode) {

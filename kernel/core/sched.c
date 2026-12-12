@@ -642,6 +642,11 @@ void sched_exit(int code) {
             eventfd_close_ref(current->fds[i].data.vnode);
             current->fds[i].used = 0;
             current->fds[i].data.vnode = NULL;
+        } else if (current->fds[i].type == FD_TYPE_PTYM || current->fds[i].type == FD_TYPE_PTYS) {
+            extern void pty_ref_dec(fd_entry_t* e);
+            pty_ref_dec(&current->fds[i]);
+            current->fds[i].used = 0;
+            current->fds[i].data.vnode = NULL;
         } else if (current->fds[i].type == FD_TYPE_UNIX && current->fds[i].data.unix_sock) {
             /* Deliberately NOT unix_close(): threads have their own
              * process_t with a copied fd table, so a thread exit/fault
@@ -929,6 +934,9 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
         } else if (child->fds[i].type == 8 && child->fds[i].data.vnode) {
             extern void epoll_fork_ref(vfs_node_t* obj);
             epoll_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == FD_TYPE_PTYM || child->fds[i].type == FD_TYPE_PTYS) {
+            extern void pty_ref_inc(fd_entry_t* e);
+            pty_ref_inc(&child->fds[i]);
         }
     }
 
@@ -1377,6 +1385,9 @@ int sched_fork(void *frame_ptr) {
         } else if (child->fds[i].type == 8 && child->fds[i].data.vnode) {
             extern void epoll_fork_ref(vfs_node_t* obj);
             epoll_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == FD_TYPE_PTYM || child->fds[i].type == FD_TYPE_PTYS) {
+            extern void pty_ref_inc(fd_entry_t* e);
+            pty_ref_inc(&child->fds[i]);
         }
     }
 
@@ -1544,6 +1555,9 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
         } else if (child->fds[i].type == 8 && child->fds[i].data.vnode) {
             extern void epoll_fork_ref(vfs_node_t* obj);
             epoll_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == FD_TYPE_PTYM || child->fds[i].type == FD_TYPE_PTYS) {
+            extern void pty_ref_inc(fd_entry_t* e);
+            pty_ref_inc(&child->fds[i]);
         }
     }
     (void)clone_files;

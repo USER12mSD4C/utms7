@@ -20,6 +20,8 @@
 #define FD_TYPE_TCP   2
 #define FD_TYPE_UNIX  3
 #define FD_TYPE_KCHAN 4
+#define FD_TYPE_PTYM  12
+#define FD_TYPE_PTYS  13
 
 #define TIME_SLICE_MS   10
 #define MAX_PROCESSES       64
