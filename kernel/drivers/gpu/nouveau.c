@@ -71,7 +71,18 @@ int nouveau_get_diag(char *out, int max) {
 
 int nouveau_init(pci_dev_t *pci) {
     if (!pci) return -1;
-    if (nouveau_is_supported(pci->vendor_id, pci->device_id) == 0) return -1;
+    if (nouveau_is_supported(pci->vendor_id, pci->device_id) == 0) {
+        /* Identify-only: never touch MMIO on unsupported generations. */
+        u64 fam = nouveau_family(pci->device_id);
+        print("nouveau: unsupported NVIDIA did=0x"); printhex(pci->device_id);
+        print(" family=");
+        if (fam == 2) print("GP102 (GTX 1080 Ti class)");
+        else if (fam == 3) print("GB203 (RTX 5070 Ti class)");
+        else if (fam == 4) print("GB205 (RTX 5070 class)");
+        else print("unknown");
+        print(" - no driver path yet, skipping\n");
+        return -1;
+    }
     if (sc.attached) return -1;
 
     memset(&sc, 0, sizeof(sc));
