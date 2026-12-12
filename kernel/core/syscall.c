@@ -530,13 +530,40 @@ static long sys_timerfd_gettime(trap_frame_t*f,long fd,long curr,long a3,long a4
     if(copy_to_user((void*)curr,spec,sizeof(spec))!=0) return -14;
     return 0;
 }
+/* signalfd signal selection: the fd's mask lives in fd_entry.pos (unused
+ * for type 11). A signal is readable when it is blocked in this process
+ * (Linux requires the signal to be blocked for signalfd delivery) and is
+ * the process's current pending signal and is in the fd mask. The kernel
+ * tracks a single pending signal, so distinct blocked signals coalesce
+ * lossily exactly as they do for ordinary pending delivery. */
+static int signalfd_pending_sig(process_t* p, int fd) {
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used || p->fds[fd].type != 11) return 0;
+    int sig = p->pending_signal;
+    if (sig <= 0 || sig >= 64) return 0;
+    u64 bit = 1ULL << (sig - 1);
+    if (!(p->fds[fd].pos & bit)) return 0;
+    if (!(p->sig_mask & bit)) return 0;
+    return sig;
+}
 static long sys_signalfd4(trap_frame_t*f,long fd,long mask,long sizemask,long flags,long a5,long a6){
-    (void)f;(void)mask;(void)sizemask;(void)flags;(void)a5;(void)a6;
-    process_t*p=sched_current(); if(!p) return -1;
-    if(fd!=-1){ if(fd<0||fd>=MAX_FDS||!p->fds[fd].used||p->fds[fd].type!=11) return -9; return fd; }
-    int nfd=-1; for(int i=3;i<MAX_FDS;i++) if(!p->fds[i].used){nfd=i;break;}
-    if(nfd<0) return -24;
-    p->fds[nfd].used=1; p->fds[nfd].type=11; p->fds[nfd].data.vnode=NULL; p->fds[nfd].pos=0; p->fds[nfd].flags=(int)flags & (0x800|0x80000);
+    (void)f;(void)a5;(void)a6;
+    process_t*p=sched_current(); if(!p) return -9;
+    if (sizemask != 8) return -22;
+    if (!mask || !is_user_pointer((void*)mask)) return -14;
+    u64 m; if (copy_from_user(&m, (void*)mask, 8) != 0) return -14;
+    /* fd arrives zero-extended from edi when userspace passes -1:
+     * 0x00000000FFFFFFFF != -1 as a long. Compare as int. */
+    if ((int)fd != -1) {
+        int ifd = (int)fd;
+        if (ifd < 0 || ifd >= MAX_FDS || !p->fds[ifd].used || p->fds[ifd].type != 11) return -9;
+        p->fds[ifd].pos = m;
+        return ifd;
+    }
+    if (flags & ~(long)(0x800 | 0x80000)) return -22; /* SFD_NONBLOCK|SFD_CLOEXEC */
+    int nfd = -1; for (int i = 3; i < MAX_FDS; i++) if (!p->fds[i].used) { nfd = i; break; }
+    if (nfd < 0) return -24;
+    p->fds[nfd].used = 1; p->fds[nfd].type = 11; p->fds[nfd].data.vnode = NULL;
+    p->fds[nfd].pos = m; p->fds[nfd].flags = (int)flags & (0x800 | 0x80000);
     return nfd;
 }
 static long sys_epoll_create1(trap_frame_t*f,long flags,long a2,long a3,long a4,long a5,long a6){
@@ -577,6 +604,7 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
                 if((e->items[i].events&4) && p->fds[fd].type==7) re|=4;
                 if(p->fds[fd].type==9){ eventfd_obj_t* eo=eventfd_get(p,fd); if((e->items[i].events&1) && eo && eo->count!=0) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==10){ timerfd_obj_t* o=timerfd_get(p,fd); if(o) timerfd_update(o); if((e->items[i].events&1) && o && o->expirations!=0) re|=1; if(e->items[i].events&4) re|=4; }
+                if(p->fds[fd].type==11){ if((e->items[i].events&1) && signalfd_pending_sig(p,fd)) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==FD_TYPE_UNIX) re |= (u32)unix_poll_fd(fd, (short)e->items[i].events);
                 if(p->fds[fd].type==FD_TYPE_PTYM || p->fds[fd].type==FD_TYPE_PTYS){ pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); if(e->items[i].events&1){ if(avail>0) re|=1; if(!peer_open) re|=16; } if((e->items[i].events&4)&&space>0) re|=4; } }
             }
@@ -804,10 +832,21 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
         return 8;
     }
     if (p->fds[fd].type == 11) {
-        /* signalfd: no signals queued in this minimal impl */
-        if (p->fds[fd].flags & O_NONBLOCK) return -EAGAIN;
-        sched_yield();
-        return -EAGAIN;
+        if ((u64)count < 128) return -22; /* EINVAL: siginfo is 128 bytes */
+        for (;;) {
+            int sig = signalfd_pending_sig(p, fd);
+            if (sig) {
+                u8 si[128]; memset(si, 0, sizeof(si));
+                *(int *)si = sig;              /* ssi_signo */
+                *(int *)(si + 8) = -1;         /* ssi_code = SI_USER */
+                p->pending_signal = 0;
+                if (copy_to_user((void*)buf, si, 128) != 0) return -14;
+                return 128;
+            }
+            if (p->fds[fd].flags & 0x800) return -EAGAIN; /* SFD_NONBLOCK */
+            if (signal_interruptible(p)) return -4; /* EINTR */
+            sched_sleep(1);
+        }
     }
 
     if (p->pending_signal) {
@@ -3367,7 +3406,7 @@ static long poll_core(struct sys_pollfd* kfds, long nfds, long timeout) {
                 if (p->fds[fd].type == 7) { if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 9) { eventfd_obj_t* eo=eventfd_get(p,fd); if((kfds[i].events&1) && eo && eo->count!=0){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 10){ timerfd_obj_t* o=timerfd_get(p,fd); if(o) timerfd_update(o); if(o && o->expirations>0 && (kfds[i].events&1)){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
-                if (p->fds[fd].type == 11){ /* signalfd: never ready in minimal impl */ continue; }
+                if (p->fds[fd].type == 11){ if(signalfd_pending_sig(p,fd) && (kfds[i].events&1)){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); short rr=0; if(kfds[i].events&1){ if(avail>0) rr|=1; if(!peer_open) rr|=16; } if((kfds[i].events&4)&&space>0) rr|=4; if(rr){ kfds[i].revents=rr; ready++; } } continue; }
                 if (p->fds[fd].type == FD_TYPE_UNIX) { short re = unix_poll_fd(fd, kfds[i].events); if (re != 0) { kfds[i].revents = re; ready++; } continue; }
                 if (p->fds[fd].type == FD_TYPE_KCHAN) { short re=0; if(kchan_poll_fd(p, fd, kfds[i].events, &re)){kfds[i].revents=re; ready++;} continue; }
@@ -3673,11 +3712,11 @@ static long sys_readlinkat(trap_frame_t* frame, long dirfd, long path, long buf,
     if ((u64)bufsiz > 4096) bufsiz = 4096;
     char full[512];
     const char *use = p_buf;
-    if (p_buf[0] == '\0' && dirfd != -100) {
+    if (p_buf[0] == '\0' && (int)dirfd != -100) {
         /* AT_EMPTY_PATH-ish best-effort: /proc/self/fd/dirfd */
         snprintf(full, sizeof(full), "/proc/self/fd/%ld", dirfd);
         use = full;
-    } else if (p_buf[0] != '/' && dirfd != -100) {
+    } else if (p_buf[0] != '/' && (int)dirfd != -100) {
         int rr = resolve_dirfd_path(dirfd, p_buf, full, sizeof(full));
         if (rr != 0) return rr;
         use = full;
