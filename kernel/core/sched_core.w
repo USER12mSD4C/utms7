@@ -212,7 +212,7 @@ fn ws_wake_channel(u64* S, u64 channel, u32 one) -> u32 {
         ws_put(S, i, WS_WAITING_FOR, 0);
         ws_enqueue_ready(S, i);
         woke = woke + 1;
-        if (one != 0) { break; }
+        if (one != 0 && woke >= one) { break; }
     }
     if (woke > 0) { ws_hdr_put(S, WS_H_NEED_RESCHED, 1); }
     return(woke);

@@ -210,14 +210,13 @@ u64 sched_uptime_ms(void) {
 }
 
 u32 get_ticks(void) {
-    if (!tsc_calibrated || tsc_freq_hz == 0) return pit_ticks;
-    u64 tsc_now;
-    u32 low, high;
-    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
-    tsc_now = ((u64)high << 32) | low;
-    if (tsc_now < tsc_offset) return pit_ticks;
-    u64 delta_tsc = tsc_now - tsc_offset;
-    return pit_ticks + (u32)((delta_tsc * PIT_TARGET_HZ) / tsc_freq_hz);
+    /* TSC interpolation removed: it added (now - calibration_tsc) to the
+     * ever-growing pit_ticks, double-counting elapsed time so
+     * clock_gettime drifted ever faster than sched_uptime_ms (breaking
+     * timerfd abstime and every absolute-time userspace computation).
+     * 1ms PIT resolution is consistent everywhere (deadlines computed in
+     * uptime_ms and in get_ticks now share one timescale). */
+    return pit_ticks;
 }
 
 u64 get_microseconds(void) {
@@ -642,6 +641,11 @@ void sched_exit(int code) {
             eventfd_close_ref(current->fds[i].data.vnode);
             current->fds[i].used = 0;
             current->fds[i].data.vnode = NULL;
+        } else if (current->fds[i].type == 10 && current->fds[i].data.vnode) {
+            extern void timerfd_close_ref(vfs_node_t* obj);
+            timerfd_close_ref(current->fds[i].data.vnode);
+            current->fds[i].used = 0;
+            current->fds[i].data.vnode = NULL;
         } else if (current->fds[i].type == FD_TYPE_PTYM || current->fds[i].type == FD_TYPE_PTYS) {
             extern void pty_ref_dec(fd_entry_t* e);
             pty_ref_dec(&current->fds[i]);
@@ -698,6 +702,16 @@ void sched_tick(void) {
     ws_tick(sched_state, TIME_SLICE_MS / (1000 / PIT_TARGET_HZ));
     sync_from(slot);
     sched_need_resched = (int)hf(WS_H_NEED_RESCHED_C);
+    /* Futex timed waits: wake channels whose deadline has passed so the
+     * waiter returns ETIMEDOUT (channel-blocked procs have no other
+     * timeout wakeup). ws_wake_channel only touches BLOCKED procs, so a
+     * stale deadline on a runnable proc is a harmless no-op. */
+    for (u32 i = 0; i < MAX_PROCESSES; i++) {
+        process_t *p = &processes[i];
+        if (p->futex_deadline_ms != 0 && (u64)pit_ticks >= p->futex_deadline_ms && p->waiting_for) {
+            sched_wakeup_irq((void *)p->waiting_for);
+        }
+    }
 }
 
 
@@ -924,6 +938,9 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
         } else if (child->fds[i].type == 9 && child->fds[i].data.vnode) {
             extern void eventfd_fork_ref(vfs_node_t* obj);
             eventfd_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == 10 && child->fds[i].data.vnode) {
+            extern void timerfd_fork_ref(vfs_node_t* obj);
+            timerfd_fork_ref(child->fds[i].data.vnode);
         } else if (child->fds[i].type == FD_TYPE_UNIX && child->fds[i].data.unix_sock) {
             /* Without this, a fork+exec child's CLOEXEC close (sys_close ->
              * unix_close refs--) drops the PARENT's socket refcount to 0
@@ -1259,22 +1276,34 @@ void sched_block_on(void *channel) {
 }
 
 
-static void sched_wakeup_locked(void *channel) {
-    if (!sched_initialized) return;
+static u32 sched_wakeup_locked_lim(void *channel, u32 limit) {
+    if (!sched_initialized) return 0;
     sync_all_to();
-    u32 woke = ws_wake_channel(sched_state, (u64)channel, 0);
+    u32 woke = ws_wake_channel(sched_state, (u64)channel, limit);
     if (woke != 0) {
         sync_all_from();
         sched_need_resched = 1;
     }
+    return woke;
+}
+static void sched_wakeup_locked(void *channel) {
+    (void)sched_wakeup_locked_lim(channel, 0);
 }
 
 
-void sched_wakeup(void *channel) {
-    if (!sched_initialized) return;
+u32 sched_wakeup(void *channel) {
+    if (!sched_initialized) return 0;
     __asm__ volatile ("cli");
-    sched_wakeup_locked(channel);
+    u32 woke = sched_wakeup_locked_lim(channel, 0);
     __asm__ volatile ("sti");
+    return woke;
+}
+u32 sched_wake_n(void *channel, u32 n) {
+    if (!sched_initialized) return 0;
+    __asm__ volatile ("cli");
+    u32 woke = sched_wakeup_locked_lim(channel, n);
+    __asm__ volatile ("sti");
+    return woke;
 }
 
 /*
@@ -1376,6 +1405,9 @@ int sched_fork(void *frame_ptr) {
         } else if (child->fds[i].type == 9 && child->fds[i].data.vnode) {
             extern void eventfd_fork_ref(vfs_node_t* obj);
             eventfd_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == 10 && child->fds[i].data.vnode) {
+            extern void timerfd_fork_ref(vfs_node_t* obj);
+            timerfd_fork_ref(child->fds[i].data.vnode);
         } else if (child->fds[i].type == FD_TYPE_UNIX && child->fds[i].data.unix_sock) {
             /* Same fix as sched_clone's copy loop: without refs++ here a
              * fork+exec child's CLOEXEC close recycles the PARENT's unix
@@ -1466,8 +1498,8 @@ int sched_fork(void *frame_ptr) {
     return child->pid;
 }
 
-void sched_wake_one(void *channel) {
-    if (!sched_initialized) return;
+u32 sched_wake_one(void *channel) {
+    if (!sched_initialized) return 0;
     __asm__ volatile ("cli");
     sync_all_to();
     u32 woke = ws_wake_channel(sched_state, (u64)channel, 1);
@@ -1476,6 +1508,7 @@ void sched_wake_one(void *channel) {
         sched_need_resched = 1;
     }
     __asm__ volatile ("sti");
+    return woke;
 }
 
 
@@ -1550,6 +1583,9 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
         } else if (child->fds[i].type == 9 && child->fds[i].data.vnode) {
             extern void eventfd_fork_ref(vfs_node_t* obj);
             eventfd_fork_ref(child->fds[i].data.vnode);
+        } else if (child->fds[i].type == 10 && child->fds[i].data.vnode) {
+            extern void timerfd_fork_ref(vfs_node_t* obj);
+            timerfd_fork_ref(child->fds[i].data.vnode);
         } else if (child->fds[i].type == FD_TYPE_UNIX && child->fds[i].data.unix_sock) {
             ((unix_socket_t *)child->fds[i].data.unix_sock)->refs++;
         } else if (child->fds[i].type == 8 && child->fds[i].data.vnode) {

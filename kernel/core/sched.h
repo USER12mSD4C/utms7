@@ -94,6 +94,7 @@ typedef struct process {
     u64 sigaltstack_size;
     u32 sigaltstack_flags;
     u64 sig_flags[64];   /* rt_sigaction sa_flags per signal (SA_RESTART et al) */
+    u64 futex_deadline_ms; /* nonzero while blocked in FUTEX_WAIT with timeout */
 } process_t;
 
 struct interrupt_frame {
@@ -147,7 +148,7 @@ int sched_clone(u64 user_rip, u64 user_rsp);
 extern volatile int sched_need_resched;
 u64 sched_do_switch(struct interrupt_frame* frame);
 void sched_block_on(void* channel);
-void sched_wakeup(void* channel);
+u32 sched_wakeup(void* channel);
 void sched_wakeup_irq(void* channel);
 typedef unsigned long sched_irqflags_t_pub;
 sched_irqflags_t_pub sched_irq_save_any(void);
@@ -159,8 +160,9 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
 extern volatile int sched_need_resched;
 u64 sched_do_switch(struct interrupt_frame* frame);
 void sched_block_on(void* channel);
-void sched_wakeup(void* channel);
-void sched_wake_one(void* channel);
+u32 sched_wakeup(void* channel);
+u32 sched_wake_one(void* channel);
+u32 sched_wake_n(void* channel, u32 n);
 int sched_fork(void* frame);
 int sched_signal_current(int sig);
 void sched_set_terminal_pgid(u32 pgid);

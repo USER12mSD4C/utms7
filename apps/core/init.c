@@ -304,6 +304,18 @@ int main(void) {
                     }
                 }
                 if (xlog >= 0) { if (seen) write(xlog, "sock up\n", 8); else write(xlog, "no sock\n", 8); }
+                /* DEBUG: timerfd probe -- unconditional like epolltest. */
+                if (stat("/xorg/bin/timerfdtest", &xst) == 0) {
+                    int tf = fork();
+                    if (tf == 0) {
+                        int tl = open("/xorg/timerfd.log", 1|64|512, 0644);
+                        if (tl >= 0) { dup2(tl, 1); dup2(tl, 2); close(tl); }
+                        char* av[] = { "/xorg/bin/timerfdtest", NULL };
+                        char* tev[] = { "PATH=/bin:/usr/bin", NULL };
+                        execve(av[0], av, tev);
+                        _exit(127);
+                    }
+                }
                 /* DEBUG: epoll readiness probe -- unconditional so E10/E11
                  * (FS + abstract bind/listen/connect) give kernel verdicts
                  * even while the Xorg socket is down. */

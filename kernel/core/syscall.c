@@ -301,6 +301,40 @@ static eventfd_obj_t* eventfd_get(process_t* p, int fd) {
     return &eventfds[ei];
 }
 
+/* timerfd: refcounted shared kernel object like eventfd. Expiry is tracked
+ * in the sched_uptime_ms() timescale; expirations accrue lazily on
+ * read/poll/epoll/gettime (timerfd_update), which is exact for periodic
+ * timers and avoids a timer wheel. next_ms==0 means disarmed. */
+#define MAX_TIMERFDS 64
+typedef struct { int used; int refs; u64 next_ms; u64 interval_ms; u64 expirations; } timerfd_obj_t;
+static timerfd_obj_t timerfds[MAX_TIMERFDS];
+
+void timerfd_fork_ref(vfs_node_t* obj) {
+    int i = (int)(unsigned long)obj - 1;
+    if (i >= 0 && i < MAX_TIMERFDS && timerfds[i].used) timerfds[i].refs++;
+}
+void timerfd_close_ref(vfs_node_t* obj) {
+    int i = (int)(unsigned long)obj - 1;
+    if (i >= 0 && i < MAX_TIMERFDS && timerfds[i].used) {
+        if (--timerfds[i].refs <= 0) memset(&timerfds[i], 0, sizeof(timerfds[i]));
+    }
+}
+static timerfd_obj_t* timerfd_get(process_t* p, int fd) {
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used || p->fds[fd].type != 10) return NULL;
+    int i = (int)(unsigned long)p->fds[fd].data.vnode - 1;
+    if (i < 0 || i >= MAX_TIMERFDS || !timerfds[i].used) return NULL;
+    return &timerfds[i];
+}
+static void timerfd_update(timerfd_obj_t* o) {
+    if (!o->used || o->next_ms == 0) return;
+    u64 now = sched_uptime_ms();
+    if (now < o->next_ms) return;
+    if (o->interval_ms == 0) { o->expirations += 1; o->next_ms = 0; return; }
+    u64 n = (now - o->next_ms) / o->interval_ms + 1;
+    o->expirations += n;
+    o->next_ms += n * o->interval_ms;
+}
+
 #define MAX_EPOLL 16
 #define MAX_EPOLL_EVENTS 32
 typedef struct { int used; int fd; u32 events; u64 data; } ep_item_t;
@@ -448,9 +482,54 @@ static int pty_input_byte(pty_pair_t* pp, u8 ch) {
 }
 
 static int signal_interruptible(process_t *p);
-static long sys_timerfd_create(trap_frame_t*f,long clockid,long flags,long a3,long a4,long a5,long a6){(void)f;(void)clockid;(void)a3;(void)a4;(void)a5;(void)a6; process_t*p=sched_current(); if(!p) return -1; int fd=-1; for(int i=3;i<MAX_FDS;i++) if(!p->fds[i].used){fd=i;break;} if(fd<0) return -24; p->fds[fd].used=1; p->fds[fd].type=10; p->fds[fd].data.vnode=NULL; p->fds[fd].pos=0; p->fds[fd].flags=(int)flags & (0x800|0x80000); return fd; }
-static long sys_timerfd_settime(trap_frame_t*f,long fd,long flags,long newv,long oldv,long a5,long a6){(void)f;(void)flags;(void)newv;(void)oldv;(void)a5;(void)a6; process_t*p=sched_current(); if(!p||fd<0||fd>=MAX_FDS||!p->fds[fd].used||p->fds[fd].type!=10) return -9; return 0;}
-static long sys_timerfd_gettime(trap_frame_t*f,long fd,long curr,long a3,long a4,long a5,long a6){(void)f;(void)a3;(void)a4;(void)a5;(void)a6; process_t*p=sched_current(); if(!p||fd<0||fd>=MAX_FDS||!p->fds[fd].used||p->fds[fd].type!=10) return -9; if(curr){ u64 z[4]={0,0,0,0}; copy_to_user((void*)curr,z,sizeof(z)); } return 0;}
+/* timerfd_create/settime/gettime. itimerspec = {it_value{tv_sec,tv_nsec},
+ * it_interval{tv_sec,tv_nsec}} (32 bytes). TFD_TIMER_ABSTIME = 1. */
+static long sys_timerfd_create(trap_frame_t*f,long clockid,long flags,long a3,long a4,long a5,long a6){
+    (void)f;(void)a3;(void)a4;(void)a5;(void)a6;
+    process_t*p=sched_current(); if(!p) return -9;
+    if(clockid!=0 && clockid!=1) return -22; /* CLOCK_REALTIME/CLOCK_MONOTONIC only */
+    if(flags & ~(long)(0x800|0x80000)) return -22; /* TFD_NONBLOCK|TFD_CLOEXEC */
+    int fd=-1; for(int i=3;i<MAX_FDS;i++) if(!p->fds[i].used){fd=i;break;} if(fd<0) return -24;
+    int ti=-1; for(int i=0;i<MAX_TIMERFDS;i++) if(!timerfds[i].used){ti=i;break;} if(ti<0) return -24;
+    memset(&timerfds[ti],0,sizeof(timerfds[ti])); timerfds[ti].used=1; timerfds[ti].refs=1;
+    p->fds[fd].used=1; p->fds[fd].type=10; p->fds[fd].data.vnode=(vfs_node_t*)(unsigned long)(ti+1); p->fds[fd].pos=0; p->fds[fd].flags=(int)flags & (0x800|0x80000);
+    return fd;
+}
+static long sys_timerfd_settime(trap_frame_t*f,long fd,long flags,long newv,long oldv,long a5,long a6){
+    (void)f;(void)a5;(void)a6;
+    process_t*p=sched_current(); timerfd_obj_t*o=timerfd_get(p,(int)fd); if(!o) return -9;
+    if(flags & ~(long)1) return -22;
+    if(!newv || !is_user_pointer((void*)newv)) return -14;
+    i64 spec[4]={0,0,0,0};
+    if(copy_from_user(spec,(void*)newv,sizeof(spec))!=0) return -14;
+    /* Linux itimerspec order is {it_interval, it_value} (interval FIRST):
+     * spec: [0]=interval.sec [1]=interval.nsec [2]=value.sec [3]=value.nsec */
+    if(spec[1]<0||spec[1]>=1000000000LL||spec[3]<0||spec[3]>=1000000000LL||spec[0]<0||spec[2]<0) return -22;
+    u64 interval_ms=(u64)spec[0]*1000+(u64)spec[1]/1000000;
+    u64 value_ms=(u64)spec[2]*1000+(u64)spec[3]/1000000;
+    if(oldv){
+        if(!is_user_pointer((void*)oldv)) return -14;
+        timerfd_update(o);
+        u64 rem=0; if(o->next_ms) rem = o->next_ms>sched_uptime_ms() ? o->next_ms-sched_uptime_ms() : 0;
+        i64 oldspec[4]={(i64)(o->interval_ms/1000),(i64)(o->interval_ms%1000)*1000000LL,(i64)(rem/1000),(i64)(rem%1000)*1000000LL};
+        if(copy_to_user((void*)oldv,oldspec,sizeof(oldspec))!=0) return -14;
+    }
+    if(value_ms==0){ o->next_ms=0; o->interval_ms=0; return 0; } /* disarm (pending expirations remain readable) */
+    o->interval_ms=interval_ms;
+    o->next_ms = (flags&1) ? value_ms : sched_uptime_ms()+value_ms;
+    if(o->next_ms==0) o->next_ms=1; /* keep the armed sentinel nonzero */
+    return 0;
+}
+static long sys_timerfd_gettime(trap_frame_t*f,long fd,long curr,long a3,long a4,long a5,long a6){
+    (void)f;(void)a3;(void)a4;(void)a5;(void)a6;
+    process_t*p=sched_current(); timerfd_obj_t*o=timerfd_get(p,(int)fd); if(!o) return -9;
+    if(!curr || !is_user_pointer((void*)curr)) return -14;
+    timerfd_update(o);
+    u64 rem=0; if(o->next_ms) rem = o->next_ms>sched_uptime_ms() ? o->next_ms-sched_uptime_ms() : 0;
+    i64 spec[4]={(i64)(o->interval_ms/1000),(i64)(o->interval_ms%1000)*1000000LL,(i64)(rem/1000),(i64)(rem%1000)*1000000LL};
+    if(copy_to_user((void*)curr,spec,sizeof(spec))!=0) return -14;
+    return 0;
+}
 static long sys_signalfd4(trap_frame_t*f,long fd,long mask,long sizemask,long flags,long a5,long a6){
     (void)f;(void)mask;(void)sizemask;(void)flags;(void)a5;(void)a6;
     process_t*p=sched_current(); if(!p) return -1;
@@ -497,6 +576,7 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
                 if(p->fds[fd].type==6){ int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if(pi>=0&&pi<MAX_PIPES){ if((e->items[i].events&1) && kpipes[pi].r!=kpipes[pi].w) re|=1; if(kpipes[pi].writers==0) re|=16; /* EPOLLHUP at EOF (always reported); without it Xorg spins forever on a perpetually-"ready" pipe it never reads */ } }
                 if((e->items[i].events&4) && p->fds[fd].type==7) re|=4;
                 if(p->fds[fd].type==9){ eventfd_obj_t* eo=eventfd_get(p,fd); if((e->items[i].events&1) && eo && eo->count!=0) re|=1; if(e->items[i].events&4) re|=4; }
+                if(p->fds[fd].type==10){ timerfd_obj_t* o=timerfd_get(p,fd); if(o) timerfd_update(o); if((e->items[i].events&1) && o && o->expirations!=0) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==FD_TYPE_UNIX) re |= (u32)unix_poll_fd(fd, (short)e->items[i].events);
                 if(p->fds[fd].type==FD_TYPE_PTYM || p->fds[fd].type==FD_TYPE_PTYS){ pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); if(e->items[i].events&1){ if(avail>0) re|=1; if(!peer_open) re|=16; } if((e->items[i].events&4)&&space>0) re|=4; } }
             }
@@ -710,8 +790,16 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
     }
     if (p->fds[fd].type == 10) {
         if ((u64)count < 8) return -22;
-        sched_yield();
-        u64 val = 1;
+        timerfd_obj_t* o = timerfd_get(p, fd);
+        if (!o) return -9;
+        for (;;) {
+            timerfd_update(o);
+            if (o->expirations > 0) break;
+            if (signal_interruptible(p)) return -4; /* EINTR */
+            if (p->fds[fd].flags & 0x800) return -EAGAIN; /* O_NONBLOCK/TFD_NONBLOCK */
+            sched_sleep(1);
+        }
+        u64 val = o->expirations; o->expirations = 0;
         if (copy_to_user((void*)buf, &val, 8) != 0) return -14;
         return 8;
     }
@@ -900,7 +988,8 @@ static long sys_close(trap_frame_t* frame, long fd, long a2, long a3, long a4, l
         if(ei>=0&&ei<MAX_EVENTFDS&&eventfds[ei].used){ eventfds[ei].refs--; if(eventfds[ei].refs<=0) memset(&eventfds[ei],0,sizeof(eventfds[ei])); }
         p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0;
     }
-    if (p->fds[fd].type == 10 || p->fds[fd].type == 11){ p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
+    if (p->fds[fd].type == 10) { timerfd_close_ref(p->fds[fd].data.vnode); p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
+    if (p->fds[fd].type == 11){ p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
     if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_ref_dec(&p->fds[fd]); p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
     if (p->fds[fd].type == FD_TYPE_KCHAN) return kchan_close_fd(p, fd);
     if ((p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) &&
@@ -2136,6 +2225,7 @@ static void fd_entry_retain(fd_entry_t* e) {
     if ((e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) && e->data.vnode) vfs_retain(e->data.vnode);
     else if (e->type == 8 && e->data.vnode) epoll_fork_ref(e->data.vnode);
     else if (e->type == 9 && e->data.vnode) eventfd_fork_ref(e->data.vnode);
+    else if (e->type == 10 && e->data.vnode) timerfd_fork_ref(e->data.vnode);
     else if (e->type == FD_TYPE_PTYM || e->type == FD_TYPE_PTYS) pty_ref_inc(e);
     else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) ((unix_socket_t*)e->data.unix_sock)->refs++;
     kpipe_fd_ref(e);
@@ -2145,6 +2235,7 @@ static void fd_entry_release(fd_entry_t* e) {
     if ((e->type == FD_TYPE_FILE || e->type == FD_TYPE_DRM) && e->data.vnode) vfs_close(e->data.vnode);
     else if (e->type == 8 && e->data.vnode) epoll_close_ref(e->data.vnode);
     else if (e->type == 9 && e->data.vnode) eventfd_close_ref(e->data.vnode);
+    else if (e->type == 10 && e->data.vnode) timerfd_close_ref(e->data.vnode);
     else if (e->type == FD_TYPE_PTYM || e->type == FD_TYPE_PTYS) pty_ref_dec(e);
     else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) {
         unix_socket_t* s = (unix_socket_t*)e->data.unix_sock;
@@ -2602,7 +2693,7 @@ static long sys_futex(trap_frame_t* frame, long uaddr, long op, long val, long t
             deadline = (u64)get_ticks() + (u64)ts[0] * 1000ULL + (u64)ts[1] / 1000000ULL;
         }
         process_t *p = sched_current();
-        for (;;) {
+        {
             /* Atomic check-and-block: a wake landing between the value
              * check and sched_block_on would otherwise be lost forever
              * (classic futex race; threaded linkers hit it under load). */
@@ -2620,17 +2711,29 @@ static long sys_futex(trap_frame_t* frame, long uaddr, long op, long val, long t
                 sched_irq_restore_any(fl);
                 return -110; /* ETIMEDOUT */
             }
+            if (p) p->futex_deadline_ms = (deadline == ~0ULL) ? 0 : deadline;
             sched_block_on((void*)uaddr);
             sched_irq_restore_any(fl);
-            if (p && signal_interruptible(p)) return -4; /* EINTR */
-            /* Spurious wake or FUTEX_WAKE: loop and re-check like Linux. */
         }
+        if (p) p->futex_deadline_ms = 0;
+        if (p && signal_interruptible(p)) return -4; /* EINTR */
+        /* Woken (by FUTEX_WAKE or by the tick-driven deadline wake): Linux
+         * returns 0 here and userspace rechecks the word; it must NOT loop
+         * in-kernel until the value changes (that made FUTEX_WAKE(w/o value
+         * change) never release waiters and double-counted in later wakes).
+         * A timed-out waiter whose word still matches reports ETIMEDOUT. */
+        {
+            int cur_val;
+            if (copy_from_user(&cur_val, (void*)uaddr, sizeof(int)) != 0) return -14;
+            if (cur_val == (int)val && deadline != ~0ULL && (u64)get_ticks() >= deadline)
+                return -110; /* ETIMEDOUT */
+        }
+        return 0;
     }
     if (op_cmd == FUTEX_WAKE || op_cmd == FUTEX_WAKE_BITSET) {
         if (val <= 0) return 0;
-        if (val == 1) sched_wake_one((void*)uaddr);
-        else sched_wakeup((void*)uaddr);
-        return (long)val;
+        /* Linux returns the number of waiters actually woken. */
+        return (long)sched_wake_n((void*)uaddr, (u32)val);
     }
     return -38;
 }
@@ -2817,19 +2920,44 @@ static long sys_getpgrp(trap_frame_t* frame, long a1, long a2, long a3,
     return p ? (long)p->pgid : -1;
 }
 
+static u64 urandom_state;
+static int urandom_seeded;
+static u64 urandom_next64(void) {
+    /* splitmix64 */
+    u64 z = (urandom_state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
 static long sys_getrandom(trap_frame_t* frame, long buf, long count, long flags,
                           long a4, long a5, long a6) {
     (void)frame; (void)flags; (void)a4; (void)a5; (void)a6;
     if (!is_user_pointer((void*)buf) || count < 0) return -14;
-    static u64 seed = 0x123456789ABCDEF0ULL;
+    /* Seed once from TSC + uptime + caller pid (the old fixed-seed LCG
+     * produced the identical byte stream on every boot), then mix TSC and
+     * uptime into the state on every call so successive buffers differ
+     * even if the caller correlates call timing. */
+    {
+        u32 lo, hi;
+        __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+        u64 tsc = ((u64)hi << 32) | lo;
+        process_t *p = sched_current();
+        if (!urandom_seeded) {
+            urandom_state = tsc ^ (sched_uptime_ms() * 0x9E3779B97F4A7C15ULL)
+                          ^ ((u64)(p ? p->pid : 0) << 32) ^ 0x2545F4914F6CDD1DULL;
+            urandom_seeded = 1;
+        }
+        urandom_state += tsc ^ (sched_uptime_ms() << 17);
+    }
     u8 tmp[64];
     long done = 0;
     while (done < count) {
         u64 chunk = count - done;
         if (chunk > sizeof(tmp)) chunk = sizeof(tmp);
+        u64 w = urandom_next64();
         for (u64 i = 0; i < chunk; i++) {
-            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-            tmp[i] = (u8)(seed >> 33);
+            if ((i & 7) == 0 && i) w = urandom_next64();
+            tmp[i] = (u8)(w >> (8 * (i & 7)));
         }
         if (copy_to_user((void*)(buf + done), tmp, chunk) != 0) return -14;
         done += chunk;
@@ -3237,7 +3365,7 @@ static long poll_core(struct sys_pollfd* kfds, long nfds, long timeout) {
                 if (p->fds[fd].type == 6) { int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if(pi>=0&&pi<MAX_PIPES){ if((kfds[i].events&1) && kpipes[pi].r!=kpipes[pi].w){kfds[i].revents|=1; ready++;} if(kpipes[pi].writers==0 && !(kfds[i].revents&16)){kfds[i].revents|=16; ready++;} } if((kfds[i].events&4)){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 7) { if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 9) { eventfd_obj_t* eo=eventfd_get(p,fd); if((kfds[i].events&1) && eo && eo->count!=0){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
-                if (p->fds[fd].type == 10){ if(kfds[i].events&1){kfds[i].revents|=1; ready++;} continue; }
+                if (p->fds[fd].type == 10){ timerfd_obj_t* o=timerfd_get(p,fd); if(o) timerfd_update(o); if(o && o->expirations>0 && (kfds[i].events&1)){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 11){ /* signalfd: never ready in minimal impl */ continue; }
                 if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); short rr=0; if(kfds[i].events&1){ if(avail>0) rr|=1; if(!peer_open) rr|=16; } if((kfds[i].events&4)&&space>0) rr|=4; if(rr){ kfds[i].revents=rr; ready++; } } continue; }
                 if (p->fds[fd].type == FD_TYPE_UNIX) { short re = unix_poll_fd(fd, kfds[i].events); if (re != 0) { kfds[i].revents = re; ready++; } continue; }
