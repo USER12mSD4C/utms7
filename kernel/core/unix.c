@@ -256,6 +256,7 @@ int unix_send_flags(int fd, const void *buf, int len, int flags) {
             peer->write_buf[idx] = data[written + i];
         }
         peer->write_len += to_copy;
+        peer->write_seq++;
         written += to_copy;
 
         sched_wakeup(peer);

@@ -33,6 +33,7 @@ typedef struct unix_socket {
     u8 write_buf[UNIX_BUF_SIZE];
     int write_pos;
     int write_len;
+    u64 write_seq; /* bumped per send; epoll ET edge detection */
 
     /* SCM_RIGHTS messages queued with the data above (FIFO) */
     unix_fd_msg_t fd_msgs[UNIX_MAX_FD_MSGS];

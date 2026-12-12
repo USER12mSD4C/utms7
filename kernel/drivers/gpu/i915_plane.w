@@ -21,6 +21,55 @@ struct WI915PlaneOut version 1 {
     u32 tileoff version 1;
 }
 
+struct WI915EdidMode version 1 {
+    u32 clock_khz version 1;
+    u32 hdisplay version 1;
+    u32 hsync_start version 1;
+    u32 hsync_end version 1;
+    u32 htotal version 1;
+    u32 vdisplay version 1;
+    u32 vsync_start version 1;
+    u32 vsync_end version 1;
+    u32 vtotal version 1;
+}
+
+// Parse EDID block 0 preferred detailed timing (offset 54). Validates the
+// 00 FF FF FF FF FF FF 00 header and the block checksum. Returns 1 on
+// success. Field layout per EDID 1.4 detailed timing descriptor.
+fn i915_edid_parse_preferred(u8* edid, u32 len, WI915EdidMode* out*o) -> u32 {
+    if (len < 128) { return(0); }
+    if (edid[0] != 0 || edid[1] != 255 || edid[2] != 255 || edid[3] != 255 ||
+        edid[4] != 255 || edid[5] != 255 || edid[6] != 255 || edid[7] != 0) {
+        return(0);
+    }
+    u32 sum = 0;
+    u32 i = 0;
+    while (i < 128) { sum = sum + edid[i]; i = i + 1; }
+    if ((sum & 255) != 0) { return(0); }
+    u8* d = edid + 54;
+    u32 clock_raw = (u32)d[0] | ((u32)d[1] << 8);
+    if (clock_raw == 0) { return(0); }
+    u32 hactive = (u32)d[2] | (((u32)d[4] >> 4) << 8);
+    u32 hblank = (u32)d[3] | (((u32)d[4] & 15) << 8);
+    u32 vactive = (u32)d[5] | (((u32)d[7] >> 4) << 8);
+    u32 vblank = (u32)d[6] | (((u32)d[7] & 15) << 8);
+    u32 hfront = (u32)d[8] | (((u32)d[10] & 192) << 2);
+    u32 hwidth = (u32)d[9] | (((u32)d[10] & 48) << 4);
+    u32 vfront = ((u32)d[11] >> 4) | (((u32)d[10] & 12) << 2);
+    u32 vwidth = ((u32)d[11] & 15) | (((u32)d[10] & 3) << 4);
+    if (hactive == 0 || vactive == 0) { return(0); }
+    out->clock_khz = clock_raw * 10;
+    out->hdisplay = hactive;
+    out->hsync_start = hactive + hfront;
+    out->hsync_end = hactive + hfront + hwidth;
+    out->htotal = hactive + hblank;
+    out->vdisplay = vactive;
+    out->vsync_start = vactive + vfront;
+    out->vsync_end = vactive + vfront + vwidth;
+    out->vtotal = vactive + vblank;
+    return(1);
+}
+
 // Plan a linear XRGB8888 plane on top of an already active CRTC mode.
 //
 // stride is the framebuffer pitch in bytes.  It MUST equal the row size used

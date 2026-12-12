@@ -253,7 +253,7 @@ static long sys_exit(trap_frame_t* frame, long code, long a2, long a3, long a4, 
 }
 
 #define PIPE_BUF_SZ 4096
-typedef struct { u8 buf[PIPE_BUF_SZ]; u32 r,w; int readers,writers; } kpipe_t;
+typedef struct { u8 buf[PIPE_BUF_SZ]; u32 r,w; int readers,writers; u64 wseq; } kpipe_t;
 #define MAX_PIPES 32
 static kpipe_t kpipes[MAX_PIPES];
 static int kpipe_alloc(void){ for(int i=0;i<MAX_PIPES;i++) if(kpipes[i].readers==0&&kpipes[i].writers==0&&kpipes[i].r==0&&kpipes[i].w==0){ memset(&kpipes[i],0,sizeof(kpipes[i])); kpipes[i].readers=1; kpipes[i].writers=1; return i; } return -1; }
@@ -337,7 +337,7 @@ static void timerfd_update(timerfd_obj_t* o) {
 
 #define MAX_EPOLL 16
 #define MAX_EPOLL_EVENTS 32
-typedef struct { int used; int fd; u32 events; u64 data; } ep_item_t;
+typedef struct { int used; int fd; u32 events; u64 data; u32 et_armed; u64 et_seq; } ep_item_t;
 typedef struct { int used; int refs; ep_item_t items[MAX_EPOLL_EVENTS]; int n; } epoll_t;
 static epoll_t epolls[MAX_EPOLL];
 
@@ -581,8 +581,8 @@ static long sys_epoll_ctl(trap_frame_t*f,long epfd,long op,long fd,long event,lo
     /* glibc/kernel UAPI epoll_event is packed 12 bytes: u32 events, u64 data
      * at offset 4 (EPOLL_PACKED). Keep this layout exactly. */
     struct __attribute__((packed)) { u32 events; u64 data; } ev; if(event && copy_from_user(&ev,(void*)event,sizeof(ev))!=0) return -14;
-    if(op==1){ /* ADD */ for(int i=0;i<MAX_EPOLL_EVENTS;i++) if(!e->items[i].used){ e->items[i].used=1; e->items[i].fd=(int)fd; e->items[i].events=ev.events; e->items[i].data=ev.data; e->n++; return 0; } return -24; }
-    if(op==2||op==3){ for(int i=0;i<MAX_EPOLL_EVENTS;i++) if(e->items[i].used && e->items[i].fd==(int)fd){ if(op==2){ e->items[i].used=0; e->n--; } else { e->items[i].events=ev.events; e->items[i].data=ev.data; } return 0; } return -2; }
+    if(op==1){ /* ADD */ for(int i=0;i<MAX_EPOLL_EVENTS;i++) if(!e->items[i].used){ e->items[i].used=1; e->items[i].fd=(int)fd; e->items[i].events=ev.events; e->items[i].data=ev.data; e->items[i].et_armed=1; e->n++; return 0; } return -24; }
+    if(op==2||op==3){ for(int i=0;i<MAX_EPOLL_EVENTS;i++) if(e->items[i].used && e->items[i].fd==(int)fd){ if(op==2){ e->items[i].used=0; e->n--; } else { e->items[i].events=ev.events; e->items[i].data=ev.data; e->items[i].et_armed=1; } return 0; } return -2; }
     return -22;
 }
 static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,long timeout,long sigmask,long a6){
@@ -596,21 +596,25 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
         int ready=0;
         for(int i=0;i<MAX_EPOLL_EVENTS && ready<maxevents;i++){
             if(!e->items[i].used) continue;
-            int fd=e->items[i].fd; u32 re=0;
+            int fd=e->items[i].fd; u32 re=0; u64 etseq=e->items[i].et_seq;
             if(fd>=0 && fd<MAX_FDS && p->fds[fd].used){
                 if((e->items[i].events&1) && fd==0 && keyboard_data_ready()) re|=1;
                 if((e->items[i].events&4) && (fd==1||fd==2)) re|=4;
-                if(p->fds[fd].type==6){ int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if(pi>=0&&pi<MAX_PIPES){ if((e->items[i].events&1) && kpipes[pi].r!=kpipes[pi].w) re|=1; if(kpipes[pi].writers==0) re|=16; /* EPOLLHUP at EOF (always reported); without it Xorg spins forever on a perpetually-"ready" pipe it never reads */ } }
+                if(p->fds[fd].type==6){ int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if(pi>=0&&pi<MAX_PIPES){ etseq=kpipes[pi].wseq; if((e->items[i].events&1) && kpipes[pi].r!=kpipes[pi].w) re|=1; if(kpipes[pi].writers==0) re|=16; /* EPOLLHUP at EOF (always reported); without it Xorg spins forever on a perpetually-"ready" pipe it never reads */ } }
                 if((e->items[i].events&4) && p->fds[fd].type==7) re|=4;
-                if(p->fds[fd].type==9){ eventfd_obj_t* eo=eventfd_get(p,fd); if((e->items[i].events&1) && eo && eo->count!=0) re|=1; if(e->items[i].events&4) re|=4; }
+                if(p->fds[fd].type==9){ eventfd_obj_t* eo=eventfd_get(p,fd); if(eo) etseq=eo->count; if((e->items[i].events&1) && eo && eo->count!=0) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==10){ timerfd_obj_t* o=timerfd_get(p,fd); if(o) timerfd_update(o); if((e->items[i].events&1) && o && o->expirations!=0) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==11){ if((e->items[i].events&1) && signalfd_pending_sig(p,fd)) re|=1; if(e->items[i].events&4) re|=4; }
-                if(p->fds[fd].type==FD_TYPE_UNIX) re |= (u32)unix_poll_fd(fd, (short)e->items[i].events);
+                if(p->fds[fd].type==FD_TYPE_UNIX){ unix_socket_t* sk=(unix_socket_t*)p->fds[fd].data.unix_sock; if(sk) etseq=sk->write_seq; re |= (u32)unix_poll_fd(fd, (short)e->items[i].events); }
                 if(p->fds[fd].type==FD_TYPE_PTYM || p->fds[fd].type==FD_TYPE_PTYS){ pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); if(e->items[i].events&1){ if(avail>0) re|=1; if(!peer_open) re|=16; } if((e->items[i].events&4)&&space>0) re|=4; } }
             }
-            if(re){ out[ready].events=re; out[ready].data=e->items[i].data; ready++; }
+            if(e->items[i].events & 0x80000000u){ /* EPOLLET: report on armed edge or writer-seq change (ERR/HUP always) */
+                if(!re){ e->items[i].et_armed=1; e->items[i].et_seq=etseq; }
+                else if(e->items[i].et_armed || etseq != e->items[i].et_seq || (re & 24)){ out[ready].events=re; out[ready].data=e->items[i].data; ready++; e->items[i].et_armed=0; e->items[i].et_seq=etseq; }
+            } else if(re){ out[ready].events=re; out[ready].data=e->items[i].data; ready++; }
         }
-        if(ready>0){ if(copy_to_user((void*)events,out,ready*sizeof(out[0]))!=0) return -14; return ready; }
+        if(ready>0){ int cpr = copy_to_user((void*)events,out,ready*sizeof(out[0]));
+            if(cpr!=0) return -14; return ready; }
         if(timeout==0) return 0;
         if(timeout>0 && (long)(sched_uptime_ms()-start) >= timeout) return 0;
         if(signal_interruptible(p)) return -4; /* EINTR */
@@ -676,6 +680,8 @@ static long sys_write(trap_frame_t* frame, long fd, long buf, long count, long a
             }
             u8 ch; if(copy_from_user(&ch,(u8*)buf+put,1)!=0) return -14; pp->buf[pp->w]=ch; pp->w=next; put++; 
         }
+            pp->wseq++;
+
         return (long)put;
     }
     if (p->fds[fd].type == 9) {

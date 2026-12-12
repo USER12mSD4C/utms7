@@ -8,6 +8,7 @@
 #include "../../../include/string.h"
 #include "drm.h"
 #include "i915_dpll.h"
+#include "i915_plane.h"
 #include "../pci/pci.h"
 
 #define INTEL_VENDOR 0x8086
@@ -113,6 +114,8 @@ typedef struct {
     int programming_enabled;
     int initialized;
     int snapshot_valid;
+    int edid_valid;
+    i915_edid_mode_t edid_mode;
     u32 pci_command;
     i915_display_snapshot_t snap;
 } i915_softc_t;
@@ -388,6 +391,7 @@ static void i915_snapshot_display_state(void) {
  * no-op so the driver stays read-only on untested hardware.
  */
 static int i915_experimental_modeset_enabled(void);
+static int i915_read_edid(void);
 
 static int i915_wait_reg(u32 reg, u32 mask, u32 val, u32 timeout_iters) {
     while (timeout_iters--) {
@@ -478,6 +482,9 @@ int i915_init(pci_dev_t* dev) {
     if (i915_mmio_map() == 0) {
         i915_snapshot_display_state();
         i915_dump_raw();
+#ifdef CONFIG_I915_MODESET
+        if (!sc.mmio_readonly) (void)i915_read_edid();
+#endif
         i915_read_gmch_info();
         i915_read_stolen_info();
         if (sc.mmio_readonly) {
@@ -628,6 +635,66 @@ static void i915_delay_spin(u32 iters) {
     for (volatile u32 i = 0; i < iters; i++) __asm__ volatile("pause");
 }
 
+
+/* GMBus EDID read (hardware index mode, Linux intel_gmbus.c pattern).
+ * Tries GMBUS ports (PANEL=3 first) until the Wand parser accepts block 0. */
+#define GMBUS0_REG     0xC5100
+#define GMBUS1_REG     0xC5104
+#define GMBUS2_REG     0xC5108
+#define GMBUS3_REG     0xC510C
+#define GMBUS4_REG     0xC5110
+#define GMBUS_SW_RDY   (1u << 30)
+#define GMBUS_CYCLE_INDEX (2u << 25)
+#define GMBUS_HW_RDY   (1u << 11)
+#define GMBUS_SATOER   (1u << 10)
+#define GMBUS_HW_RDY_EN (1u << 0)
+#define GMBUS_HW_WAIT_EN (1u << 1)
+#define GMBUS_IDLE_EN  (1u << 2)
+
+static int i915_gmbus_read_block(u32 port, u32 index, u8* buf, u32 len) {
+    i915_write32_force(GMBUS4_REG, GMBUS_HW_RDY_EN | GMBUS_HW_WAIT_EN | GMBUS_IDLE_EN);
+    i915_write32_force(GMBUS0_REG, (port << 10)); /* 100kHz */
+    (void)i915_read32(GMBUS0_REG);
+    i915_write32_force(GMBUS1_REG,
+        GMBUS_CYCLE_INDEX | (index << 8) | (len << 16) |
+        (0x50u << 1) | 1u /* SLAVE_READ */ | GMBUS_SW_RDY);
+    u32 got = 0;
+    while (got < len) {
+        if (i915_wait_reg(GMBUS2_REG, GMBUS_HW_RDY, GMBUS_HW_RDY, 50000) != 0) return -1;
+        if (i915_read32(GMBUS2_REG) & GMBUS_SATOER) return -1;
+        u32 val = i915_read32(GMBUS3_REG);
+        u32 chunk = len - got; if (chunk > 4) chunk = 4;
+        for (u32 i = 0; i < chunk; i++) buf[got + i] = (u8)(val >> (8 * i));
+        got += chunk;
+    }
+    /* stop cycle */
+    i915_write32_force(GMBUS1_REG, (4u << 25) | GMBUS_SW_RDY);
+    (void)i915_read32(GMBUS2_REG);
+    return 0;
+}
+
+static int i915_read_edid(void) {
+    static const u32 ports[6] = { 3, 2, 1, 4, 5, 6 };
+    u8 edid[128];
+    memset(edid, 0, sizeof(edid));
+    for (int pi = 0; pi < 6; pi++) {
+        if (i915_gmbus_read_block(ports[pi], 0, edid, 128) != 0) continue;
+        i915_edid_mode_t m;
+        if (i915_edid_parse_preferred(edid, 128, &m) != 0) {
+            sc.edid_mode = m;
+            sc.edid_valid = 1;
+            print("i915: EDID port="); printhex(ports[pi]);
+            print(" clock="); printhex(m.clock_khz);
+            print(" mode="); printhex(m.hdisplay); print("x"); printhex(m.vdisplay);
+            print(" htotal="); printhex(m.htotal); print(" vtotal="); printhex(m.vtotal);
+            print("\n");
+            return 0;
+        }
+    }
+    print("i915: EDID read failed on all GMBUS ports\n");
+    return -1;
+}
+
 static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
     if (!sc.mmio_mapped || !sc.mmio_virt || !sc.snapshot_valid) return -1;
     if (i915_mmio_readonly_enabled()) return -1;
@@ -679,22 +746,23 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
         u32 htotal = (sc.snap.htotal_a >> 16) + 1;
         u32 vtotal = (sc.snap.vtotal_a >> 16) + 1;
         u32 dot_guess = htotal * vtotal * 60;
+        u32 dot_target = sc.edid_valid ? sc.edid_mode.clock_khz : dot_guess;
         static const u32 refclks[3] = { 96000, 120000, 100000 };
         u32 best_ref = 0, best_dot = 0, best_err = 0xFFFFFFFFu;
         for (int ri = 0; ri < 3; ri++) {
             i915_dpll_t cand;
             u32 d = i915_dot_for_refclk(sc.snap.fpa0, sc.snap.dpll_a, refclks[ri], &cand);
-            u32 e = d > dot_guess ? d - dot_guess : dot_guess - d;
+            u32 e = d > dot_target ? d - dot_target : dot_target - d;
             if (e < best_err) { best_err = e; best_ref = refclks[ri]; best_dot = d; }
         }
         if (best_ref && best_dot) {
             i915_dpll_limit_t lim;
             i915_limits_dual_lvds(&lim);
             i915_dpll_t best;
-            if (i915_find_best_dpll(&lim, best_dot, best_ref, 7, &best) != 0) {
-                u32 derr = best.dot > best_dot ? best.dot - best_dot : best_dot - best.dot;
+            if (i915_find_best_dpll(&lim, dot_target, best_ref, 7, &best) != 0) {
+                u32 derr = best.dot > dot_target ? best.dot - dot_target : dot_target - best.dot;
                 u32 use_ssc = ((sc.snap.dpll_a >> 13) & 3) == 3 ? 1 : 0;
-                if (derr <= best_dot / 200) {
+                if (derr <= dot_target / 200) {
                     u32 fp = i915_compute_fp(&best);
                     if (i915_needs_cb_tune(&best, 20)) fp |= (3u << 22);
                     fp0_w = fp;
@@ -719,7 +787,29 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
         print("i915: full modeset: DPLL not locked (continuing)\n");
         rc = -1;
     }
-    /* Timings: rewrite snapshot values to CPU pipe + PCH transcoder */
+    /* Timings: EDID-packed when EDID was read, else snapshot verbatim. */
+    if (sc.edid_valid) {
+        const i915_edid_mode_t* m = &sc.edid_mode;
+        u32 ht = (((m->htotal - 1) << 16) | ((m->hdisplay - 1) & 0xFFFF));
+        u32 hb = (((m->htotal - 1) << 16) | ((m->hdisplay - 1) & 0xFFFF));
+        u32 hs = (((m->hsync_end - 1) << 16) | ((m->hsync_start - 1) & 0xFFFF));
+        u32 vt = (((m->vtotal - 1) << 16) | ((m->vdisplay - 1) & 0xFFFF));
+        u32 vb = (((m->vtotal - 1) << 16) | ((m->vdisplay - 1) & 0xFFFF));
+        u32 vs = (((m->vsync_end - 1) << 16) | ((m->vsync_start - 1) & 0xFFFF));
+        i915_write32_force(0x60000, ht);
+        i915_write32_force(0x60004, hb);
+        i915_write32_force(0x60008, hs);
+        i915_write32_force(0x6000C, vt);
+        i915_write32_force(0x60010, vb);
+        i915_write32_force(0x60014, vs);
+        i915_write32_force(0x6001C, (((m->vdisplay - 1) << 16) | ((m->hdisplay - 1) & 0xFFFF)));
+        i915_write32_force(0xE0000, ht);
+        i915_write32_force(0xE0004, hb);
+        i915_write32_force(0xE0008, hs);
+        i915_write32_force(0xE000C, vt);
+        i915_write32_force(0xE0010, vb);
+        i915_write32_force(0xE0014, vs);
+    } else {
     i915_write32_force(0x60000, sc.snap.htotal_a);
     i915_write32_force(0x60004, sc.snap.hblank_a);
     i915_write32_force(0x60008, sc.snap.hsync_a);
@@ -733,6 +823,7 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
     i915_write32_force(0xE000C, sc.snap.pch_trans_vtotal_a);
     i915_write32_force(0xE0010, sc.snap.pch_trans_vblank_a);
     i915_write32_force(0xE0014, sc.snap.pch_trans_vsync_a);
+    }
     /* FDI link training (simplified ilk sequence) */
     i915_write32_force(G6_FDI_RX_TUSIZE1_A, i915_read32(G6_PIPE_DATA_M1_A) & 0x3FFu);
     {
