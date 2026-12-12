@@ -624,6 +624,14 @@ int drm_late_init(void) {
         int rc = i915_modeset(drm_dev.primary_fb.paddr, drm_dev.primary_fb.size, &drm_dev.crtc.mode, drm_dev.primary_fb.bpp, drm_dev.primary_fb.pitch);
         if (rc == 0) { print("drm: i915 hw bringup scanout active\n"); return 0; }
         print("drm: i915 hw bringup scanout not applied\n");
+        {
+            extern int amdgpu_modeset(u64 fb_phys, u64 fb_size, u32 pitch, u32 width, u32 height);
+            int arc = amdgpu_modeset(drm_dev.primary_fb.paddr, drm_dev.primary_fb.size,
+                                     drm_dev.primary_fb.pitch, drm_dev.primary_fb.width,
+                                     drm_dev.primary_fb.height);
+            if (arc == 0) { print("drm: amdgpu scanout active\n"); return 0; }
+            print("drm: amdgpu scanout not applied\n");
+        }
     }
 #else
     (void)0;

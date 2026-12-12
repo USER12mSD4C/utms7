@@ -326,6 +326,10 @@ int amdgpu_init(pci_dev_t *pci) {
     g_adev.mc_seq_misc0 = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_SEQ_MISC0 * 4);
     g_adev.mc_vm_fb_location = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_LOCATION * 4);
     g_adev.mc_vm_fb_offset = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_OFFSET * 4);
+    g_adev.grph_control = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_CONTROL * 4);
+    g_adev.grph_addr_lo = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS * 4);
+    g_adev.grph_addr_hi = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS_HIGH * 4);
+    g_adev.grph_pitch = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PITCH * 4);
 
     amdgpu_fill_firmware_manifest(&g_adev);
 
@@ -352,6 +356,56 @@ int amdgpu_init(pci_dev_t *pci) {
     return 0;
 }
 
+
+static void amdgpu_mmio_write32(const amdgpu_device_t *adev, u32 reg_byte_off, u32 val) {
+    if (!adev || !adev->mmio || reg_byte_off + 4 > adev->mmio_size) return;
+    *(volatile u32 *)(adev->mmio + reg_byte_off) = val;
+}
+
+/* DCE11 BIOS-scanout swap: keep BIOS display timing/configuration, point
+ * CRTC0 primary plane at our framebuffer (GPU VA via Wand planner).
+ * Mirrors the i915 BIOS swap path. Gated by CONFIG_AMDGPU_MODESET. */
+int amdgpu_modeset(u64 fb_phys, u64 fb_size, u32 pitch, u32 width, u32 height) {
+#ifndef CONFIG_AMDGPU_MODESET
+    (void)fb_phys; (void)fb_size; (void)pitch; (void)width; (void)height;
+    return -1;
+#else
+    if (!g_adev.attached || !g_adev.mmio) return -1;
+    if (!fb_phys || !fb_size || pitch == 0 || width == 0 || height == 0) return -1;
+    if (fb_phys < g_adev.fb_phys || fb_phys + fb_size > g_adev.fb_phys + g_adev.fb_size) {
+        print("amdgpu: modeset fb outside BAR0 aperture\n");
+        return -1;
+    }
+    amdgpu_scanout_plan_t plan;
+    u64 is_apu = (g_adev.asic_kind == 20) ? 1 : 0;
+    amdgpu_dce11_scanout_plan(is_apu, g_adev.fb_phys, fb_phys, pitch, width, height, &plan);
+    print("amdgpu: modeset gpu_va=");
+    printhex(((u64)plan.addr_hi << 32) | plan.addr_lo);
+    print(" pitch_dwords="); printhex(plan.pitch_dwords);
+    print(" bios_addr=");
+    printhex(((u64)g_adev.grph_addr_hi << 32) | g_adev.grph_addr_lo);
+    print(" bios_pitch="); printhex(g_adev.grph_pitch);
+    print("\n");
+
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS_HIGH * 4, plan.addr_hi);
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS * 4, plan.addr_lo);
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMGRPH_PITCH * 4, plan.pitch_dwords);
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMGRPH_X_START * 4, 0);
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMGRPH_Y_START * 4, 0);
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMGRPH_X_END * 4, plan.x_end);
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMGRPH_Y_END * 4, plan.y_end);
+    /* Preserve BIOS GRPH_CONTROL (format/swap/depth) verbatim, then latch. */
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMGRPH_CONTROL * 4, g_adev.grph_control);
+    amdgpu_mmio_write32(&g_adev, AMDGPU_MMDCP0_GRPH_UPDATE * 4,
+                        amdgpu_mmio_read32(&g_adev, AMDGPU_MMDCP0_GRPH_UPDATE * 4) | GRPH_UPDATE_LOCK);
+    (void)amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS * 4);
+    print("amdgpu: BIOS scanout swap applied addr=");
+    printhex(amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS * 4));
+    print("\n");
+    return 0;
+#endif
+}
+
 PCI_DRIVER(amdgpu_polaris10, 0x1002, PCI_ANY_ID, 0x03, amdgpu_init);
 
 #else
@@ -361,4 +415,5 @@ const void *amdgpu_get_device(void){return (void*)0;}
 int amdgpu_get_diag(char*out,int max){(void)out;(void)max;return 0;}
 void amdgpu_dump_info(void){}
 int amdgpu_init(void*d){(void)d;return -1;}
+int amdgpu_modeset(u64 a,u64 b,u32 c,u32 d,u32 e){(void)a;(void)b;(void)c;(void)d;(void)e;return -1;}
 #endif

@@ -113,6 +113,33 @@ fn amdgpu_asic_kind(u64 did) -> u64 {
     return(0);
 }
 
+// DCE11 primary-plane scanout planner (BIOS-config preserved swap).
+// GPU VA semantics from Linux 7.2.1 gmc_v8_0.c:
+//   dGPU (RX570): vram_base_offset = 0  -> gpu_va = fb_phys - BAR0_phys
+//   APU  (Vega):  vram_base_offset = MC_VM_FB_OFFSET << 22 and
+//                 aper_base = MC_VM_FB_OFFSET << 22 -> gpu_va = fb_phys
+struct WAmdgpuScanout version 1 {
+    u32 addr_lo version 1;
+    u32 addr_hi version 1;
+    u32 pitch_dwords version 1;
+    u32 x_end version 1;
+    u32 y_end version 1;
+}
+
+fn amdgpu_dce11_scanout_plan(u64 is_apu, u64 fb_bar_phys, u64 fb_phys,
+                             u64 pitch_bytes, u64 width, u64 height,
+                             WAmdgpuScanout* out*o) -> u64 {
+    u64 gpu_va = 0;
+    if (is_apu != 0) { gpu_va = fb_phys; }
+    else { gpu_va = fb_phys - fb_bar_phys; }
+    out->addr_lo = (u32)gpu_va;
+    out->addr_hi = (u32)(gpu_va >> 32) & 15;
+    out->pitch_dwords = (u32)(pitch_bytes / 4);
+    out->x_end = (u32)width - 1;
+    out->y_end = (u32)height - 1;
+    return(1);
+}
+
 // Required Polaris10 firmware names encoded as small IDs for C-side mapping.
 // C keeps the actual strings to avoid Wand string ABI concerns.
 fn amdgpu_fw_mc() -> u64 { return(1); }

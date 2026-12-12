@@ -50,6 +50,19 @@
 #define AMDGPU_MMGRBM_STATUS            0x2004
 #define AMDGPU_MMGRBM_STATUS2           0x2005
 
+/* DCE11 primary plane (CRTC0/DCP0), Linux dce_11_0_d.h (register indices;
+ * byte offset = index * 4). Used by amdgpu_modeset BIOS scanout swap. */
+#define AMDGPU_MMGRPH_CONTROL                 0x1a01
+#define AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS 0x1a04
+#define AMDGPU_MMGRPH_PITCH                   0x1a06
+#define AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS_HIGH 0x1a07
+#define AMDGPU_MMGRPH_X_START                 0x1a0b
+#define AMDGPU_MMGRPH_Y_START                 0x1a0c
+#define AMDGPU_MMGRPH_X_END                   0x1a0d
+#define AMDGPU_MMGRPH_Y_END                   0x1a0e
+#define AMDGPU_MMDCP0_GRPH_UPDATE             0x1a11
+#define GRPH_UPDATE_LOCK                      (1u << 0)
+
 /* Firmware UCODE header versions used by Linux amdgpu_ucode.h */
 #define AMDGPU_UCODE_HEADER_MAGIC       0x41544D55u /* not a real magic; common header has size/version fields */
 

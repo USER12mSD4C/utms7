@@ -14,6 +14,13 @@ u64 amdgpu_mmio_bar(u64 did);
 u64 amdgpu_fb_bar(u64 did);
 u64 amdgpu_mmio_map_size(void);
 u64 amdgpu_asic_kind(u64 did);
+
+typedef struct {
+    u32 addr_lo, addr_hi, pitch_dwords, x_end, y_end;
+} amdgpu_scanout_plan_t;
+u64 amdgpu_dce11_scanout_plan(u64 is_apu, u64 fb_bar_phys, u64 fb_phys,
+                              u64 pitch_bytes, u64 width, u64 height,
+                              amdgpu_scanout_plan_t* out);
 u64 amdgpu_feature_probe(void);
 u64 amdgpu_feature_diag(void);
 u64 amdgpu_feature_firmware(void);
