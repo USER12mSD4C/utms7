@@ -337,6 +337,10 @@ typedef struct {
     int locked;
     u8 to_slave[PTY_BUF_SZ];  int ts_r, ts_w, ts_n;
     u8 to_master[PTY_BUF_SZ]; int tm_r, tm_w, tm_n;
+    /* Canonical-mode line editing state (slave input side) */
+    u8 line_buf[PTY_BUF_SZ]; int line_len;
+    int eof_pending;
+    int last_out;
     struct termios term;
     unsigned short ws_row, ws_col, ws_x, ws_y;
 } pty_pair_t;
@@ -363,6 +367,17 @@ static int pty_alloc(void) {
             memset(&ptys[i], 0, sizeof(ptys[i]));
             ptys[i].used = 1; ptys[i].master_open = 1; ptys[i].locked = 1;
             ptys[i].term = global_termios;
+            /* Sane c_cc defaults (global_termios leaves them zero). */
+            ptys[i].term.c_cc[0] = 3;    /* VINTR ^C */
+            ptys[i].term.c_cc[1] = 28;   /* VQUIT ^\ */
+            ptys[i].term.c_cc[2] = 0x7f; /* VERASE DEL */
+            ptys[i].term.c_cc[3] = 0x15; /* VKILL ^U */
+            ptys[i].term.c_cc[4] = 4;    /* VEOF ^D */
+            ptys[i].term.c_cc[5] = 0;    /* VTIME */
+            ptys[i].term.c_cc[6] = 1;    /* VMIN */
+            ptys[i].term.c_cc[8] = 17;   /* VSTART ^Q */
+            ptys[i].term.c_cc[9] = 19;   /* VSTOP ^S */
+            ptys[i].term.c_cc[10] = 26;  /* VSUSP ^Z */
             ptys[i].ws_row = 24; ptys[i].ws_col = 80;
             return i;
         }
@@ -378,6 +393,58 @@ static int pty_pop(u8* buf, int* rpos, int* cnt) {
     if (*cnt <= 0) return -1;
     u8 ch = buf[*rpos]; *rpos = (*rpos + 1) % PTY_BUF_SZ; (*cnt)--;
     return ch;
+}
+
+/* Output post-processing flags (asm-generic termbits values). */
+#ifndef OPOST
+#define OPOST 0000001
+#endif
+#ifndef ONLCR
+#define ONLCR 0000004
+#endif
+
+static void pty_flush_line(pty_pair_t* pp) {
+    for (int i = 0; i < pp->line_len; i++)
+        pty_push(pp->to_slave, &pp->ts_w, &pp->ts_n, pp->line_buf[i]); /* drop if full */
+    pp->line_len = 0;
+}
+
+/* One byte of master->slave input through the line discipline.
+ * Returns 0 when consumed, -1 when the raw ring is full (retry). */
+static int pty_input_byte(pty_pair_t* pp, u8 ch) {
+    struct termios* t = &pp->term;
+    if (!(t->c_lflag & ICANON))
+        return pty_push(pp->to_slave, &pp->ts_w, &pp->ts_n, ch);
+    cc_t verase = t->c_cc[2] ? t->c_cc[2] : 0x7f;
+    cc_t vkill  = t->c_cc[3] ? t->c_cc[3] : 0x15;
+    cc_t veof   = t->c_cc[4] ? t->c_cc[4] : 4;
+    if (ch == veof) {
+        if (pp->line_len > 0) pty_flush_line(pp);
+        else pp->eof_pending++;
+        return 0;
+    }
+    if (ch == verase) {
+        if (pp->line_len > 0) {
+            pp->line_len--;
+            if ((t->c_lflag & ECHO) && (t->c_lflag & ECHOE)) {
+                pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, '\b');
+                pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, ' ');
+                pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, '\b');
+            }
+        }
+        return 0;
+    }
+    if (ch == vkill) {
+        if ((t->c_lflag & ECHO) && (t->c_lflag & ECHOK))
+            pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, '\n');
+        pp->line_len = 0;
+        return 0;
+    }
+    if (pp->line_len < PTY_BUF_SZ) pp->line_buf[pp->line_len++] = ch;
+    if (t->c_lflag & ECHO) pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, ch);
+    else if (ch == '\n' && (t->c_lflag & ECHONL)) pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, ch);
+    if (ch == '\n') pty_flush_line(pp);
+    return 0;
 }
 
 static int signal_interruptible(process_t *p);
@@ -431,7 +498,7 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
                 if((e->items[i].events&4) && p->fds[fd].type==7) re|=4;
                 if(p->fds[fd].type==9){ eventfd_obj_t* eo=eventfd_get(p,fd); if((e->items[i].events&1) && eo && eo->count!=0) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==FD_TYPE_UNIX) re |= (u32)unix_poll_fd(fd, (short)e->items[i].events);
-                if(p->fds[fd].type==FD_TYPE_PTYM || p->fds[fd].type==FD_TYPE_PTYS){ pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:pp->ts_n; int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); if(e->items[i].events&1){ if(avail>0) re|=1; if(!peer_open) re|=16; } if((e->items[i].events&4)&&space>0) re|=4; } }
+                if(p->fds[fd].type==FD_TYPE_PTYM || p->fds[fd].type==FD_TYPE_PTYS){ pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); if(e->items[i].events&1){ if(avail>0) re|=1; if(!peer_open) re|=16; } if((e->items[i].events&4)&&space>0) re|=4; } }
             }
             if(re){ out[ready].events=re; out[ready].data=e->items[i].data; ready++; }
         }
@@ -537,16 +604,28 @@ static long sys_write(trap_frame_t* frame, long fd, long buf, long count, long a
         int to_slave = (p->fds[fd].type == FD_TYPE_PTYM);
         if (to_slave && pp->slave_open == 0) return -5;
         if (!to_slave && pp->master_open == 0) return -5;
-        u64 put = 0;
+        u64 put = 0; u8 ch = 0; int have_ch = 0, pending_cr = 0;
         while (put < (u64)count) {
-            u8 ch; if (copy_from_user(&ch, (u8*)buf + put, 1) != 0) return put ? (long)put : -14;
-            int pr = to_slave ? pty_push(pp->to_slave, &pp->ts_w, &pp->ts_n, ch)
+            if (!have_ch) {
+                if (copy_from_user(&ch, (u8*)buf + put, 1) != 0) return put ? (long)put : -14;
+                have_ch = 1;
+                if (!to_slave && (pp->term.c_oflag & OPOST) && (pp->term.c_oflag & ONLCR) && ch == '\n' && pp->last_out != '\r')
+                    pending_cr = 1;
+            }
+            if (pending_cr) {
+                if (pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, '\r') != 0) {
+                    if (p->fds[fd].flags & O_NONBLOCK) return put ? (long)put : -EAGAIN;
+                    sched_yield(); continue;
+                }
+                pending_cr = 0; pp->last_out = '\r';
+            }
+            int pr = to_slave ? pty_input_byte(pp, ch)
                               : pty_push(pp->to_master, &pp->tm_w, &pp->tm_n, ch);
             if (pr != 0) {
                 if (p->fds[fd].flags & O_NONBLOCK) return put ? (long)put : -EAGAIN;
                 sched_yield(); continue;
             }
-            put++;
+            pp->last_out = ch; have_ch = 0; put++;
         }
         return (long)put;
     }
@@ -690,6 +769,7 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
             if (ch < 0) {
                 int peer_closed = from_slave ? (pp->slave_open == 0) : (pp->master_open == 0);
                 if (got > 0) break;
+                if (!from_slave && pp->eof_pending > 0) { pp->eof_pending--; return 0; } /* ^D on empty line */
                 if (peer_closed) return 0;
                 if (signal_interruptible(p)) return -4; /* EINTR */
                 if (p->fds[fd].flags & O_NONBLOCK) return -EAGAIN;
@@ -2058,6 +2138,7 @@ static void fd_entry_retain(fd_entry_t* e) {
     else if (e->type == 9 && e->data.vnode) eventfd_fork_ref(e->data.vnode);
     else if (e->type == FD_TYPE_PTYM || e->type == FD_TYPE_PTYS) pty_ref_inc(e);
     else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) ((unix_socket_t*)e->data.unix_sock)->refs++;
+    kpipe_fd_ref(e);
 }
 
 static void fd_entry_release(fd_entry_t* e) {
@@ -2274,7 +2355,11 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
         if (request == TCGETS || request == TCSETS || request == TCSETSW || request == TCSETSF) {
             if (!is_user_pointer((void*)arg)) return -14;
             if (request == TCGETS) { if (copy_to_user((void*)arg, &pp->term, sizeof(pp->term)) != 0) return -14; }
-            else if (copy_from_user(&pp->term, (void*)arg, sizeof(pp->term)) != 0) return -14;
+            else {
+                int was_canon = (pp->term.c_lflag & ICANON) != 0;
+                if (copy_from_user(&pp->term, (void*)arg, sizeof(pp->term)) != 0) return -14;
+                if (was_canon && !(pp->term.c_lflag & ICANON) && pp->line_len > 0) pty_flush_line(pp);
+            }
             return 0;
         }
         if (request == 0x802C542A || request == 0x402C542B || request == 0x402C542C || request == 0x402C542D) {
@@ -2943,13 +3028,7 @@ static long sys_dup(trap_frame_t* frame, long oldfd, long a2, long a3, long a4, 
             p->fds[i] = p->fds[oldfd];
             p->fds[i].used = 1;
             p->fds[i].flags &= ~O_CLOEXEC;
-            if ((p->fds[i].type == FD_TYPE_FILE || p->fds[i].type == FD_TYPE_DRM) && p->fds[i].data.vnode)
-                vfs_retain(p->fds[i].data.vnode);
-            kpipe_fd_ref(&p->fds[i]);
-            if (p->fds[i].type == 8) epoll_fork_ref(p->fds[i].data.vnode);
-            else if (p->fds[i].type == 9) eventfd_fork_ref(p->fds[i].data.vnode);
-            else if (p->fds[i].type == FD_TYPE_PTYM || p->fds[i].type == FD_TYPE_PTYS) pty_ref_inc(&p->fds[i]);
-            else if (p->fds[i].type == FD_TYPE_UNIX && p->fds[i].data.unix_sock) ((unix_socket_t*)p->fds[i].data.unix_sock)->refs++;
+            fd_entry_retain(&p->fds[i]);
             return i;
         }
     }
@@ -2966,9 +3045,7 @@ static long sys_dup2(trap_frame_t* frame, long oldfd, long newfd, long a3, long 
     p->fds[newfd] = p->fds[oldfd];
     p->fds[newfd].used = 1;
     p->fds[newfd].flags &= ~O_CLOEXEC;
-    if ((p->fds[newfd].type == FD_TYPE_FILE || p->fds[newfd].type == FD_TYPE_DRM) && p->fds[newfd].data.vnode)
-        vfs_retain(p->fds[newfd].data.vnode);
-    kpipe_fd_ref(&p->fds[newfd]);
+    fd_entry_retain(&p->fds[newfd]);
     return newfd;
 }
 
@@ -3114,8 +3191,7 @@ static long sys_dup3(trap_frame_t* frame, long oldfd, long newfd, long flags, lo
     p->fds[newfd]=p->fds[oldfd];
     p->fds[newfd].used=1;
     p->fds[newfd].flags = (p->fds[newfd].flags & ~O_CLOEXEC) | ((int)flags & O_CLOEXEC);
-    if ((p->fds[newfd].type == FD_TYPE_FILE || p->fds[newfd].type == FD_TYPE_DRM) && p->fds[newfd].data.vnode)
-        vfs_retain(p->fds[newfd].data.vnode);
+    fd_entry_retain(&p->fds[newfd]);
     return newfd;
 }
 
@@ -3163,7 +3239,7 @@ static long poll_core(struct sys_pollfd* kfds, long nfds, long timeout) {
                 if (p->fds[fd].type == 9) { eventfd_obj_t* eo=eventfd_get(p,fd); if((kfds[i].events&1) && eo && eo->count!=0){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == 10){ if(kfds[i].events&1){kfds[i].revents|=1; ready++;} continue; }
                 if (p->fds[fd].type == 11){ /* signalfd: never ready in minimal impl */ continue; }
-                if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:pp->ts_n; int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); short rr=0; if(kfds[i].events&1){ if(avail>0) rr|=1; if(!peer_open) rr|=16; } if((kfds[i].events&4)&&space>0) rr|=4; if(rr){ kfds[i].revents=rr; ready++; } } continue; }
+                if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); short rr=0; if(kfds[i].events&1){ if(avail>0) rr|=1; if(!peer_open) rr|=16; } if((kfds[i].events&4)&&space>0) rr|=4; if(rr){ kfds[i].revents=rr; ready++; } } continue; }
                 if (p->fds[fd].type == FD_TYPE_UNIX) { short re = unix_poll_fd(fd, kfds[i].events); if (re != 0) { kfds[i].revents = re; ready++; } continue; }
                 if (p->fds[fd].type == FD_TYPE_KCHAN) { short re=0; if(kchan_poll_fd(p, fd, kfds[i].events, &re)){kfds[i].revents=re; ready++;} continue; }
                 if ((p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) && p->fds[fd].data.vnode) {
