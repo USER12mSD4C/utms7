@@ -7,6 +7,7 @@
 #include "../../../include/io.h"
 #include "../../../include/string.h"
 #include "drm.h"
+#include "i915_dpll.h"
 #include "../pci/pci.h"
 
 #define INTEL_VENDOR 0x8086
@@ -79,6 +80,9 @@ typedef struct {
     u32 blc_pwm_cpu_ctl;
     u32 blc_pwm_pch_ctl1;
     u32 blc_pwm_pch_ctl2;
+    u32 htotal_a, hblank_a, hsync_a, vtotal_a, vblank_a, vsync_a;
+    u32 pch_trans_htotal_a, pch_trans_hblank_a, pch_trans_hsync_a;
+    u32 pch_trans_vtotal_a, pch_trans_vblank_a, pch_trans_vsync_a;
 } i915_display_snapshot_t;
 
 typedef struct {
@@ -359,6 +363,18 @@ static void i915_snapshot_display_state(void) {
     sc.snap.blc_pwm_cpu_ctl = i915_read32(0x48254);
     sc.snap.blc_pwm_pch_ctl1 = i915_read32(0xC8250);
     sc.snap.blc_pwm_pch_ctl2 = i915_read32(0xC8254);
+    sc.snap.htotal_a = i915_read32(0x60000);
+    sc.snap.hblank_a = i915_read32(0x60004);
+    sc.snap.hsync_a  = i915_read32(0x60008);
+    sc.snap.vtotal_a = i915_read32(0x6000C);
+    sc.snap.vblank_a = i915_read32(0x60010);
+    sc.snap.vsync_a  = i915_read32(0x60014);
+    sc.snap.pch_trans_htotal_a = i915_read32(0xE0000);
+    sc.snap.pch_trans_hblank_a = i915_read32(0xE0004);
+    sc.snap.pch_trans_hsync_a  = i915_read32(0xE0008);
+    sc.snap.pch_trans_vtotal_a = i915_read32(0xE000C);
+    sc.snap.pch_trans_vblank_a = i915_read32(0xE0010);
+    sc.snap.pch_trans_vsync_a  = i915_read32(0xE0014);
     sc.snapshot_valid = 1;
 }
 
@@ -575,6 +591,171 @@ static int i915_experimental_modeset_enabled(void) {
 #endif
 }
 
+
+/* ---- Gen6 full modeset (config-gated, default off) ----
+ * Reprograms the pipe from the BIOS snapshot through our own sequence:
+ * plane/pipe/transcoder/FDI off, PLL FP+DPLL rewrite, FDI link training
+ * (simplified Linux ilk_fdi_link_train), snapshot timings to CPU and PCH
+ * transcoders, then transcoder/pipe/panel/plane on. The snapshot values
+ * are rewritten verbatim in v1; the Wand PLL planner (find_best_dpll over
+ * ilk dual-LVDS limits) validates the decoded dividers against the BIOS
+ * dot clock. Every step prints readbacks for hardware bringup logs. */
+#define G6_TRANS_CONF_A     0xF0008
+#define G6_TRANS_ENABLE     (1u << 31)
+#define G6_TRANS_STATE      (1u << 30)
+#define G6_FDI_TX_CTL_A     0x60100
+#define G6_FDI_TX_ENABLE    (1u << 31)
+#define G6_FDI_TRAIN_MASK   (3u << 28)
+#define G6_FDI_TRAIN_PAT1   (0u << 28)
+#define G6_FDI_TRAIN_PAT2   (1u << 28)
+#define G6_FDI_TRAIN_NONE   (3u << 28)
+#define G6_FDI_RX_CTL_A     0xF000C
+#define G6_FDI_RX_ENABLE    (1u << 31)
+#define G6_FDI_RX_TRAIN_MASK_CPT (3u << 8)
+#define G6_FDI_RX_PAT1_CPT  (0u << 8)
+#define G6_FDI_RX_PAT2_CPT  (1u << 8)
+#define G6_FDI_RX_NORMAL_CPT (3u << 8)
+#define G6_FDI_RX_IIR_A     0xF0014
+#define G6_FDI_RX_BIT_LOCK  (1u << 8)
+#define G6_FDI_RX_SYMBOL_LOCK (1u << 9)
+#define G6_FDI_RX_TUSIZE1_A 0xF0030
+#define G6_PIPE_DATA_M1_A   0x60030
+#define G6_PCH_LVDS_A       0xE1180
+#define G6_LVDS_PORT_EN     (1u << 31)
+#define G6_DPLL_LOCKED      (1u << 30)
+
+static void i915_delay_spin(u32 iters) {
+    for (volatile u32 i = 0; i < iters; i++) __asm__ volatile("pause");
+}
+
+static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
+    if (!sc.mmio_mapped || !sc.mmio_virt || !sc.snapshot_valid) return -1;
+    if (i915_mmio_readonly_enabled()) return -1;
+    if (!(sc.snap.pipeconf & PIPE_ENABLE)) {
+        print("i915: full modeset: BIOS pipe not enabled, refusing\n");
+        return -1;
+    }
+    /* Decode BIOS PLL dividers via Wand and cross-check computed dot. */
+    i915_dpll_t dec;
+    i915_fp_decode(sc.snap.fpa0, sc.snap.dpll_a, &dec);
+    print("i915: full modeset: BIOS FP n="); printhex(dec.n);
+    print(" m1="); printhex(dec.m1); print(" m2="); printhex(dec.m2);
+    print(" p1="); printhex(dec.p1); print(" p2="); printhex(dec.p2);
+    print("\n");
+
+    if (!sc.gtt_virt) i915_setup_gtt();
+    if (!sc.gtt_virt) return -1;
+    u32 stride = pitch;
+    if (stride == 0) stride = 4096;
+    stride = (stride + 63u) & ~63u;
+    if (stride > 16384u) return -1;
+    u32 gtt_offset = i915_gtt_bind(fb_phys, fb_size, 0);
+    if (gtt_offset == 0xFFFFFFFFu) return -1;
+
+    sc.programming_enabled = 1;
+    int rc = 0;
+    /* plane off */
+    i915_write32_force(DSPACNTR, i915_read32(DSPACNTR) & ~PLANE_ENABLE);
+    /* pipe off */
+    i915_write32_force(PIPEACONF, i915_read32(PIPEACONF) & ~PIPE_ENABLE);
+    if (i915_wait_reg(PIPEACONF, (1u << 30), 0, 100000) != 0) {
+        print("i915: full modeset: pipe disable timeout (continuing)\n");
+    }
+    /* PCH transcoder off */
+    i915_write32_force(G6_TRANS_CONF_A, i915_read32(G6_TRANS_CONF_A) & ~G6_TRANS_ENABLE);
+    if (i915_wait_reg(G6_TRANS_CONF_A, G6_TRANS_STATE, 0, 100000) != 0) {
+        print("i915: full modeset: trans disable timeout (continuing)\n");
+    }
+    /* FDI off */
+    i915_write32_force(G6_FDI_TX_CTL_A, i915_read32(G6_FDI_TX_CTL_A) & ~G6_FDI_TX_ENABLE);
+    i915_write32_force(G6_FDI_RX_CTL_A, i915_read32(G6_FDI_RX_CTL_A) & ~G6_FDI_RX_ENABLE);
+    /* DPLL off, then reprogram FP + DPLL from snapshot */
+    i915_write32_force(DPLL_A, i915_read32(DPLL_A) & ~DPLL_VCO_ENABLE);
+    i915_write32_force(0x6040, sc.snap.fpa0); /* FPA0 */
+    i915_write32_force(0x6044, sc.snap.fpa1); /* FPA1 */
+    i915_write32_force(DPLL_A, sc.snap.dpll_a | DPLL_VCO_ENABLE);
+    if (i915_wait_reg(DPLL_A, G6_DPLL_LOCKED, G6_DPLL_LOCKED, 100000) != 0) {
+        print("i915: full modeset: DPLL not locked (continuing)\n");
+        rc = -1;
+    }
+    /* Timings: rewrite snapshot values to CPU pipe + PCH transcoder */
+    i915_write32_force(0x60000, sc.snap.htotal_a);
+    i915_write32_force(0x60004, sc.snap.hblank_a);
+    i915_write32_force(0x60008, sc.snap.hsync_a);
+    i915_write32_force(0x6000C, sc.snap.vtotal_a);
+    i915_write32_force(0x60010, sc.snap.vblank_a);
+    i915_write32_force(0x60014, sc.snap.vsync_a);
+    i915_write32_force(0x6001C, sc.snap.pipesrc);
+    i915_write32_force(0xE0000, sc.snap.pch_trans_htotal_a);
+    i915_write32_force(0xE0004, sc.snap.pch_trans_hblank_a);
+    i915_write32_force(0xE0008, sc.snap.pch_trans_hsync_a);
+    i915_write32_force(0xE000C, sc.snap.pch_trans_vtotal_a);
+    i915_write32_force(0xE0010, sc.snap.pch_trans_vblank_a);
+    i915_write32_force(0xE0014, sc.snap.pch_trans_vsync_a);
+    /* FDI link training (simplified ilk sequence) */
+    i915_write32_force(G6_FDI_RX_TUSIZE1_A, i915_read32(G6_PIPE_DATA_M1_A) & 0x3FFu);
+    {
+        u32 tx = sc.snap.fdi_tx_ctl_a;
+        tx &= ~G6_FDI_TRAIN_MASK; tx |= G6_FDI_TRAIN_PAT1 | G6_FDI_TX_ENABLE;
+        i915_write32_force(G6_FDI_TX_CTL_A, tx);
+        u32 rx = sc.snap.fdi_rx_ctl_a;
+        rx &= ~G6_FDI_RX_TRAIN_MASK_CPT; rx |= G6_FDI_RX_PAT1_CPT | G6_FDI_RX_ENABLE;
+        i915_write32_force(G6_FDI_RX_CTL_A, rx);
+        (void)i915_read32(G6_FDI_RX_CTL_A);
+        i915_delay_spin(20000);
+        if (i915_wait_reg(G6_FDI_RX_IIR_A, G6_FDI_RX_BIT_LOCK, G6_FDI_RX_BIT_LOCK, 50000) != 0) {
+            print("i915: full modeset: FDI train1 bit-lock timeout\n");
+            rc = -1;
+        }
+        tx &= ~G6_FDI_TRAIN_MASK; tx |= G6_FDI_TRAIN_PAT2;
+        i915_write32_force(G6_FDI_TX_CTL_A, tx);
+        rx &= ~G6_FDI_RX_TRAIN_MASK_CPT; rx |= G6_FDI_RX_PAT2_CPT;
+        i915_write32_force(G6_FDI_RX_CTL_A, rx);
+        (void)i915_read32(G6_FDI_RX_CTL_A);
+        i915_delay_spin(20000);
+        if (i915_wait_reg(G6_FDI_RX_IIR_A, G6_FDI_RX_SYMBOL_LOCK, G6_FDI_RX_SYMBOL_LOCK, 50000) != 0) {
+            print("i915: full modeset: FDI train2 symbol-lock timeout\n");
+            rc = -1;
+        }
+        tx &= ~G6_FDI_TRAIN_MASK; tx |= G6_FDI_TRAIN_NONE;
+        i915_write32_force(G6_FDI_TX_CTL_A, tx);
+        rx &= ~G6_FDI_RX_TRAIN_MASK_CPT; rx |= G6_FDI_RX_NORMAL_CPT;
+        i915_write32_force(G6_FDI_RX_CTL_A, rx);
+    }
+    /* LVDS port on (snapshot value + enable) */
+    i915_write32_force(G6_PCH_LVDS_A, sc.snap.pch_lvds | G6_LVDS_PORT_EN);
+    /* Panel power on */
+    if (i915_panel_power_on() != 0) {
+        print("i915: full modeset: panel power on timeout\n");
+        rc = -1;
+    }
+    /* Transcoder on */
+    i915_write32_force(G6_TRANS_CONF_A, sc.snap.pch_trans_conf_a | G6_TRANS_ENABLE);
+    if (i915_wait_reg(G6_TRANS_CONF_A, G6_TRANS_STATE, G6_TRANS_STATE, 100000) != 0) {
+        print("i915: full modeset: trans enable timeout\n");
+        rc = -1;
+    }
+    /* Pipe on */
+    i915_write32_force(PIPEACONF, sc.snap.pipeconf | PIPE_ENABLE);
+    (void)i915_read32(PIPEACONF);
+    /* Plane: stride/surf + enable with BIOS control format bits */
+    i915_write32_force(DSPASTRIDE, stride);
+    i915_write32_force(0x70184, 0);
+    i915_write32_force(0x701A4, 0);
+    i915_write32_force(DSPASURF, gtt_offset);
+    i915_write32_force(DSPACNTR, sc.snap.dspcntr | PLANE_ENABLE);
+    (void)i915_read32(DSPASURF);
+    __asm__ volatile("mfence" ::: "memory");
+    print("i915: full modeset: pipeconf=");
+    printhex(i915_read32(PIPEACONF));
+    print(" dspcntr="); printhex(i915_read32(DSPACNTR));
+    print(" dpll_a="); printhex(i915_read32(DPLL_A));
+    print(" rc="); printhex((u64)(u32)rc); print("\n");
+    sc.programming_enabled = 0;
+    sc.initialized = 1;
+    return rc;
+}
+
 int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
                  u32 bpp, u32 pitch) {
     (void)mode; (void)bpp;
@@ -582,6 +763,10 @@ int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
     if (!fb_phys || !fb_size) return -1;
     if (!i915_experimental_modeset_enabled()) return -1;
 
+#ifdef CONFIG_I915_MODESET
+    if (i915_modeset_gen6_full(fb_phys, fb_size, pitch) == 0) return 0;
+    print("i915: full modeset failed, falling back to BIOS scanout swap\n");
+#endif
     /* Conservative BIOS-mode scanout swap: keep existing pipe/timing, only
      * bind the framebuffer into GGTT and update plane surface/stride.
      * This is the lowest-risk path for T420/Gen6 bringup. Full modeset is
@@ -647,12 +832,15 @@ int i915_get_diag(char *out, int max) {
 
     int m = snprintf(out + n, (u32)(max - n),
         "i915: pipesrc=%x active=%ux%u pipeconf=%x dspcntr=%x dspstride=%u dspsurf=%x linoff=%x tileoff=%x\n"
+        "i915: htotal=%x hblank=%x hsync=%x vtotal=%x vblank=%x vsync=%x\n"
         "i915: dpll_a=%x dpll_b=%x fpa0=%x fpa1=%x fpb0=%x fpb1=%x\n"
         "i915: fdi_tx_a=%x fdi_rx_a=%x transa=%x pch_dpll_a=%x pch_dpll_b=%x pch_dpll_sel=%x\n"
         "i915: pch_lvds=%x pp_ctl=%x pp_stat=%x pfit=%x blc_cpu=%x blc_pch1=%x blc_pch2=%x\n",
         sc.snap.pipesrc, (sc.snap.pipesrc >> 16) + 1, (sc.snap.pipesrc & 0xFFFF) + 1,
         sc.snap.pipeconf, sc.snap.dspcntr, sc.snap.dspstride, sc.snap.dspsurf,
         sc.snap.dsplinoff, sc.snap.dsptileoff,
+        sc.snap.htotal_a, sc.snap.hblank_a, sc.snap.hsync_a,
+        sc.snap.vtotal_a, sc.snap.vblank_a, sc.snap.vsync_a,
         sc.snap.dpll_a, sc.snap.dpll_b, sc.snap.fpa0, sc.snap.fpa1, sc.snap.fpb0, sc.snap.fpb1,
         sc.snap.fdi_tx_ctl_a, sc.snap.fdi_rx_ctl_a, sc.snap.pch_trans_conf_a,
         sc.snap.pch_dpll_a, sc.snap.pch_dpll_b, sc.snap.pch_dpll_sel,

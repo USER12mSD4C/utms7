@@ -25,6 +25,9 @@ u32 i915_find_best_dpll(i915_dpll_limit_t* limit, u32 target, u32 refclk,
 u32 i915_compute_fp(i915_dpll_t* c);
 u32 i915_needs_cb_tune(i915_dpll_t* c, u32 factor);
 u32 i915_compute_dpll_reg(i915_dpll_t* c, u32 is_lvds, u32 use_ssc, u32 factor);
+u32 i915_limits_dual_lvds(i915_dpll_limit_t* l);
+u32 i915_limits_single_lvds(i915_dpll_limit_t* l);
+u32 i915_fp_decode(u32 fp0, u32 dpll_reg, i915_dpll_t* out);
 
 /* C helpers */
 void i915_dpll_limit_lvds_single(i915_dpll_limit_t* l, u32 refclk_is_100m);

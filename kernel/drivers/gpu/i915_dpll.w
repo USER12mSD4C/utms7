@@ -159,6 +159,64 @@ fn i915_needs_cb_tune(WI915Dpll* c, u32 factor) -> u32 {
     return(0);
 }
 
+// Ironlake/SNB dual-channel LVDS limits (Linux intel_dpll.c
+// ilk_limits_dual_lvds). Register values are actual-2 for n/m1/m2.
+fn i915_limits_dual_lvds(WI915Limit* l) -> u32 {
+    l->dot_min = 25000; l->dot_max = 350000;
+    l->vco_min = 1760000; l->vco_max = 3510000;
+    l->n_min = 1; l->n_max = 3;
+    l->m_min = 79; l->m_max = 127;
+    l->m1_min = 12; l->m1_max = 22;
+    l->m2_min = 5; l->m2_max = 9;
+    l->p_min = 14; l->p_max = 56;
+    l->p1_min = 2; l->p1_max = 8;
+    l->p2_slow = 7; l->p2_fast = 7;
+    return(1);
+}
+
+// Ironlake/SNB single-channel LVDS limits (ilk_limits_single_lvds).
+fn i915_limits_single_lvds(WI915Limit* l) -> u32 {
+    l->dot_min = 25000; l->dot_max = 350000;
+    l->vco_min = 1760000; l->vco_max = 3510000;
+    l->n_min = 1; l->n_max = 3;
+    l->m_min = 79; l->m_max = 118;
+    l->m1_min = 12; l->m1_max = 22;
+    l->m2_min = 5; l->m2_max = 9;
+    l->p_min = 28; l->p_max = 112;
+    l->p1_min = 2; l->p1_max = 8;
+    l->p2_slow = 14; l->p2_fast = 14;
+    return(1);
+}
+
+// Decode an FP0 register + DPLL register into divider fields.
+// FP layout: n[23:16], m1[15:8], m2[7:0] (register values, actual-2).
+// P1: one-hot in DPLL bits [21:16] (FPA0_P1) and [5:0] (FPA1_P1);
+// p1 = bit_position + 1 within either field.
+fn i915_fp_decode(u32 fp0, u32 dpll_reg, WI915Dpll* out*o) -> u32 {
+    out->n = (fp0 >> 16) & 255;
+    out->m1 = (fp0 >> 8) & 255;
+    out->m2 = fp0 & 255;
+    u32 p1bits = (dpll_reg >> 16) & 255;
+    u32 p1 = 0;
+    u32 i = 0;
+    while (i < 8) {
+        if ((p1bits & (1 << i)) != 0) { p1 = i + 1; break; }
+        i = i + 1;
+    }
+    if (p1 == 0) {
+        u32 b1 = dpll_reg & 255;
+        i = 0;
+        while (i < 8) {
+            if ((b1 & (1 << i)) != 0) { p1 = i + 1; break; }
+            i = i + 1;
+        }
+    }
+    out->p1 = p1;
+    if ((dpll_reg & G6_DPLLB_LVDS_P2_DIV_7) != 0) { out->p2 = 7; }
+    else { out->p2 = 14; }
+    return(1);
+}
+
 fn i915_compute_dpll_reg(WI915Dpll* c, u32 is_lvds, u32 use_ssc, u32 factor) -> u32 {
     u32 reg = G6_DPLL_VCO_ENABLE;
 
