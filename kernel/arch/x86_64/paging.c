@@ -300,33 +300,43 @@ u64* copy_address_space(u64* src_pml4) {
                 if (pd[k] & PAGE_HUGE) continue;
                 u64* pt = (u64*)(pd[k] & ~0xFFFULL);
                 for (int l = 0; l < 512; l++) {
-                    u64 spte = pt[l];
-                    if ((spte & PAGE_ZRAM) && (spte & PAGE_USER)) {
-                        u64 virt = ((u64)i << 39) | ((u64)j << 30) | ((u64)k << 21) | ((u64)l << 12);
+                    /* pmm_alloc_page() may reclaim parent pages (compress to
+                     * zram) and hand back the very physical page we are
+                     * about to copy from -- memset to zero first. Without
+                     * revalidation the child silently receives a zero page
+                     * (the nondeterministic fork-child #GP corruption).
+                     * Re-read the PTE after allocating; on any change free
+                     * the new page and retry this slot. */
+                    u64 virt = ((u64)i << 39) | ((u64)j << 30) | ((u64)k << 21) | ((u64)l << 12);
+                    for (;;) {
+                        u64 spte = pt[l];
+                        if ((spte & PAGE_ZRAM) && (spte & PAGE_USER)) {
+                            u64 new_phys = (u64)pmm_alloc_page();
+                            if (!new_phys) { free_address_space(dst_pml4); return NULL; }
+                            if (pt[l] != spte) { pmm_free_page((void*)new_phys); continue; }
+                            if (zram_decompress_page(ZRAM_PTE_SLOT(spte), new_phys) != 0) { pmm_free_page((void*)new_phys); continue; }
+                            u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE | nx_bit();
+                            if (spte & PAGE_WRITABLE) flags |= PAGE_WRITABLE;
+                            if (paging_map_for_process(dst_pml4, new_phys, virt, flags) != 0) { pmm_free_page((void*)new_phys); free_address_space(dst_pml4); return NULL; }
+                            break;
+                        }
+                        if (!(spte & PAGE_PRESENT)) break;
+                        u64 old_phys = spte & PTE_ADDR_MASK;
+                        u64 flags = (spte & 0xFFFULL) | (spte & PAGE_ZRAMABLE) | (g_nxe_enabled ? (spte & PAGE_NX) : 0);
+                        if (!(flags & PAGE_USER)) break;
                         u64 new_phys = (u64)pmm_alloc_page();
-                        if (!new_phys) { free_address_space(dst_pml4); return NULL; }
-                        if (zram_decompress_page(ZRAM_PTE_SLOT(spte), new_phys) != 0) { pmm_free_page((void*)new_phys); continue; }
-                        u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE | nx_bit();
-                        if (spte & PAGE_WRITABLE) flags |= PAGE_WRITABLE;
-                        if (paging_map_for_process(dst_pml4, new_phys, virt, flags) != 0) { pmm_free_page((void*)new_phys); free_address_space(dst_pml4); return NULL; }
-                        continue;
-                    }
-                    if (!(spte & PAGE_PRESENT)) continue;
-                    u64 old_phys = spte & PTE_ADDR_MASK;
-                    u64 flags = (spte & 0xFFFULL) | (spte & PAGE_ZRAMABLE) | (g_nxe_enabled ? (spte & PAGE_NX) : 0);
-                    if (!(flags & PAGE_USER)) continue;
-                    u64 virt = ((u64)i << 39) | ((u64)j << 30) |
-                               ((u64)k << 21) | ((u64)l << 12);
-                    u64 new_phys = (u64)pmm_alloc_page();
-                    if (!new_phys) {
-                        free_address_space(dst_pml4);
-                        return NULL;
-                    }
-                    memcpy((void*)new_phys, (void*)old_phys, 4096);
-                    if (paging_map_for_process(dst_pml4, new_phys, virt, flags) != 0) {
-                        pmm_free_page((void*)new_phys);
-                        free_address_space(dst_pml4);
-                        return NULL;
+                        if (!new_phys) {
+                            free_address_space(dst_pml4);
+                            return NULL;
+                        }
+                        if (pt[l] != spte) { pmm_free_page((void*)new_phys); continue; }
+                        memcpy((void*)new_phys, (void*)old_phys, 4096);
+                        if (paging_map_for_process(dst_pml4, new_phys, virt, flags) != 0) {
+                            pmm_free_page((void*)new_phys);
+                            free_address_space(dst_pml4);
+                            return NULL;
+                        }
+                        break;
                     }
                 }
             }

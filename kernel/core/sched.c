@@ -718,7 +718,7 @@ void sched_tick(void) {
 /* Address-space reference counting.  clone_vm threads share their
  * parent's cr3, so the space may only be freed when the last task
  * using it exits.  Spaces without an entry are unshared. */
-#define CR3_REF_MAX 64
+#define CR3_REF_MAX 256
 static struct { u64 cr3; int refs; } cr3_ref_tab[CR3_REF_MAX];
 
 static u64 cr3_ref_overflow = 0;
