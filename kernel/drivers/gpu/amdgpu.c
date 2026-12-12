@@ -116,6 +116,7 @@ static const char *amdgpu_asic_name(u32 kind) {
     if (kind == 10) return "Polaris10";
     if (kind == 11) return "Polaris11";
     if (kind == 12) return "Polaris12";
+    if (kind == 20) return "VegaAPU";
     return "unknown";
 }
 

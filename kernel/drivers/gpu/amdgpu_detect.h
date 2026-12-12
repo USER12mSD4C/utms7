@@ -8,6 +8,7 @@ u64 amdgpu_is_polaris10(u64 did);
 u64 amdgpu_is_polaris11(u64 did);
 u64 amdgpu_is_polaris12(u64 did);
 u64 amdgpu_is_rx570(u64 did);
+u64 amdgpu_is_vega_apu(u64 did);
 u64 amdgpu_is_supported(u64 vendor, u64 did);
 u64 amdgpu_mmio_bar(u64 did);
 u64 amdgpu_fb_bar(u64 did);

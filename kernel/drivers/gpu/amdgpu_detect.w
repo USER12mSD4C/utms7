@@ -51,9 +51,22 @@ fn amdgpu_is_rx570(u64 did) -> u64 {
     return(0);
 }
 
+// Vega iGPU APUs (GFX9): Renoir/Lucienne/Picasso Raven Ridge family.
+// 0x15D8 Renoir (Vega 7), 0x1638 Lucienne (Vega 7), 0x1636 Renoir,
+// 0x15DD Picasso/Raven2 (Vega 8/11). UMA: BAR0 is the shared-memory FB
+// aperture, BAR5 carries the register MMIO window.
+fn amdgpu_is_vega_apu(u64 did) -> u64 {
+    if (did == 0x15D8) { return(1); }
+    if (did == 0x1638) { return(1); }
+    if (did == 0x1636) { return(1); }
+    if (did == 0x15DD) { return(1); }
+    return(0);
+}
+
 fn amdgpu_is_supported(u64 vendor, u64 did) -> u64 {
     if (vendor != 0x1002) { return(0); }
     if (amdgpu_is_polaris10(did) == 1) { return(1); }
+    if (amdgpu_is_vega_apu(did) == 1) { return(1); }
     return(0);
 }
 
@@ -63,6 +76,7 @@ fn amdgpu_mmio_bar(u64 did) -> u64 {
     if (amdgpu_is_polaris10(did) == 1) { return(5); }
     if (amdgpu_is_polaris11(did) == 1) { return(5); }
     if (amdgpu_is_polaris12(did) == 1) { return(5); }
+    if (amdgpu_is_vega_apu(did) == 1) { return(5); }
     return(2);
 }
 
@@ -95,6 +109,7 @@ fn amdgpu_asic_kind(u64 did) -> u64 {
     if (amdgpu_is_polaris10(did) == 1) { return(10); }
     if (amdgpu_is_polaris11(did) == 1) { return(11); }
     if (amdgpu_is_polaris12(did) == 1) { return(12); }
+    if (amdgpu_is_vega_apu(did) == 1) { return(20); }
     return(0);
 }
 
