@@ -621,7 +621,7 @@ static long sys_write(trap_frame_t* frame, long fd, long buf, long count, long a
     (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
 
-    if (!p || fd < 0 || fd >= MAX_FDS) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS) return -9; /* EBADF */
     if (count < 0) return -22; /* EINVAL */
     /* Zero-length transfers succeed without touching the buffer (Linux
      * semantics); the file branch below would kmalloc(0) and fail. */
@@ -632,9 +632,9 @@ static long sys_write(trap_frame_t* frame, long fd, long buf, long count, long a
             while (left>0){ long chunk=left<255?left:255; if(copy_from_user(temp,(void*)((char*)buf+offset),chunk)!=0) return -14; for(long i=0;i<chunk;i++) print_char(temp[i]); offset+=chunk; left-=chunk; }
             return count;
         }
-        return -1;
+        return -9; /* EBADF */
     }
-    if (!is_user_pointer((void*)buf)) return -1;
+    if (!is_user_pointer((void*)buf)) return -14; /* EFAULT */
     if (p->fds[fd].type == 7) {
         int pi = (int)(unsigned long)p->fds[fd].data.vnode - 1; if(pi<0||pi>=MAX_PIPES) return -1;
         kpipe_t* pp=&kpipes[pi]; u64 put=0;
@@ -748,7 +748,7 @@ static int signal_interruptible(process_t *p) {
 static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= MAX_FDS) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS) return -9; /* EBADF */
     if (count < 0) return -22; /* EINVAL */
     if (count == 0) return (p->fds[fd].used || fd == 1 || fd == 2) ? 0 : -9; /* EBADF */
     if (!p->fds[fd].used) {
@@ -757,9 +757,9 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
             while (left>0){ long chunk=left<255?left:255; if(copy_from_user(temp,(void*)((char*)buf+offset),chunk)!=0) return -14; for(long i=0;i<chunk;i++) print_char(temp[i]); offset+=chunk; left-=chunk; }
             return count;
         }
-        return -1;
+        return -9; /* EBADF */
     }
-    if (!is_user_pointer((void*)buf)) return -1;
+    if (!is_user_pointer((void*)buf)) return -14; /* EFAULT */
     if (p->fds[fd].type == 6) {
         int pi = (int)(unsigned long)p->fds[fd].data.vnode - 1; if(pi<0||pi>=MAX_PIPES) return -1;
         kpipe_t* pp=&kpipes[pi]; u64 got=0; u8* out=(u8*)buf;
@@ -977,7 +977,7 @@ void kpipe_release_fd(fd_entry_t* e) {
 static long sys_close(trap_frame_t* frame, long fd, long a2, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -9; /* EBADF */
     if (p->fds[fd].type == 6 || p->fds[fd].type == 7) {
         int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if(pi>=0&&pi<MAX_PIPES){ if(p->fds[fd].type==6 && kpipes[pi].readers>0) kpipes[pi].readers--; if(p->fds[fd].type==7 && kpipes[pi].writers>0) kpipes[pi].writers--; if(kpipes[pi].readers==0 && kpipes[pi].writers==0) memset(&kpipes[pi],0,sizeof(kpipes[pi])); }
         p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0;
@@ -1741,14 +1741,15 @@ static long sys_kill(trap_frame_t* frame, long pid, long sig, long a3, long a4, 
 static long sys_lseek(trap_frame_t* frame, long fd, long offset, long whence, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used || p->fds[fd].type != 0) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -9; /* EBADF */
+    if (p->fds[fd].type != 0) return -29; /* ESPIPE: not seekable */
     vfs_node_t* node = p->fds[fd].data.vnode;
-    if (!node) return -1;
+    if (!node) return -9;
     switch (whence) {
         case 0: p->fds[fd].pos = offset; break;
         case 1: p->fds[fd].pos += offset; break;
         case 2: p->fds[fd].pos = node->size + offset; break;
-        default: return -1;
+        default: return -22; /* EINVAL */
     }
     return p->fds[fd].pos;
 }
@@ -2427,7 +2428,7 @@ static long sys_gettime(trap_frame_t* frame, long clk, long tp, long a3, long a4
 static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
-    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -1;
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used) return -9; /* EBADF */
     if (request == 0x5421) { /* FIONBIO */ return 0; }
 
     if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) {
@@ -2459,13 +2460,13 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
             if (request == 0x802C542A) { /* TCGETS2 */
                 memset(t2, 0, 44);
                 u[0]=pp->term.c_iflag; u[1]=pp->term.c_oflag; u[2]=pp->term.c_cflag; u[3]=pp->term.c_lflag;
-                t2[16]=0; memcpy(t2+17, pp->term.c_cc, 19);
+                memcpy(t2+16, pp->term.c_cc, 19); t2[35]=0; /* c_cc@16..34, c_line@35 */
                 u[9]=15; u[10]=15;
                 if (copy_to_user((void*)arg, t2, 44) != 0) return -14;
             } else {
                 if (copy_from_user(t2, (void*)arg, 44) != 0) return -14;
                 pp->term.c_iflag=u[0]; pp->term.c_oflag=u[1]; pp->term.c_cflag=u[2]; pp->term.c_lflag=u[3];
-                memcpy(pp->term.c_cc, t2+17, 19);
+                memcpy(pp->term.c_cc, t2+16, 19);
             }
             return 0;
         }
@@ -2513,9 +2514,9 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
             if (!is_user_pointer((void*)arg)) return -14;
             /* struct termios2: 4+4+4+4+1+19 = 44 bytes approx; zero it and fill basics */
             u8 t2[44]; memset(t2,0,44);
-            /* c_iflag,c_oflag,c_cflag,c_lflag at 0,4,8,12; c_line at 16; c_cc at 17; speeds at 36,40 */
+            /* termios2: flags@0..15, c_cc@16..34, c_line@35, speeds@36,40 */
             u32 *u=(u32*)t2; u[0]=global_termios.c_iflag; u[1]=global_termios.c_oflag; u[2]=global_termios.c_cflag; u[3]=global_termios.c_lflag;
-            t2[16]=0; memcpy(t2+17, global_termios.c_cc, 19);
+            memcpy(t2+16, global_termios.c_cc, 19); t2[35]=0; /* c_cc@16..34, c_line@35 */
             u32 speed=15; u[9]=speed; u[10]=speed; /* c_ispeed,c_ospeed */
             if (copy_to_user((void*)arg, t2, 44) != 0) return -14;
             return 0;
@@ -2524,7 +2525,7 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
             if (!is_user_pointer((void*)arg)) return -14;
             u8 t2[44]; if (copy_from_user(t2,(void*)arg,44)!=0) return -14;
             u32 *u=(u32*)t2; global_termios.c_iflag=u[0]; global_termios.c_oflag=u[1]; global_termios.c_cflag=u[2]; global_termios.c_lflag=u[3];
-            memcpy(global_termios.c_cc, t2+17, 19);
+            memcpy(global_termios.c_cc, t2+16, 19);
             return 0;
         }
         return 0;
