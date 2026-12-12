@@ -36,3 +36,6 @@ int paging_zram_fault(u64* pml4, u64 fault_addr);
 u64 paging_count_user_pages(u64* pml4);
 
 #endif
+
+u64 kcr3_enter(void);
+void kcr3_exit(u64 old_cr3);

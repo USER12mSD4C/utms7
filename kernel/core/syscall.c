@@ -1253,7 +1253,7 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
         }
         u64 old_cr3; __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
         if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(p->cr3) : "memory");
-        memset((void*)(virt + i * 4096), 0, 4096);
+        { u64 kold = kcr3_enter(); memset((void*)phys, 0, 4096); kcr3_exit(kold); }
         if (!(flags & MAP_ANONYMOUS) && fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].data.vnode) {
             vfs_node_t* vn = p->fds[fd].data.vnode;
             u64 foff = (u64)offset + i * 4096;
@@ -2661,11 +2661,11 @@ static long sys_clone(trap_frame_t* frame, long flags, long child_stack, long pa
                 if (f & 0x00200000) child->clear_child_tid = (int*)child_tidptr;
                 if ((f & 0x01000000) && child_tidptr) {
                     u64 ca = paging_virt_to_phys_for((u64*)child->cr3, (u64)child_tidptr);
-                    if (ca) *(int*)ca = (int)r;
+                    if (ca) { u64 old = kcr3_enter(); *(int*)ca = (int)r; kcr3_exit(old); }
                 }
                 if ((f & 0x00100000) && parent_tidptr && parent) {
                     u64 pa = paging_virt_to_phys_for((u64*)parent->cr3, (u64)parent_tidptr);
-                    if (pa) *(int*)pa = (int)r;
+                    if (pa) { u64 old = kcr3_enter(); *(int*)pa = (int)r; kcr3_exit(old); }
                 }
                 if (f & 0x00080000) child->fs_base = (u64)tls;
             }

@@ -58,7 +58,15 @@ int elf_get_interp(u8 *data, u32 size, char *out, u32 outsz) {
     return -1;
 }
 
+static u64 elf_load_at_locked(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias, void* out_tls_ptr);
 u64 elf_load_at(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias, void* out_tls_ptr) {
+    extern u64 kcr3_enter(void); extern void kcr3_exit(u64 old_cr3);
+    u64 old = kcr3_enter();
+    u64 r = elf_load_at_locked(data, size, pml4, out_max_vaddr, load_bias, out_tls_ptr);
+    kcr3_exit(old);
+    return r;
+}
+static u64 elf_load_at_locked(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, u64 load_bias, void* out_tls_ptr) {
     elf_tls_info_t* out_tls = (elf_tls_info_t*)out_tls_ptr;
     if (out_tls) { out_tls->present = 0; out_tls->vaddr = 0; out_tls->filesz = 0; out_tls->memsz = 0; out_tls->align = 1; }
     elf64_hdr_t *hdr = (elf64_hdr_t*)data;

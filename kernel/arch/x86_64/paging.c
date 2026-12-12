@@ -17,6 +17,43 @@ static u64 pool_end = PAGE_TABLE_POOL_ADDR + PAGE_TABLE_POOL_SIZE * 4096;
 int g_nxe_enabled = 0;
 static inline u64 nx_bit(void) { return g_nxe_enabled ? PAGE_NX : 0; }
 
+/* Physical frames are dereferenced as VA==phys throughout the kernel
+ * (page-table walks, copy memcpy, zram decompress targets). That identity
+ * only holds under the kernel CR3 (0x1000): user address spaces split the
+ * identity huge entries (ld.so at VA 0x20000000, main image, heap), so a
+ * phys-as-VA access under a user CR3 silently hits a different frame.
+ * Run all phys-touching walks/copies under the kernel CR3. Nested-safe:
+ * saves and restores the actual CR3. */
+static u64 kcr3_saved_flags = 0;
+static int kcr3_depth = 0;
+static u64 kcr3_saved_cr3 = 0;
+u64 kcr3_enter(void) {
+    /* cli for the whole wrapped region: a preemption mid-region would
+     * resume us under the process CR3 (sched_do_switch loads next->cr3),
+     * silently re-breaking the phys==VA assumption. Flags/CR3 are saved
+     * in statics (single CPU) so pushfq never unbalances the stack. */
+    u64 flags;
+    __asm__ volatile("pushfq; pop %0" : "=r"(flags));
+    __asm__ volatile("cli");
+    if (kcr3_depth == 0) {
+        kcr3_saved_flags = flags;
+        __asm__ volatile("mov %%cr3, %0" : "=r"(kcr3_saved_cr3));
+        if (kcr3_saved_cr3 != (u64)PML4_ADDR) {
+            __asm__ volatile("mov %0, %%cr3" : : "r"((u64)PML4_ADDR) : "memory");
+        }
+    }
+    kcr3_depth++;
+    return kcr3_saved_cr3;
+}
+void kcr3_exit(u64 old_cr3) {
+    (void)old_cr3;
+    if (--kcr3_depth == 0) {
+        __asm__ volatile("mov %0, %%cr3" : : "r"(kcr3_saved_cr3) : "memory");
+        __asm__ volatile("push %0; popfq" :: "r"(kcr3_saved_flags) : "memory");
+    }
+}
+
+
 extern u64 drm_fb_phys(void);
 extern u64 drm_fb_size(void);
 extern int zram_enabled(void);
@@ -75,10 +112,14 @@ int paging_init(void) {
     }
     pd[0] = (u64)pt | PAGE_PRESENT | PAGE_WRITABLE;
     __asm__ volatile ("mov %0, %%cr3" : : "r"(pml4));
+    /* NOTE: CR0.WP stays clear: several kernel paths write read-only user
+     * mappings via VA (sys_mmap prefill) and rely on supervisor override.
+     * The phys-as-VA hazard is fixed by running phys accesses under the
+     * kernel CR3 (kcr3_enter) instead. */
     return 0;
 }
 
-int paging_map(u64 phys_addr, u64 virt_addr, u64 flags) {
+static int paging_map_locked(u64 phys_addr, u64 virt_addr, u64 flags) {
     u64 pml4_idx = (virt_addr >> 39) & 0x1FF;
     u64 pdpt_idx = (virt_addr >> 30) & 0x1FF;
     u64 pd_idx    = (virt_addr >> 21) & 0x1FF;
@@ -126,7 +167,14 @@ int paging_map(u64 phys_addr, u64 virt_addr, u64 flags) {
     return 0;
 }
 
-int paging_map_for_process(u64* pml4_ptr, u64 phys, u64 virt, u64 flags) {
+int paging_map(u64 phys_addr, u64 virt_addr, u64 flags) {
+    u64 old = kcr3_enter();
+    int r = paging_map_locked(phys_addr, virt_addr, flags);
+    kcr3_exit(old);
+    return r;
+}
+
+static int paging_map_for_process_locked(u64* pml4_ptr, u64 phys, u64 virt, u64 flags) {
     if (!g_nxe_enabled) flags &= ~PAGE_NX;
     u64 pml4_idx = (virt >> 39) & 0x1FF;
     u64 pdpt_idx = (virt >> 30) & 0x1FF;
@@ -198,7 +246,7 @@ void mmio_register(u64 base, u64 len) {
     mmio_count++;
 }
 
-u64* create_address_space(void) {
+static u64* create_address_space_locked(void) {
     u64* new_pml4 = (u64*)pmm_alloc_page();
     if (!new_pml4) return NULL;
     u64* kernel_pml4 = (u64*)PML4_ADDR;
@@ -286,7 +334,7 @@ u64* create_address_space(void) {
     return new_pml4;
 }
 
-u64* copy_address_space(u64* src_pml4) {
+static u64* copy_address_space_locked(u64* src_pml4) {
     u64* dst_pml4 = create_address_space();
     if (!dst_pml4) return NULL;
     for (int i = 0; i < 256; i++) {
@@ -373,7 +421,7 @@ u64 paging_count_user_pages(u64* pml4_ptr) {
     return count;
 }
 
-void free_address_space(u64* pml4_ptr) {
+static void free_address_space_locked(u64* pml4_ptr) {
     if (!pml4_ptr || pml4_ptr == (u64*)PML4_ADDR) return;
     for (int i = 0; i < 256; i++) {
         if (!(pml4_ptr[i] & PAGE_PRESENT)) continue;
@@ -419,7 +467,7 @@ static inline int zram_pt_can_reclaim(u64 pte) {
 extern void zram_stat_inc_fault(void);
 extern void zram_stat_inc_reclaim(void);
 
-int paging_zram_fault(u64* pml4_ptr, u64 fault_addr) {
+static int paging_zram_fault_locked(u64* pml4_ptr, u64 fault_addr) {
     if (!pml4_ptr || !zram_enabled()) return -1;
     u64 virt = fault_addr & ~0xFFFULL;
     u64 pml4_idx = (virt >> 39) & 0x1FF;
@@ -456,7 +504,7 @@ int paging_zram_fault(u64* pml4_ptr, u64 fault_addr) {
     return 0;
 }
 
-int paging_zram_reclaim_process(u64* pml4_ptr, u64 max_pages) {
+static int paging_zram_reclaim_process_locked(u64* pml4_ptr, u64 max_pages) {
     if (!pml4_ptr || !zram_enabled() || max_pages == 0) return 0;
     u64 reclaimed = 0;
     if (!(pml4_ptr[0] & PAGE_PRESENT)) return 0;
@@ -508,7 +556,7 @@ static void paging_release_pte(u64 pte) {
     }
 }
 
-u64 paging_virt_to_phys_for(u64* pml4_ptr, u64 virt_addr) {
+static u64 paging_virt_to_phys_for_locked(u64* pml4_ptr, u64 virt_addr) {
     u64 pml4_idx = (virt_addr >> 39) & 0x1FF;
     u64 pdpt_idx = (virt_addr >> 30) & 0x1FF;
     u64 pd_idx   = (virt_addr >> 21) & 0x1FF;
@@ -524,7 +572,58 @@ u64 paging_virt_to_phys_for(u64* pml4_ptr, u64 virt_addr) {
     return (pt[pt_idx] & PTE_ADDR_MASK) | (virt_addr & 0xFFFULL);
 }
 
+
+static int paging_unmap_for_process_locked(u64* pml4_ptr, u64 virt_addr);
+/* Public wrappers: run phys-touching walks under kernel CR3. */
+int paging_map_for_process(u64* pml4_ptr, u64 phys, u64 virt, u64 flags) {
+    u64 old = kcr3_enter();
+    int r = paging_map_for_process_locked(pml4_ptr, phys, virt, flags);
+    kcr3_exit(old);
+    return r;
+}
+u64* create_address_space(void) {
+    u64 old = kcr3_enter();
+    u64* r = create_address_space_locked();
+    kcr3_exit(old);
+    return r;
+}
+u64* copy_address_space(u64* src_pml4) {
+    u64 old = kcr3_enter();
+    u64* r = copy_address_space_locked(src_pml4);
+    kcr3_exit(old);
+    return r;
+}
+void free_address_space(u64* pml4_ptr) {
+    u64 old = kcr3_enter();
+    free_address_space_locked(pml4_ptr);
+    kcr3_exit(old);
+}
+int paging_zram_fault(u64* pml4_ptr, u64 fault_addr) {
+    u64 old = kcr3_enter();
+    int r = paging_zram_fault_locked(pml4_ptr, fault_addr);
+    kcr3_exit(old);
+    return r;
+}
+int paging_zram_reclaim_process(u64* pml4_ptr, u64 max_pages) {
+    u64 old = kcr3_enter();
+    int r = paging_zram_reclaim_process_locked(pml4_ptr, max_pages);
+    kcr3_exit(old);
+    return r;
+}
+u64 paging_virt_to_phys_for(u64* pml4_ptr, u64 virt_addr) {
+    u64 old = kcr3_enter();
+    u64 r = paging_virt_to_phys_for_locked(pml4_ptr, virt_addr);
+    kcr3_exit(old);
+    return r;
+}
 int paging_unmap_for_process(u64* pml4_ptr, u64 virt_addr) {
+    u64 old = kcr3_enter();
+    int r = paging_unmap_for_process_locked(pml4_ptr, virt_addr);
+    kcr3_exit(old);
+    return r;
+}
+
+static int paging_unmap_for_process_locked(u64* pml4_ptr, u64 virt_addr) {
     u64 pml4_idx = (virt_addr >> 39) & 0x1FF;
     u64 pdpt_idx = (virt_addr >> 30) & 0x1FF;
     u64 pd_idx    = (virt_addr >> 21) & 0x1FF;

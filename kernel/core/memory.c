@@ -210,7 +210,9 @@ void pmm_init_region(u64 base, u64 size) {
     }
 
 static int pmm_reclaiming = 0;
-void* pmm_alloc_page(void) {
+extern u64 kcr3_enter(void);
+extern void kcr3_exit(u64 old_cr3);
+static void* pmm_alloc_page_locked(void) {
     if (!pmm_bitmap) return NULL;
     for (int pass = 0; pass < 4; pass++) {
         u64 flags = mem_lock();
@@ -251,6 +253,15 @@ void* pmm_alloc_page(void) {
         if (!reclaimed) break;
     }
     return NULL;
+}
+
+void* pmm_alloc_page(void) {
+    /* memset of the fresh page and reclaim's phys accesses must run
+     * under the kernel CR3 identity mapping (see kcr3_enter). */
+    u64 old = kcr3_enter();
+    void* p = pmm_alloc_page_locked();
+    kcr3_exit(old);
+    return p;
 }
 
 /* Is addr a page the PMM owns?  Guards reclaim walks against bogus PTEs. */

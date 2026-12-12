@@ -19,7 +19,15 @@ static int raw_probe(const u8* data, u32 size) {
     (void)data;
     return size > 0;
 }
+static u64 raw_load_locked(u8* data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls);
 static u64 raw_load(u8* data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls) {
+    extern u64 kcr3_enter(void); extern void kcr3_exit(u64 old_cr3);
+    u64 old = kcr3_enter();
+    u64 r = raw_load_locked(data, size, pml4, out_max_vaddr, out_tls);
+    kcr3_exit(old);
+    return r;
+}
+static u64 raw_load_locked(u8* data, u32 size, u64* pml4, u64* out_max_vaddr, void* out_tls) {
     (void)out_tls;
     u64 pages = (size + 4095) / 4096;
     if (pages == 0) return 0;

@@ -101,6 +101,8 @@ fn ws_slot_alloc(u64* S) -> u32 {
     for (u32 i = 1; i < WS_SLOTS; i++) {
         if (ws_get(S, i, WS_STATE) == WS_PROC_UNUSED) {
             ws_put(S, i, WS_STATE, WS_PROC_READY);
+            ws_put(S, i, WS_PID, 0);
+            ws_put(S, i, WS_CR3, 0);
             return(i);
         }
     }
