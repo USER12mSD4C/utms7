@@ -217,6 +217,14 @@ fn i915_fp_decode(u32 fp0, u32 dpll_reg, WI915Dpll* out*o) -> u32 {
     return(1);
 }
 
+// Decode FP0+DPLL into dividers and compute the resulting dot clock for a
+// candidate reference clock. Used to identify the BIOS refclk (96000 SSC /
+// 120000 DREFCLK / 100000) by matching htotal*vtotal*refresh.
+fn i915_dot_for_refclk(u32 fp0, u32 dpll_reg, u32 refclk, WI915Dpll* out*o) -> u32 {
+    i915_fp_decode(fp0, dpll_reg, out*adr);
+    return(i915_calc_params(out*adr, refclk));
+}
+
 fn i915_compute_dpll_reg(WI915Dpll* c, u32 is_lvds, u32 use_ssc, u32 factor) -> u32 {
     u32 reg = G6_DPLL_VCO_ENABLE;
 

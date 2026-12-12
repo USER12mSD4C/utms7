@@ -669,11 +669,52 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
     /* FDI off */
     i915_write32_force(G6_FDI_TX_CTL_A, i915_read32(G6_FDI_TX_CTL_A) & ~G6_FDI_TX_ENABLE);
     i915_write32_force(G6_FDI_RX_CTL_A, i915_read32(G6_FDI_RX_CTL_A) & ~G6_FDI_RX_ENABLE);
-    /* DPLL off, then reprogram FP + DPLL from snapshot */
+    /* DPLL off. Program computed PLL dividers when the Wand planner finds
+     * a close match to the BIOS dot clock (refclk identified by best fit
+     * to htotal*vtotal*60); otherwise fall back to snapshot-verbatim. */
     i915_write32_force(DPLL_A, i915_read32(DPLL_A) & ~DPLL_VCO_ENABLE);
-    i915_write32_force(0x6040, sc.snap.fpa0); /* FPA0 */
-    i915_write32_force(0x6044, sc.snap.fpa1); /* FPA1 */
-    i915_write32_force(DPLL_A, sc.snap.dpll_a | DPLL_VCO_ENABLE);
+    {
+        u32 fp0_w = sc.snap.fpa0, fp1_w = sc.snap.fpa1;
+        u32 dpll_w = sc.snap.dpll_a | DPLL_VCO_ENABLE;
+        u32 htotal = (sc.snap.htotal_a >> 16) + 1;
+        u32 vtotal = (sc.snap.vtotal_a >> 16) + 1;
+        u32 dot_guess = htotal * vtotal * 60;
+        static const u32 refclks[3] = { 96000, 120000, 100000 };
+        u32 best_ref = 0, best_dot = 0, best_err = 0xFFFFFFFFu;
+        for (int ri = 0; ri < 3; ri++) {
+            i915_dpll_t cand;
+            u32 d = i915_dot_for_refclk(sc.snap.fpa0, sc.snap.dpll_a, refclks[ri], &cand);
+            u32 e = d > dot_guess ? d - dot_guess : dot_guess - d;
+            if (e < best_err) { best_err = e; best_ref = refclks[ri]; best_dot = d; }
+        }
+        if (best_ref && best_dot) {
+            i915_dpll_limit_t lim;
+            i915_limits_dual_lvds(&lim);
+            i915_dpll_t best;
+            if (i915_find_best_dpll(&lim, best_dot, best_ref, 7, &best) != 0) {
+                u32 derr = best.dot > best_dot ? best.dot - best_dot : best_dot - best.dot;
+                u32 use_ssc = ((sc.snap.dpll_a >> 13) & 3) == 3 ? 1 : 0;
+                if (derr <= best_dot / 200) {
+                    u32 fp = i915_compute_fp(&best);
+                    if (i915_needs_cb_tune(&best, 20)) fp |= (3u << 22);
+                    fp0_w = fp;
+                    fp1_w = fp;
+                    dpll_w = i915_compute_dpll_reg(&best, 1, use_ssc, 20);
+                    print("i915: full modeset: computed PLL ref=");
+                    printhex(best_ref);
+                    print(" dot="); printhex(best.dot);
+                    print(" bios_dot="); printhex(best_dot);
+                    print(" fp="); printhex(fp);
+                    print("\n");
+                } else {
+                    print("i915: full modeset: computed dot mismatch, using snapshot PLL\n");
+                }
+            }
+        }
+        i915_write32_force(0x6040, fp0_w); /* FPA0 */
+        i915_write32_force(0x6044, fp1_w); /* FPA1 */
+        i915_write32_force(DPLL_A, dpll_w);
+    }
     if (i915_wait_reg(DPLL_A, G6_DPLL_LOCKED, G6_DPLL_LOCKED, 100000) != 0) {
         print("i915: full modeset: DPLL not locked (continuing)\n");
         rc = -1;
