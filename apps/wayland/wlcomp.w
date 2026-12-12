@@ -93,6 +93,22 @@ i32[16] surf_y;
 u32[16] surf_pend;   // buffer attached since last commit, awaiting release
 u32 surf_n = 0;
 
+// input state (evdev -> wl_pointer/wl_keyboard)
+i32 evfd = -1;
+u32 ptr_obj = 0;
+u32 kbd_obj = 0;
+u32 ptr_ver = 0;
+u32 ptr_focus = 0;
+u32 kbd_focus = 0;
+i32 cur_x = 512;
+i32 cur_y = 384;
+i32 acc_dx = 0;
+i32 acc_dy = 0;
+u8[512] key_down;
+u8[3] btn_downl;
+u8[768] evbuf;
+u8[16] pfds;
+
 // deferred wl_surface.frame callbacks: fired on next commit of the surface
 u32[32] frame_cb;
 u32[32] frame_surf;
@@ -518,6 +534,11 @@ fn reset_client_state() -> u32 {
     surf_n = 0;
     frame_n = 0;
     bound_n = 0;
+    ptr_obj = 0; kbd_obj = 0; ptr_focus = 0; kbd_focus = 0;
+    acc_dx = 0; acc_dy = 0;
+    u32 ki = 0;
+    while (ki < 512) { key_down[ki] = 0; ki = ki + 1; }
+    btn_downl[0] = 0; btn_downl[1] = 0; btn_downl[2] = 0;
     rx_len = 0;
     last_fd = 0;
     o_n = 0;
@@ -580,6 +601,256 @@ fn blit_surface(u32 sid) -> u32 {
     }
     loghex("blit bytes=", total);
     loghex("fb px0=", ld32(dst, 0));
+    return(0);
+}
+
+fn ld16(u8* b, u32 off) -> u32 {
+    return(((u32)b[off]) | ((u32)b[off + 1] << 8));
+}
+
+fn now_ms() -> u32 {
+    i64 r = syscall(228, 1, (u64)tsbuf, 0, 0, 0, 0); // clock_gettime(MONOTONIC)
+    if (r == 0) { return(ld32(tsbuf, 0) * 1000 + ld32(tsbuf, 8) / 1000000); }
+    return(0);
+}
+
+fn surf_at(i32 x, i32 y) -> u32 {
+    i32 i = (i32)surf_n - 1;
+    while (i >= 0) {
+        u32 bid = surf_buf[i];
+        if (bid != 0) {
+            u32 bi1 = find_buf(bid);
+            if (bi1 != 0) {
+                u32 bi = bi1 - 1;
+                if (x >= surf_x[i] && x < surf_x[i] + (i32)buf_w[bi] &&
+                    y >= surf_y[i] && y < surf_y[i] + (i32)buf_h[bi]) {
+                    return(surf_id[i]);
+                }
+            }
+        }
+        i = i - 1;
+    }
+    return(0);
+}
+
+fn send_ptr_frame() -> u32 {
+    if (ptr_obj != 0 && ptr_ver >= 5) {
+        u32 off = msg_start(txb, ptr_obj);
+        return(send_event(ptr_obj, 5, off));
+    }
+    return(0);
+}
+
+fn ptr_enter_leave(u32 surf) -> u32 {
+    if (ptr_obj == 0) { return(0); }
+    if (surf == ptr_focus) { return(0); }
+    if (ptr_focus != 0) {
+        u32 off = msg_start(txb, ptr_obj);
+        off = put_u32(txb, off, serial); serial = serial + 1;
+        off = put_u32(txb, off, ptr_focus);
+        send_event(ptr_obj, 1, off); // leave
+    }
+    ptr_focus = surf;
+    if (ptr_focus != 0) {
+        u32 si1 = find_surf(ptr_focus);
+        i32 lx = cur_x;
+        i32 ly = cur_y;
+        if (si1 != 0) { lx = cur_x - surf_x[si1 - 1]; ly = cur_y - surf_y[si1 - 1]; }
+        u32 off = msg_start(txb, ptr_obj);
+        off = put_u32(txb, off, serial); serial = serial + 1;
+        off = put_u32(txb, off, ptr_focus);
+        off = put_u32(txb, off, (u32)(lx << 8));
+        off = put_u32(txb, off, (u32)(ly << 8));
+        send_event(ptr_obj, 0, off); // enter
+    }
+    return(send_ptr_frame());
+}
+
+fn flush_motion() -> u32 {
+    if (acc_dx == 0 && acc_dy == 0) { return(0); }
+    cur_x = cur_x + acc_dx;
+    cur_y = cur_y + acc_dy;
+    acc_dx = 0; acc_dy = 0;
+    if (cur_x < 0) { cur_x = 0; }
+    if (cur_y < 0) { cur_y = 0; }
+    if (cur_x >= (i32)fb_w) { cur_x = (i32)fb_w - 1; }
+    if (cur_y >= (i32)fb_h) { cur_y = (i32)fb_h - 1; }
+    u32 sf = surf_at(cur_x, cur_y);
+    if (sf != ptr_focus) { return(ptr_enter_leave(sf)); }
+    if (ptr_obj != 0 && ptr_focus != 0) {
+        u32 si1 = find_surf(ptr_focus);
+        if (si1 != 0) {
+            u32 off = msg_start(txb, ptr_obj);
+            off = put_u32(txb, off, now_ms());
+            off = put_u32(txb, off, (u32)((cur_x - surf_x[si1 - 1]) << 8));
+            off = put_u32(txb, off, (u32)((cur_y - surf_y[si1 - 1]) << 8));
+            send_event(ptr_obj, 2, off); // motion
+            return(send_ptr_frame());
+        }
+    }
+    return(0);
+}
+
+fn kbd_set_focus(u32 surf) -> u32 {
+    if (kbd_obj == 0 || surf == kbd_focus) { return(0); }
+    if (kbd_focus != 0) {
+        u32 off = msg_start(txb, kbd_obj);
+        off = put_u32(txb, off, serial); serial = serial + 1;
+        off = put_u32(txb, off, kbd_focus);
+        send_event(kbd_obj, 2, off); // leave
+    }
+    kbd_focus = surf;
+    if (kbd_focus != 0) {
+        u32 off = msg_start(txb, kbd_obj);
+        off = put_u32(txb, off, serial); serial = serial + 1;
+        off = put_u32(txb, off, kbd_focus);
+        off = put_u32(txb, off, 0); // empty keys array
+        send_event(kbd_obj, 1, off); // enter
+    }
+    return(0);
+}
+
+fn handle_evdev(u32 type, u32 code, u32 value) -> u32 {
+    i32 v = (i32)value;
+    if (type == 2) { // EV_REL
+        if (code == 0) { acc_dx = acc_dx + v; }
+        else if (code == 1) { acc_dy = acc_dy + v; }
+        return(0);
+    }
+    if (type == 0) { return(flush_motion()); } // EV_SYN
+    if (type != 1) { return(0); } // EV_KEY only below
+    if (code >= 272 && code <= 274) { // BTN_LEFT/RIGHT/MIDDLE
+        flush_motion();
+        u32 idx = code - 272;
+        u32 pressed = 1;
+        if (v == 0) { pressed = 0; }
+        if ((u32)btn_downl[idx] == pressed) { return(0); }
+        btn_downl[idx] = (u8)pressed;
+        if (pressed != 0 && ptr_focus != 0) { kbd_set_focus(ptr_focus); }
+        if (ptr_obj != 0 && ptr_focus != 0) {
+            u32 si1 = find_surf(ptr_focus);
+            if (si1 != 0) {
+                u32 off = msg_start(txb, ptr_obj);
+                off = put_u32(txb, off, serial); serial = serial + 1;
+                off = put_u32(txb, off, now_ms());
+                off = put_u32(txb, off, code);
+                off = put_u32(txb, off, pressed);
+                send_event(ptr_obj, 3, off); // button
+                send_ptr_frame();
+            }
+        }
+        return(0);
+    }
+    if (code < 512) {
+        // transition-only: kernel repeats + absolute resends are filtered
+        u32 pressed = 0;
+        if (v == 1) { pressed = 1; }
+        else if (v != 0) { return(0); } // autorepeat: clients synthesize
+        if ((u32)key_down[code] == pressed) { return(0); }
+        key_down[code] = (u8)pressed;
+        if (kbd_obj != 0) {
+            u32 off = msg_start(txb, kbd_obj);
+            off = put_u32(txb, off, serial); serial = serial + 1;
+            off = put_u32(txb, off, now_ms());
+            off = put_u32(txb, off, code + 8);
+            off = put_u32(txb, off, pressed);
+            send_event(kbd_obj, 3, off); // key
+        }
+    }
+    return(0);
+}
+
+fn drain_evdev() -> u32 {
+    if (evfd < 0) { return(0); }
+    u32 total = 0;
+    while (1) {
+        i64 n = read(evfd, evbuf, 768);
+        if (n < 24) { break; }
+        u32 count = (u32)n / 24;
+        u32 i = 0;
+        while (i < count) {
+            u32 base = i * 24;
+            handle_evdev(ld16(evbuf, base + 16), ld16(evbuf, base + 18), ld32(evbuf, base + 20));
+            i = i + 1;
+        }
+        total = total + (u32)n;
+        if (n < 768) { break; }
+    }
+    return(total);
+}
+
+fn km_write_all(i32 fd, u8* s) -> u32 {
+    u32 n = 0;
+    while (s[n] != 0) { n = n + 1; }
+    u32 sent = 0;
+    while (sent < n) {
+        i64 r = write(fd, (u8*)((u64)s + (u64)sent), (u64)(n - sent));
+        if (r <= 0) { break; }
+        sent = sent + (u32)r;
+    }
+    return(sent);
+}
+
+fn send_keymap_ev(u32 kbd) -> u32 {
+    i32 kfd = (i32)syscall(319, (u64)"wlcomp-keymap", 0, 0, 0, 0, 0); // memfd_create
+    if (kfd < 0) { return(0); }
+    u32 total = 0;
+    i32 src = (i32)syscall(2, (u64)"/xorg/lib/wl-keymap.txt", 0, 0, 0, 0, 0); // open
+    if (src >= 0) {
+        while (1) {
+            i64 n = read(src, tmp, 4096);
+            if (n <= 0) { break; }
+            u32 sent = 0;
+            while (sent < (u32)n) {
+                i64 w = write(kfd, (u8*)((u64)tmp + (u64)sent), (u64)((u32)n - sent));
+                if (w <= 0) { break; }
+                sent = sent + (u32)w;
+            }
+            total = total + sent;
+            if (sent < (u32)n) { break; }
+        }
+        close(src);
+    } else {
+        // Fallback tiny map (full us map is staged as a file).
+        total = total + km_write_all(kfd, (u8*)"xkb_keymap {\n");
+        total = total + km_write_all(kfd, (u8*)"xkb_keycodes { minimum = 8; maximum = 255;\n");
+        total = total + km_write_all(kfd, (u8*)" <ESC> = 9; <BKSP> = 22; <TAB> = 23; <RTRN> = 36; <LCTL> = 37; <LFSH> = 50; <SPCE> = 65; <LALT> = 64; <RTSH> = 62; };\n");
+        u8[2] qv;
+        qv[0] = 34; qv[1] = 0;
+        total = total + km_write_all(kfd, (u8*)"xkb_types { type ");
+        total = total + km_write_all(kfd, qv);
+        total = total + km_write_all(kfd, (u8*)"ONE_LEVEL");
+        total = total + km_write_all(kfd, qv);
+        total = total + km_write_all(kfd, (u8*)" { modifiers = none; map[None] = Level1; level_name[Level1] = ");
+        total = total + km_write_all(kfd, qv);
+        total = total + km_write_all(kfd, (u8*)"Any");
+        total = total + km_write_all(kfd, qv);
+        total = total + km_write_all(kfd, (u8*)"; }; };\n");
+        total = total + km_write_all(kfd, (u8*)"xkb_compat {};\n");
+        total = total + km_write_all(kfd, (u8*)"xkb_symbols { key <ESC> { [ Escape ] }; key <BKSP> { [ BackSpace ] }; key <TAB> { [ Tab ] }; key <RTRN> { [ Return ] }; key <SPCE> { [ space ] }; key <LFSH> { [ Shift_L ] }; key <RTSH> { [ Shift_R ] }; key <LCTL> { [ Control_L ] }; key <LALT> { [ Alt_L ] }; };\n");
+        total = total + km_write_all(kfd, (u8*)"};\n");
+    }
+    if (total == 0) { close(kfd); return(0); }
+    u32 off = msg_start(txb, kbd);
+    off = put_u32(txb, off, 1); // format: xkb_v1
+    off = put_u32(txb, off, total);
+    msg_finish(txb, off, 0); // wl_keyboard.keymap (fd rides SCM_RIGHTS)
+    st64(iov, 0, (u64)txb);
+    st64(iov, 8, (u64)off);
+    st64(mh, 0, 0);
+    st64(mh, 8, 0);
+    st64(mh, 16, (u64)iov);
+    st64(mh, 24, 1);
+    st64(mh, 32, (u64)ctl);
+    st64(mh, 40, 64);
+    st64(mh, 48, 0);
+    st64(ctl, 0, 20); // cmsg_len (u64 @0)
+    put_u32(ctl, 8, 1); // cmsg_level = SOL_SOCKET
+    put_u32(ctl, 12, 1); // cmsg_type = SCM_RIGHTS
+    put_u32(ctl, 16, (u32)kfd);
+    syscall(46, (u64)cfd, (u64)mh, 0, 0, 0, 0); // sendmsg
+    close(kfd);
+    loghex("keymap size=", total);
     return(0);
 }
 
@@ -727,6 +998,7 @@ fn dispatch(u8* m, u32 off, u32 size) -> u32 {
                 if (si1 != 0) { surf_pend[si1 - 1] = 0; }
             }
             serve_frames(obj, 1);
+            if (kbd_focus == 0) { kbd_focus = obj; }
         }
     } else if (ifc == IF_BUFFER) {
         if (op == 0) { // destroy: free the slot so the table cannot fill up
@@ -735,19 +1007,26 @@ fn dispatch(u8* m, u32 off, u32 size) -> u32 {
             del_obj(obj);
         }
     } else if (ifc == IF_SEAT) {
-        if (op == 0) { // get_pointer: object only, no input source is wired yet
-            add_obj(ld32(m, off + 8), IF_POINTER);
+        if (op == 0) { // get_pointer
+            ptr_obj = ld32(m, off + 8);
+            ptr_ver = bound_ver_of(obj);
+            add_obj(ptr_obj, IF_POINTER);
+            ptr_focus = 0;
+            ptr_enter_leave(surf_at(cur_x, cur_y));
         } else if (op == 1) { // get_keyboard
-            add_obj(ld32(m, off + 8), IF_KEYBOARD);
+            kbd_obj = ld32(m, off + 8);
+            add_obj(kbd_obj, IF_KEYBOARD);
+            send_keymap_ev(kbd_obj);
+            if (kbd_focus != 0) { u32 f = kbd_focus; kbd_focus = 0; kbd_set_focus(f); }
         } else if (op == 2) { // get_touch
             add_obj(ld32(m, off + 8), IF_TOUCH);
         } else if (op == 3) { // release
             del_obj(obj);
         }
     } else if (ifc == IF_POINTER) {
-        if (op == 1) { del_obj(obj); } // release; op 0 set_cursor ignored
+        if (op == 1) { del_obj(obj); ptr_obj = 0; ptr_focus = 0; } // release; op 0 set_cursor ignored
     } else if (ifc == IF_KEYBOARD) {
-        if (op == 0) { del_obj(obj); } // release
+        if (op == 0) { del_obj(obj); kbd_obj = 0; } // release
     } else if (ifc == IF_TOUCH) {
         if (op == 1) { del_obj(obj); } // release
     } else if (ifc == IF_OUTPUT) {
@@ -874,15 +1153,44 @@ export fn main(i32 argc, u64 argv) -> i32 {
         write(1, "wlcomp: no fb0, protocol only\n", 30);
     }
 
+    ///evdev input source (best effort; protocol-only without it)
+    evfd = (i32)syscall(2, (u64)"/dev/input/event0", 0, 0, 0, 0, 0);
+    if (evfd >= 0) { write(1, "wlcomp: evdev open\n", 19); }
+    else { write(1, "wlcomp: no evdev, input disabled\n", 33); }
+
     while (1) {
         cfd = (i32)syscall(ACCEPT, (u64)sfd, 0, 0, 0, 0, 0);
         if (cfd < 0) { write(1, "wlcomp: accept failed\n", 22); return(3); }
         write(1, "WLCOMP CLIENT\n", 14);
 
         while (1) {
-            i64 n = recv_client();
-            if (n <= 0) { break; }
-            process_rx();
+            // poll client + evdev so input flows between client messages
+            put_u32(pfds, 0, (u32)cfd);
+            st16(pfds, 4, 1); // POLLIN
+            st16(pfds, 6, 0);
+            u32 nfds = 1;
+            if (evfd >= 0) {
+                put_u32(pfds, 8, (u32)evfd);
+                st16(pfds, 12, 1);
+                st16(pfds, 14, 0);
+                nfds = 2;
+            }
+            i64 pr = syscall(7, (u64)pfds, (u64)nfds, 10, 0, 0, 0); // poll, 10ms
+            u32 got_ev = 0;
+            if (pr > 0 && (ld16(pfds, 6) & 1) != 0) {
+                i64 n = recv_client();
+                if (n <= 0) { break; }
+                process_rx();
+            }
+            if (evfd >= 0 && pr > 0 && nfds > 1 && (ld16(pfds, 14) & 1) != 0) {
+                got_ev = drain_evdev();
+            }
+            if (pr <= 0 && got_ev == 0) {
+                // idle tick (evdev poll is level-ready on our devfs nodes,
+                // so also drain opportunistically then nap briefly)
+                got_ev = drain_evdev();
+                if (got_ev == 0 && pr <= 0) { syscall(1020, 2, 0, 0, 0, 0, 0); } // sleep_ms(2)
+            }
         }
         write(1, "WLCOMP DONE\n", 12);
         reset_client_state();

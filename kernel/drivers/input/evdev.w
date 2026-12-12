@@ -19,6 +19,7 @@ extern fn mem_store_u8(u64 addr, u8 val) -> u64;
 u8[6144] ev_ring;
 u32 ev_head;
 u32 ev_tail;
+u64 ev_seq;
 u64[20] ev_ops;
 u8[8] ev_name;
 
@@ -34,40 +35,52 @@ fn init_ops(u64 ops, u64 name, u64 read, u64 write) -> u64 {
 
 export fn evdev_push_event(u16 type, u16 code, i32 value) -> u64 {
     u32 head = ev_head;
-    u32 tail = ev_tail;
-    u32 next = (head + 1) % EVDEV_BUF;
-    if (next == tail) { return(0); }
     u64 base = (u64)ev_ring + (u64)head * EVDEV_EVENT_SIZE;
     mem_store_u64(base, 0);
     mem_store_u64(base + 8, 0);
     mem_store_u16(base + 16, type);
     mem_store_u16(base + 18, code);
     mem_store_i32(base + 20, value);
-    ev_head = next;
+    ev_head = (head + 1) % EVDEV_BUF;
+    ev_tail = ev_head;
+    ev_seq = ev_seq + 1;
     return(0);
 }
 
-fn evdev_read_events(u64 out_buf, u64 size) -> i64 {
-    u32 head = ev_head;
-    u32 tail = ev_tail;
-    u64 bytes = 0;
-    while (bytes + EVDEV_EVENT_SIZE <= size) {
-        if (tail == head) { break; }
-        u64 src = (u64)ev_ring + (u64)tail * EVDEV_EVENT_SIZE;
-        u64 dst = out_buf + bytes;
-        for (u64 i = 0; i < EVDEV_EVENT_SIZE; i++) {
-            mem_store_u8(dst + i, mem_load_u8(src + i));
-        }
-        tail = (tail + 1) % EVDEV_BUF;
-        bytes = bytes + EVDEV_EVENT_SIZE;
+// Per-fd cursor: `off` is the fd's byte position (sys_read advances it by
+// the returned byte count), so cursor = off / 24 is this reader's absolute
+// event index. Multiple concurrent readers (xinputd for Xorg, wlcomp for
+// Wayland) each see the full stream instead of stealing each other's
+// events from one shared tail.
+fn evdev_read_events(u64 out_buf, u64 size, u64 off) -> i64 {
+    u64 cursor = off / EVDEV_EVENT_SIZE;
+    u64 avail = 0;
+    if (ev_seq > cursor) { avail = ev_seq - cursor; }
+    if (avail > EVDEV_BUF - 1) {
+        // reader lagged behind the ring: skip the overwritten prefix
+        cursor = ev_seq - (EVDEV_BUF - 1);
+        avail = EVDEV_BUF - 1;
     }
-    ev_tail = tail;
+    u64 want = size / EVDEV_EVENT_SIZE;
+    if (avail > want) { avail = want; }
+    u64 bytes = 0;
+    u64 i = 0;
+    while (i < avail) {
+        u64 slot = (cursor + i) % EVDEV_BUF;
+        u64 src = (u64)ev_ring + slot * EVDEV_EVENT_SIZE;
+        u64 dst = out_buf + bytes;
+        for (u64 k = 0; k < EVDEV_EVENT_SIZE; k++) {
+            mem_store_u8(dst + k, mem_load_u8(src + k));
+        }
+        bytes = bytes + EVDEV_EVENT_SIZE;
+        i = i + 1;
+    }
     return((i64)bytes);
 }
 
 export fn evdev_read_op(u64 n, u64 buf, u64 size, u64 off) -> i32 {
-    n = n; off = off;
-    return((i32)evdev_read_events(buf, size));
+    n = n;
+    return((i32)evdev_read_events(buf, size, off));
 }
 
 export fn evdev_write_op(u64 n, u64 buf, u64 size, u64 off) -> i32 {
