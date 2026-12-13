@@ -113,6 +113,16 @@ fn amdgpu_asic_kind(u64 did) -> u64 {
     return(0);
 }
 
+// VRAM size decode from CONFIG_MEMSIZE (Linux gmc_v8_0.c): value is MB;
+// if upper 16 bits are garbage and low 16 are nonzero, keep low 16 only.
+fn amdgpu_vram_size_mb(u64 config_memsize_reg) -> u64 {
+    u64 tmp = config_memsize_reg;
+    if ((tmp & 0xFFFF0000) != 0) {
+        if ((tmp & 0xFFFF) != 0) { tmp = tmp & 0xFFFF; }
+    }
+    return(tmp);
+}
+
 // DCE11 primary-plane scanout planner (BIOS-config preserved swap).
 // GPU VA semantics from Linux 7.2.1 gmc_v8_0.c:
 //   dGPU (RX570): vram_base_offset = 0  -> gpu_va = fb_phys - BAR0_phys

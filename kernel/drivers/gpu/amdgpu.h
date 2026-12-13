@@ -84,6 +84,7 @@ typedef struct amdgpu_device {
     u32 grbm_status2;
     u32 mc_arb_ramcfg;
     u32 config_memsize_mb;
+    u64 vram_size;
     u32 mc_seq_misc0;
     u32 mc_vm_fb_location;
     u32 mc_vm_fb_offset;
