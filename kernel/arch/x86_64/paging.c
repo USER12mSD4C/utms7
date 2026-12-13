@@ -117,6 +117,23 @@ int paging_init(void) {
         pt[i] = phys | flags;
     }
     pd[0] = (u64)pt | PAGE_PRESENT | PAGE_WRITABLE;
+    /* Extend the kernel-CR3 identity map with 2 MiB huge pages up to
+     * 4 GiB so PMM frames above 1 GiB are reachable phys-as-VA under
+     * kcr3_enter (user spaces rebuild PML4[0] privately and never see
+     * PDPT[1..3], so their <1 GiB VA design is unchanged). */
+    {
+        u64* pdpt = (u64*)PDPT_ADDR;
+        for (u64 gb = 1; gb < 4; gb++) {
+            if (pdpt[gb] & PAGE_PRESENT) continue;
+            u64* npd = (u64*)alloc_page_table();
+            if (!npd) break;
+            for (int i = 0; i < 512; i++) {
+                u64 phys = (gb << 30) + ((u64)i << 21);
+                npd[i] = phys | PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE | nx_bit();
+            }
+            pdpt[gb] = (u64)npd | PAGE_PRESENT | PAGE_WRITABLE;
+        }
+    }
     __asm__ volatile ("mov %0, %%cr3" : : "r"(pml4));
     /* NOTE: CR0.WP stays clear: several kernel paths write read-only user
      * mappings via VA (sys_mmap prefill) and rely on supervisor override.

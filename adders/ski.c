@@ -70,7 +70,18 @@ static void add_avail_region(u64 s, u64 e) {
              * workloads do not live in constant reclaim. */
             u64 psz = (avail / 4) * 3;
 
-            if (psz > 512 * 1024 * 1024) psz = 512 * 1024 * 1024;
+            /* Keep at least 256 MiB of the sub-1GiB range for the heap
+             * (heap pointers are dereferenced on user CR3s whose
+             * identity map ends at 1 GiB); PMM may extend to 4 GiB. */
+            {
+                const u64 heap_floor = 0x40000000ULL;
+                const u64 heap_keep = 256 * 1024 * 1024ULL;
+                u64 below1g = (e < heap_floor ? e : heap_floor);
+                if (below1g > base + heap_keep) {
+                    u64 maxpsz = (below1g - heap_keep) - base;
+                    if (psz > maxpsz) psz = maxpsz;
+                }
+            }
 
             psz &= ~4095ULL;
 
@@ -80,6 +91,7 @@ static void add_avail_region(u64 s, u64 e) {
                 if (g_mod_hi > g_mod_lo) pmm_reserve_range(g_mod_lo, g_mod_hi - g_mod_lo);
                 print("[mem] reserved modules "); printhex(g_mod_lo); print("-"); printhex(g_mod_hi); print("\n");
 
+                print("[mem] PMM "); printhex(psz); print(" bytes at "); printhex(base); print("\n");
                 s = base + psz;
 
                 if (s >= e) return;
@@ -87,11 +99,16 @@ static void add_avail_region(u64 s, u64 e) {
         }
     }
 
-    if (!mem_found) {
-        memory_init(s, e - s);
-        mem_found = 1;
-    } else {
-        memory_add_region(s, e - s);
+    {
+        const u64 heap_limit = 0x40000000ULL;
+        u64 he = e < heap_limit ? e : heap_limit;
+        if (he <= s) return;
+        if (!mem_found) {
+            memory_init(s, he - s);
+            mem_found = 1;
+        } else {
+            memory_add_region(s, he - s);
+        }
     }
 }
 
@@ -111,7 +128,11 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
         tag = (multiboot2_tag_t*)((u8*)tag + ((tag->size + 7) & ~7));
     }
 
-    const u64 low_limit = 0x40000000;
+    /* RAM up to 4 GiB is usable by the PMM (kernel identity map is
+     * extended to 4 GiB in paging_init); the heap still adds only
+     * sub-1GiB ranges (see add_avail_region). Above-4GiB regions are
+     * handled in a later pass. */
+    const u64 low_limit = 0x100000000ULL;
     mem_found = 0;
     pmm_done = 0;
     g_mod_lo = mod_lo; g_mod_hi = mod_hi;

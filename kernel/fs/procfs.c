@@ -45,9 +45,9 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
             break;
         }
         case PROC_MEMINFO: {
-            u64 total = memory_used() + memory_free();
+            u64 total = memory_used() + memory_free() + pmm_total_bytes();
             u64 used = memory_used();
-            u64 free_mem = memory_free();
+            u64 free_mem = memory_free() + pmm_free_bytes();
             len = snprintf(tmp, sizeof(tmp),
                 "MemTotal: %lu kB\nMemFree: %lu kB\nMemUsed: %lu kB\n",
                 (unsigned long)(total / 1024),

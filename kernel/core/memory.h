@@ -22,10 +22,14 @@ void kfree(void* ptr);
 u64 memory_used(void);
 u64 memory_free(void);
 u64 memory_total(void);
+u64 pmm_total_bytes(void);
+u64 pmm_free_bytes(void);
 void pmm_reserve_range(u64 base, u64 size);
 void pmm_init_region(u64 base, u64 size);
 void* pmm_alloc_page(void);
 void pmm_free_page(void* ptr);
+void* pmm_alloc_pages(u32 n);
+void pmm_free_pages(void* ptr, u32 n);
 void* kmalloc_aligned(u64 size, u32 alignment);
 void kfree_aligned(void* ptr);
 #endif

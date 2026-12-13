@@ -239,6 +239,16 @@ void pmm_init_region(u64 base, u64 size) {
     pmm_reserve_range((u64)drm_scratch, 1920ULL * 1200ULL * 4ULL);
     }
 
+u64 pmm_total_bytes(void) { return pmm_total * PMM_PAGE_SIZE; }
+u64 pmm_free_bytes(void) {
+    if (!pmm_bitmap) return 0;
+    u64 n = 0;
+    for (u64 i = 0; i < pmm_total; i++) {
+        if (!(pmm_bitmap[i / 8] & (u8)(1 << (i % 8)))) n++;
+    }
+    return n * PMM_PAGE_SIZE;
+}
+
 static int pmm_reclaiming = 0;
 extern u64 kcr3_enter(void);
 extern void kcr3_exit(u64 old_cr3);
@@ -283,6 +293,64 @@ static void* pmm_alloc_page_locked(void) {
         if (!reclaimed) break;
     }
     return NULL;
+}
+
+/* Contiguous run allocation for kernel stacks (9 pages: 1 guard +
+ * 8 usable). Single bitmap scan; one OOM-kill retry like the
+ * single-page path. Returned pointer is identity-mapped VA. */
+static void* pmm_alloc_pages_locked(u32 n) {
+    if (!pmm_bitmap || n == 0) return NULL;
+    for (int pass = 0; pass < 2; pass++) {
+        u64 flags = mem_lock();
+        void* p = NULL;
+        for (u64 start = 0; start + n <= pmm_total; start++) {
+            u64 idx0 = (pmm_cursor + start) % pmm_total;
+            int ok = 1;
+            for (u32 k = 0; k < n; k++) {
+                u64 idx = idx0 + k;
+                if (idx >= pmm_total) { ok = 0; break; }
+                if (pmm_bitmap[idx / 8] & (u8)(1 << (idx % 8))) { ok = 0; break; }
+            }
+            if (!ok) continue;
+            for (u32 k = 0; k < n; k++) {
+                u64 idx = idx0 + k;
+                pmm_bitmap[idx / 8] |= (u8)(1 << (idx % 8));
+            }
+            pmm_cursor = (idx0 + n) % pmm_total;
+            p = (void*)(pmm_base + idx0 * PMM_PAGE_SIZE);
+            break;
+        }
+        mem_unlock(flags);
+        if (p) { memset(p, 0, (u64)n * PMM_PAGE_SIZE); return p; }
+        if (pmm_reclaiming) break;
+        pmm_reclaiming = 1;
+        extern int sched_oom_kill(void);
+        int reclaimed = sched_oom_kill();
+        pmm_reclaiming = 0;
+        if (!reclaimed) break;
+    }
+    return NULL;
+}
+
+void* pmm_alloc_pages(u32 n) {
+    u64 old = kcr3_enter();
+    void* p = pmm_alloc_pages_locked(n);
+    kcr3_exit(old);
+    return p;
+}
+
+void pmm_free_pages(void* ptr, u32 n) {
+    if (!pmm_bitmap || !ptr || n == 0) return;
+    u64 flags = mem_lock();
+    u64 addr = (u64)ptr;
+    if (addr >= pmm_base) {
+        u64 idx0 = (addr - pmm_base) / PMM_PAGE_SIZE;
+        for (u32 k = 0; k < n && idx0 + k < pmm_total; k++) {
+            u64 idx = idx0 + k;
+            pmm_bitmap[idx / 8] &= (u8)~(1 << (idx % 8));
+        }
+    }
+    mem_unlock(flags);
 }
 
 void* pmm_alloc_page(void) {
