@@ -62,6 +62,37 @@ extern u64 binfmt_load(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr, void* 
 extern int paging_map_for_process(u64* pml4, u64 phys_addr, u64 virt_addr, u64 flags);
 
 static process_t processes[MAX_PROCESSES] __attribute__((aligned(16)));
+
+/* Kernel stacks live in PMM pages (8 usable + 1 guard below, stacks
+ * grow down into the guard), NOT in the kmalloc heap: heap kstack
+ * blocks were the recurring victims of adjacent-block header
+ * stomps. Stack pages stay below 1 GiB because rsp is dereferenced
+ * on user CR3s (identity ends at 1 GiB there). Falls back to heap
+ * allocation if no contiguous PMM run exists. */
+#define KSTACK_GUARD_MAGIC 0x47554152445F4B53ULL /* GUARD_KS */
+static u64 sched_kstack_alloc(void) {
+    void* p = pmm_alloc_pages_under(0x40000000ULL, 9);
+    if (p) {
+        volatile u64* g = (volatile u64*)p;
+        g[0] = KSTACK_GUARD_MAGIC;
+        g[511] = KSTACK_GUARD_MAGIC;
+        return (u64)p + 4096;
+    }
+    return sched_kstack_alloc();
+}
+static void sched_kstack_free(u64 ks) {
+    if (!ks) return;
+    volatile u64* g = (volatile u64*)(ks - 4096);
+    if (g[0] == KSTACK_GUARD_MAGIC || g[511] == KSTACK_GUARD_MAGIC) {
+        if (g[0] != KSTACK_GUARD_MAGIC || g[511] != KSTACK_GUARD_MAGIC) {
+            print("[kstack guard BAD ks="); printhex(ks);
+            print(" lo="); printhex(g[0]); print(" hi="); printhex(g[511]); print("]\n");
+        }
+        pmm_free_pages((void*)(ks - 4096), 9);
+    } else {
+        kfree((void*)ks);
+    }
+}
 process_t *current = NULL;
 
 /* C-owned state block interpreted exclusively by sched_core.w. */
@@ -414,7 +445,7 @@ int sched_init(void) {
     idle->ticks_left = TIME_SLICE_MS / (1000 / PIT_TARGET_HZ) + 1000;
     idle->cr3 = (u64)0x1000;
 
-    idle->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
+    idle->kstack = sched_kstack_alloc();
     if (!idle->kstack) {
         return -1;
     }
@@ -498,7 +529,7 @@ int sched_create_kthread(const char* name, void (*entry)(void*), void* arg) {
     p->cr3 = current ? current->cr3 : (u64)0x1000;
     cr3_ref_inc(p->cr3); /* kernel thread shares the creator's address space */
 
-    p->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
+    p->kstack = sched_kstack_alloc();
     if (!p->kstack) {
         sched_cr3_drop(p->cr3);
         p->state = PROC_UNUSED;
@@ -776,7 +807,7 @@ int sched_waitpid(int pid, int *status, int options) {
             sync_from(slot);
             __asm__ volatile ("sti");
 
-            if (kstack) kfree((void*)kstack);
+            if (kstack) sched_kstack_free(kstack);
             sched_cr3_drop(cr3);
             return (int)pid;
         }
@@ -846,7 +877,7 @@ int sched_oom_kill(void) {
         u64 kstack = 0, cr3 = 0;
         ws_oom_reap(sched_state, slot, &kstack, &cr3);
         sync_from(slot);
-        if (kstack) kfree((void*)kstack);
+        if (kstack) sched_kstack_free(kstack);
         if (cr3) sched_cr3_drop(cr3);
         print("OOM: killed pid "); printnum(vpid); print(" ("); print(victim);
         print(") pages="); printnum(oom_scores[slot]); print("\n");
@@ -984,7 +1015,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
 
     child->fs_base = parent->fs_base;
 
-    child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
+    child->kstack = sched_kstack_alloc();
     if (!child->kstack) {
         sched_cr3_drop(child->cr3);
         child->state = PROC_UNUSED;
@@ -1214,7 +1245,7 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
 
     p->user_rsp = rsp;
 
-    p->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
+    p->kstack = sched_kstack_alloc();
     print("  [create] kstack="); printhex(p->kstack); print("\n");
     if (!p->kstack) {
         sched_cr3_drop((u64)pml4);
@@ -1448,7 +1479,7 @@ int sched_fork(void *frame_ptr) {
     memcpy(child->sig_flags, parent->sig_flags, sizeof(parent->sig_flags));
     child->sig_restorer = parent->sig_restorer;
 
-    child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
+    child->kstack = sched_kstack_alloc();
     if (!child->kstack) {
         extern u64 memory_free(void), memory_used(void), memory_total(void);
         extern void print(const char*); extern void printhex(u64);
@@ -1629,7 +1660,7 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
         child->clear_child_tid = (int*)child_tidptr;
     }
 
-    child->kstack = (u64)kmalloc(KERNEL_STACK_SIZE);
+    child->kstack = sched_kstack_alloc();
     if (!child->kstack) {
         if (child->cr3 != (u64)0x1000) sched_cr3_drop(child->cr3);
         child->state = PROC_UNUSED;

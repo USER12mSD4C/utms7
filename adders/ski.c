@@ -53,6 +53,7 @@ u64 g_mod_lo = 0, g_mod_hi = 0;
  * on user CR3s whose identity map ends at 1 GiB. PMM frames above
  * 4 GiB are only ever touched under the kernel CR3 (kcr3_enter),
  * whose identity map paging_identity_extend() raises to 64 GiB. */
+static u64 heap_excl_lo = 0, heap_excl_hi = 0;
 static void add_avail_region(u64 s, u64 e) {
     if (e <= s) return;
     const u64 pt_lo = 0x1800000ULL;
@@ -60,6 +61,11 @@ static void add_avail_region(u64 s, u64 e) {
     if (s < pt_hi && e > pt_lo) {
         if (s < pt_lo) add_avail_region(s, pt_lo < e ? pt_lo : e);
         if (e > pt_hi) add_avail_region(pt_hi > s ? pt_hi : s, e);
+        return;
+    }
+    if (heap_excl_hi > heap_excl_lo && s < heap_excl_hi && e > heap_excl_lo) {
+        if (s < heap_excl_lo) add_avail_region(s, heap_excl_lo < e ? heap_excl_lo : e);
+        if (e > heap_excl_hi) add_avail_region(heap_excl_hi > s ? heap_excl_hi : s, e);
         return;
     }
     const u64 heap_limit = 0x40000000ULL;
@@ -94,7 +100,7 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
     }
 
     /* Collect available ranges (clamped to 64 GiB, split around the
-     * loaded modules), then pick the largest one for the PMM. */
+     * loaded modules); the PMM spans all of them. */
     const u64 phys_cap = 64ULL << 30;
     mem_found = 0;
     pmm_done = 0;
@@ -142,46 +148,19 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
      * bitmap (placed at the PMM region base) is touched. */
     paging_identity_extend(phys_top);
 
-    int pmm_idx = -1;
-    u64 pmm_best = 0;
-    for (int i = 0; i < nrng; i++) {
-        u64 sz = mem_rng_e[i] - mem_rng_s[i];
-        if (sz >= 16 * 1024 * 1024ULL && sz > pmm_best) {
-            pmm_best = sz;
-            pmm_idx = i;
-        }
-    }
-
-    u64 pmm_heap_s = 0;
-    if (pmm_idx >= 0) {
-        u64 base = (mem_rng_s[pmm_idx] + 4095) & ~4095ULL;
-        u64 avail = mem_rng_e[pmm_idx] - base;
-        u64 psz = (avail / 4) * 3;
-        /* If the PMM region starts below 1 GiB, keep >=256 MiB of the
-         * sub-1GiB span for the heap. */
-        const u64 heap_floor = 0x40000000ULL;
-        const u64 heap_keep = 256 * 1024 * 1024ULL;
-        u64 below1g = mem_rng_e[pmm_idx] < heap_floor ? mem_rng_e[pmm_idx] : heap_floor;
-        if (base < heap_floor && below1g > base + heap_keep) {
-            u64 maxpsz = (below1g - heap_keep) - base;
-            if (psz > maxpsz) psz = maxpsz;
-        }
-        psz &= ~4095ULL;
-        if (psz >= 4 * 1024 * 1024ULL) {
-            pmm_init_region(base, psz);
-            pmm_done = 1;
-            print("[mem] PMM "); printhex(psz); print(" bytes at "); printhex(base); print("\n");
-            if (g_mod_hi > g_mod_lo) pmm_reserve_range(g_mod_lo, g_mod_hi - g_mod_lo);
-            pmm_heap_s = base + psz;
-        }
+    /* PMM spans every collected range (bitmap indexed from phys 0);
+     * heap then takes sub-1GiB remainders outside the bitmap. */
+    pmm_init_ranges(mem_rng_s, mem_rng_e, nrng, phys_top);
+    pmm_done = 1;
+    {
+        u64 blo = 0, bhi = 0;
+        pmm_bitmap_range(&blo, &bhi);
+        heap_excl_lo = blo; heap_excl_hi = bhi;
+        if (bhi > blo) { print("[mem] PMM bitmap "); printhex(blo); print("-"); printhex(bhi); print("\n"); }
     }
 
     for (int i = 0; i < nrng; i++) {
-        if (i == pmm_idx && pmm_done) {
-            add_avail_region(pmm_heap_s, mem_rng_e[i]);
-        } else {
-            add_avail_region(mem_rng_s[i], mem_rng_e[i]);
-        }
+        add_avail_region(mem_rng_s[i], mem_rng_e[i]);
     }
     if (!mem_found) {
         print("[memory:FAIL] no available memory\n");

@@ -78,6 +78,31 @@ void memory_add_region(u64 base, u64 size) {
     }
 }
 
+/* Allocation registry (ring): survives header stomps so kfree can
+ * still attribute a corrupted block to its allocating call site. */
+static u64 reg_ptr[1024];
+static u64 reg_ra[1024];
+static u64 reg_sz[1024];
+static u32 reg_next = 0;
+/* Owner of the block physically preceding `block` (its payload end
+ * + canary reserve lands exactly on this header): the prime suspect
+ * when a header is stomped by an overrun from the previous block. */
+static u64 registry_prev_owner(u64 block) {
+    for (int i = 0; i < 1024; i++) {
+        u32 idx = (reg_next + 1023 - (u32)i) & 1023;
+        if (reg_ptr[idx] && reg_ptr[idx] + sizeof(block_header_t) + reg_sz[idx] == block)
+            return reg_ra[idx];
+    }
+    return 0;
+}
+static u64 registry_lookup(u64 block) {
+    for (int i = 0; i < 1024; i++) {
+        u32 idx = (reg_next + 1023 - (u32)i) & 1023;
+        if (reg_ptr[idx] == block) return reg_ra[idx];
+    }
+    return 0;
+}
+
 void* kmalloc(u64 size) {
     if (!initialized || size == 0) return NULL;
     if (size > total_memory) return NULL;
@@ -119,6 +144,10 @@ void* kmalloc(u64 size) {
             curr->free = 0;
             curr->next = NULL;
             curr->alloc_ra = (u64)__builtin_return_address(0);
+            reg_ptr[reg_next & 1023] = (u64)curr;
+            reg_ra[reg_next & 1023] = curr->alloc_ra;
+            reg_sz[reg_next & 1023] = curr->size;
+            reg_next++;
             *(volatile u64*)((u8*)curr + sizeof(block_header_t) + curr->size - 8) = KCANARY;
             used_memory += curr->size + sizeof(block_header_t);
             result = (void*)((u8*)curr + sizeof(block_header_t));
@@ -135,7 +164,11 @@ void kfree(void* ptr) {
     if (!initialized || !ptr) return;
     u64 flags = mem_lock();
     block_header_t* block = (block_header_t*)((u8*)ptr - sizeof(block_header_t));
-    if (block->magic != KMAGIC) { print("[kfree bad magic ptr="); printhex((u64)ptr); print(" magic="); printhex(block->magic); print(" size="); printhex(block->size); print("]\n"); mem_unlock(flags); return; }
+    if (block->magic != KMAGIC) {
+        static int bn;
+        if (bn < 16) { bn++; print("[kfree bad magic ptr="); printhex((u64)ptr); print(" magic="); printhex(block->magic); print(" size="); printhex(block->size); print(" owner_ra="); printhex(registry_lookup((u64)block)); print(" prev_owner_ra="); printhex(registry_prev_owner((u64)block)); print("]\n"); }
+        mem_unlock(flags); return;
+    }
     if (block->free) {
         mem_unlock(flags);
         return;
@@ -202,30 +235,60 @@ void pmm_reserve_range(u64 base, u64 size) {
     }
 }
 
-void pmm_init_region(u64 base, u64 size) {
-    if (pmm_bitmap) return;
+static u64 pmm_bitmap_lo = 0, pmm_bitmap_hi = 0;
+void pmm_bitmap_range(u64* lo, u64* hi) { *lo = pmm_bitmap_lo; *hi = pmm_bitmap_hi; }
 
-    u64 b = (base + PMM_PAGE_SIZE - 1) & ~(u64)(PMM_PAGE_SIZE - 1);
-    u64 e = (base + size) & ~(u64)(PMM_PAGE_SIZE - 1);
-    if (e <= b) return;
+/* Multi-region PMM: bitmap indexed by phys/4096 from phys 0 (covers
+ * arbitrary RAM sizes / holes), all bits used except pages inside
+ * the available ranges. The bitmap itself lives in the lowest
+ * sub-1GiB range (kernel alloc paths touch it on user CR3s). */
+void pmm_init_ranges(const u64* starts, const u64* ends, int n, u64 phys_top) {
+    if (pmm_bitmap || n <= 0) return;
 
-    u64 pages = (e - b) / PMM_PAGE_SIZE;
+    u64 pages = phys_top / PMM_PAGE_SIZE;
+    if (pages < 16) return;
     u64 bitmap_bytes = (pages + 7) / 8;
     u64 bitmap_pages = (bitmap_bytes + PMM_PAGE_SIZE - 1) / PMM_PAGE_SIZE;
-    if (pages <= bitmap_pages + 1) return;
 
-    pmm_bitmap = (u8*)b;
-    memset(pmm_bitmap, 0, bitmap_pages * PMM_PAGE_SIZE);
-    pmm_base = b + bitmap_pages * PMM_PAGE_SIZE;
-    pmm_total = pages - bitmap_pages;
+    /* Placement: lowest range that fits the bitmap below 1 GiB
+     * (fall back to any range). */
+    u64 bitmap_addr = 0;
+    for (int pass = 0; pass < 2 && !bitmap_addr; pass++) {
+        u64 best = ~0ULL;
+        for (int i = 0; i < n; i++) {
+            u64 b = (starts[i] + PMM_PAGE_SIZE - 1) & ~(u64)(PMM_PAGE_SIZE - 1);
+            u64 e = ends[i] & ~(u64)(PMM_PAGE_SIZE - 1);
+            if (pass == 0 && b >= 0x40000000ULL) continue;
+            if (e > b + bitmap_pages * PMM_PAGE_SIZE && b < best) best = b;
+        }
+        if (best != ~0ULL) bitmap_addr = best;
+    }
+    if (!bitmap_addr) return;
+
+    pmm_bitmap = (u8*)bitmap_addr;
+    memset(pmm_bitmap, 0xFF, bitmap_pages * PMM_PAGE_SIZE);
+    pmm_base = 0;
+    pmm_total = pages;
     pmm_cursor = 0;
+    pmm_bitmap_lo = bitmap_addr;
+    pmm_bitmap_hi = bitmap_addr + bitmap_pages * PMM_PAGE_SIZE;
 
-    /* Reserve low memory, kernel, page-table pool, and common HW areas. */
+    for (int i = 0; i < n; i++) {
+        u64 b = (starts[i] + PMM_PAGE_SIZE - 1) & ~(u64)(PMM_PAGE_SIZE - 1);
+        u64 e = ends[i] & ~(u64)(PMM_PAGE_SIZE - 1);
+        for (u64 addr = b; addr < e; addr += PMM_PAGE_SIZE) {
+            u64 idx = addr / PMM_PAGE_SIZE;
+            if (idx < pmm_total) pmm_bitmap[idx / 8] &= (u8)~(1 << (idx % 8));
+        }
+    }
+
+    /* Reserve low memory, kernel, page-table pool, bitmap, HW areas. */
     extern u64 __bss_end;
     u64 kend = ((u64)&__bss_end + PMM_PAGE_SIZE - 1) & ~(u64)(PMM_PAGE_SIZE - 1);
     pmm_reserve_range(0, 0x100000); /* low 1MB */
     pmm_reserve_range(0x100000, kend - 0x100000); /* kernel */
     pmm_reserve_range(0x1800000, 0x400000); /* page table pool */
+    pmm_reserve_range(bitmap_addr, bitmap_pages * PMM_PAGE_SIZE);
     extern u64 g_mod_lo, g_mod_hi;
     if (g_mod_hi > g_mod_lo) pmm_reserve_range(g_mod_lo, g_mod_hi - g_mod_lo);
 
@@ -237,7 +300,12 @@ void pmm_init_region(u64 base, u64 size) {
     }
     extern u32 drm_scratch[];
     pmm_reserve_range((u64)drm_scratch, 1920ULL * 1200ULL * 4ULL);
-    }
+}
+
+void pmm_init_region(u64 base, u64 size) {
+    u64 e = base + size;
+    pmm_init_ranges(&base, &e, 1, e);
+}
 
 u64 pmm_total_bytes(void) { return pmm_total * PMM_PAGE_SIZE; }
 u64 pmm_free_bytes(void) {
@@ -298,7 +366,7 @@ static void* pmm_alloc_page_locked(void) {
 /* Contiguous run allocation for kernel stacks (9 pages: 1 guard +
  * 8 usable). Single bitmap scan; one OOM-kill retry like the
  * single-page path. Returned pointer is identity-mapped VA. */
-static void* pmm_alloc_pages_locked(u32 n) {
+static void* pmm_alloc_pages_locked(u32 n, u64 phys_limit) {
     if (!pmm_bitmap || n == 0) return NULL;
     for (int pass = 0; pass < 2; pass++) {
         u64 flags = mem_lock();
@@ -309,6 +377,7 @@ static void* pmm_alloc_pages_locked(u32 n) {
             for (u32 k = 0; k < n; k++) {
                 u64 idx = idx0 + k;
                 if (idx >= pmm_total) { ok = 0; break; }
+                if (pmm_base + idx * PMM_PAGE_SIZE >= phys_limit) { ok = 0; break; }
                 if (pmm_bitmap[idx / 8] & (u8)(1 << (idx % 8))) { ok = 0; break; }
             }
             if (!ok) continue;
@@ -334,7 +403,14 @@ static void* pmm_alloc_pages_locked(u32 n) {
 
 void* pmm_alloc_pages(u32 n) {
     u64 old = kcr3_enter();
-    void* p = pmm_alloc_pages_locked(n);
+    void* p = pmm_alloc_pages_locked(n, ~0ULL);
+    kcr3_exit(old);
+    return p;
+}
+
+void* pmm_alloc_pages_under(u64 phys_limit, u32 n) {
+    u64 old = kcr3_enter();
+    void* p = pmm_alloc_pages_locked(n, phys_limit);
     kcr3_exit(old);
     return p;
 }
