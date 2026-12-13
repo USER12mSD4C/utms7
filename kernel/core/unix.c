@@ -240,7 +240,7 @@ int unix_send_flags(int fd, const void *buf, int len, int flags) {
 
     while (written < len) {
         while (peer->write_len >= UNIX_BUF_SIZE) {
-            if (peer->closed || sock->closed) return written > 0 ? written : -1;
+            if (peer->closed || sock->closed || sock->peer != peer) return written > 0 ? written : -32; /* EPIPE: peer detached */
             if (peer->shut_rd) return written > 0 ? written : -32; /* EPIPE */
             if (unix_signal_pending(p)) return written > 0 ? written : -4; /* EINTR */
             if ((p->fds[fd].flags & UNIX_O_NONBLOCK) || (flags & UNIX_MSG_DONTWAIT)) return written > 0 ? written : -11;
@@ -286,7 +286,11 @@ int unix_recv_flags(int fd, void *buf, int len, int flags) {    process_t *p = s
 
     if (sock->shut_rd) return 0; /* EOF: we shut down our read side */
     while (sock->write_len == 0) {
-        if (sock->closed || (sock->peer && (sock->peer->closed || sock->peer->shut_wr))) return 0;
+        /* EOF conditions: own close, peer detached by its close
+         * (unix_close nulls ->peer before recycling the slot), or peer
+         * closed/shutdown-write. Without !peer, a detached peer makes
+         * recv spin forever (reconnect-cycle wedge in wlcomp). */
+        if (sock->closed || !sock->peer || sock->peer->closed || sock->peer->shut_wr) return 0;
         if (unix_signal_pending(p)) return -4; /* EINTR */
         if (nonblock) return -11; /* EAGAIN */
         sched_sleep(1);
