@@ -324,6 +324,10 @@ int amdgpu_init(pci_dev_t *pci) {
     g_adev.mc_arb_ramcfg = amdgpu_mmio_read32(&g_adev, AMDGPU_MMC_ARB_RAMCFG * 4);
     g_adev.config_memsize_mb = amdgpu_mmio_read32(&g_adev, AMDGPU_MMCONFIG_MEMSIZE * 4);
     g_adev.vram_size = amdgpu_vram_size_mb(g_adev.config_memsize_mb) * 1024ULL * 1024ULL;
+    {
+        u32 chmap = amdgpu_mmio_read32(&g_adev, 0x801 * 4); /* MC_SHARED_CHMAP */
+        g_adev.vram_width = (u32)amdgpu_vram_width(g_adev.mc_arb_ramcfg, chmap);
+    }
     g_adev.mc_seq_misc0 = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_SEQ_MISC0 * 4);
     g_adev.mc_vm_fb_location = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_LOCATION * 4);
     g_adev.mc_vm_fb_offset = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_OFFSET * 4);
@@ -354,6 +358,7 @@ int amdgpu_init(pci_dev_t *pci) {
     print(" fb=0x"); printhex(g_adev.fb_phys);
     print(" reg0=0x"); printhex(g_adev.reg0);
     print(" vram_mb="); printhex(amdgpu_vram_size_mb(g_adev.config_memsize_mb));
+    print(" vram_w="); printhex(g_adev.vram_width);
     print("\n");
     return 0;
 }

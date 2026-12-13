@@ -123,6 +123,24 @@ fn amdgpu_vram_size_mb(u64 config_memsize_reg) -> u64 {
     return(tmp);
 }
 
+// VRAM data width from MC_ARB_RAMCFG + MC_SHARED_CHMAP (Linux
+// gmc_v8_0_mc_init fallback when ATOMBIOS width is unavailable).
+fn amdgpu_vram_width(u64 mc_arb_ramcfg, u64 mc_shared_chmap) -> u64 {
+    u64 chansize = 32;
+    if ((mc_arb_ramcfg & 0x10000) != 0) { chansize = 64; }
+    u64 noofchan = (mc_shared_chmap >> 12) & 15;
+    u64 numchan = 1;
+    if (noofchan == 1) { numchan = 2; }
+    else if (noofchan == 2) { numchan = 4; }
+    else if (noofchan == 3) { numchan = 8; }
+    else if (noofchan == 4) { numchan = 3; }
+    else if (noofchan == 5) { numchan = 6; }
+    else if (noofchan == 6) { numchan = 10; }
+    else if (noofchan == 7) { numchan = 12; }
+    else if (noofchan == 8) { numchan = 16; }
+    return(numchan * chansize);
+}
+
 // DCE11 primary-plane scanout planner (BIOS-config preserved swap).
 // GPU VA semantics from Linux 7.2.1 gmc_v8_0.c:
 //   dGPU (RX570): vram_base_offset = 0  -> gpu_va = fb_phys - BAR0_phys
