@@ -93,6 +93,9 @@ typedef struct amdgpu_device {
     u32 grph_addr_lo;
     u32 grph_addr_hi;
     u32 grph_pitch;
+    u32 crtc_h_total;
+    u32 crtc_v_total;
+    u32 crtc_control;
 
     /* Safe diagnostic capture: PCI topology/BAR identity, no GPU MMIO writes. */
     u32 pci_cmd;

@@ -335,6 +335,9 @@ int amdgpu_init(pci_dev_t *pci) {
     g_adev.grph_addr_lo = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS * 4);
     g_adev.grph_addr_hi = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS_HIGH * 4);
     g_adev.grph_pitch = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PITCH * 4);
+    g_adev.crtc_h_total = amdgpu_mmio_read32(&g_adev, 0x1b80 * 4); /* CRTC_H_TOTAL */
+    g_adev.crtc_v_total = amdgpu_mmio_read32(&g_adev, 0x1b87 * 4); /* CRTC_V_TOTAL */
+    g_adev.crtc_control = amdgpu_mmio_read32(&g_adev, 0x1b9c * 4); /* CRTC_CONTROL */
 
     amdgpu_fill_firmware_manifest(&g_adev);
 
@@ -359,6 +362,9 @@ int amdgpu_init(pci_dev_t *pci) {
     print(" reg0=0x"); printhex(g_adev.reg0);
     print(" vram_mb="); printhex(amdgpu_vram_size_mb(g_adev.config_memsize_mb));
     print(" vram_w="); printhex(g_adev.vram_width);
+    print(" crtc_ht="); printhex(g_adev.crtc_h_total);
+    print(" crtc_vt="); printhex(g_adev.crtc_v_total);
+    print(" crtc_ctl="); printhex(g_adev.crtc_control);
     print("\n");
     return 0;
 }
