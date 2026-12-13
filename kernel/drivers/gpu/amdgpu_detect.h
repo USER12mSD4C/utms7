@@ -16,6 +16,8 @@ u64 amdgpu_mmio_map_size(void);
 u64 amdgpu_asic_kind(u64 did);
 u64 amdgpu_vram_size_mb(u64 config_memsize_reg);
 u64 amdgpu_vram_width(u64 mc_arb_ramcfg, u64 mc_shared_chmap);
+u64 amdgpu_fb_base(u64 fb_location_reg);
+u64 amdgpu_fb_offset(u64 fb_offset_reg);
 
 typedef struct {
     u32 addr_lo, addr_hi, pitch_dwords, x_end, y_end;

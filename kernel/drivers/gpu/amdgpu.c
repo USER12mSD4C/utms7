@@ -331,6 +331,8 @@ int amdgpu_init(pci_dev_t *pci) {
     g_adev.mc_seq_misc0 = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_SEQ_MISC0 * 4);
     g_adev.mc_vm_fb_location = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_LOCATION * 4);
     g_adev.mc_vm_fb_offset = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_OFFSET * 4);
+    g_adev.vram_start = amdgpu_fb_base(g_adev.mc_vm_fb_location);
+    g_adev.fb_offset = amdgpu_fb_offset(g_adev.mc_vm_fb_offset);
     g_adev.grph_control = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_CONTROL * 4);
     g_adev.grph_addr_lo = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS * 4);
     g_adev.grph_addr_hi = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS_HIGH * 4);
@@ -362,6 +364,8 @@ int amdgpu_init(pci_dev_t *pci) {
     print(" reg0=0x"); printhex(g_adev.reg0);
     print(" vram_mb="); printhex(amdgpu_vram_size_mb(g_adev.config_memsize_mb));
     print(" vram_w="); printhex(g_adev.vram_width);
+    print(" fb_base=0x"); printhex(g_adev.vram_start);
+    print(" fb_off=0x"); printhex(g_adev.fb_offset);
     print(" crtc_ht="); printhex(g_adev.crtc_h_total);
     print(" crtc_vt="); printhex(g_adev.crtc_v_total);
     print(" crtc_ctl="); printhex(g_adev.crtc_control);

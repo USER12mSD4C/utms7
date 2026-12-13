@@ -141,6 +141,15 @@ fn amdgpu_vram_width(u64 mc_arb_ramcfg, u64 mc_shared_chmap) -> u64 {
     return(numchan * chansize);
 }
 
+// VRAM base in GPU VA space: MC_VM_FB_LOCATION low 16 bits << 24
+// (gmc_v8_0_vram_gtt_location). FB offset: MC_VM_FB_OFFSET << 24.
+fn amdgpu_fb_base(u64 fb_location_reg) -> u64 {
+    return(((fb_location_reg & 0xFFFF) << 24));
+}
+fn amdgpu_fb_offset(u64 fb_offset_reg) -> u64 {
+    return(((fb_offset_reg & 0xFFFFFF) << 24));
+}
+
 // DCE11 primary-plane scanout planner (BIOS-config preserved swap).
 // GPU VA semantics from Linux 7.2.1 gmc_v8_0.c:
 //   dGPU (RX570): vram_base_offset = 0  -> gpu_va = fb_phys - BAR0_phys
