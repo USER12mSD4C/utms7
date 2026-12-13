@@ -44,6 +44,8 @@ OPTIONS = [
     ("CONFIG_I915_HW_BRINGUP", "i915 hardware bringup (BIOS scanout swap)", "bool", "n"),
     ("CONFIG_AMDGPU_HW_BRINGUP", "amdgpu hardware bringup (risky)", "bool", "n"),
     ("CONFIG_AMDGPU_PROBE", "amdgpu probe (read-only identity snapshot)", "bool", "n"),
+    ("CONFIG_I915_MODESET", "i915 gen6 full modeset (experimental, unvalidated)", "bool", "n"),
+    ("CONFIG_AMDGPU_MODESET", "amdgpu DCE11 BIOS-scanout swap (experimental)", "bool", "n"),
 ]
 
 def load_config():

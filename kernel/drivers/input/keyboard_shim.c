@@ -58,9 +58,10 @@ void kbd_shim_set_leds(u8 mask) {
 
 void keyboard_wake_waiters(void) { sched_wakeup_irq((void*)&keyboard_wait_channel); }
 
+static int serial_probe(void);
 void keyboard_wait_data(void) {
     __asm__ volatile("cli");
-    if (kbd_state.head == kbd_state.tail && !(inb(0x3FD) & 1)) {
+    if (kbd_state.head == kbd_state.tail && !(serial_probe() && (inb(0x3FD) & 1))) {
         process_t* p = sched_current();
         if (p) {
             p->state = PROC_BLOCKED;
@@ -79,8 +80,21 @@ void keyboard_handler(void) {
     kbd_handle_scancode(sc);
 }
 
+/* COM1 presence: scratch-register probe. A missing UART reads back
+ * 0xFF on every port (LSR=0xFF forever), which previously could wedge
+ * the serial paths; a noisy-but-present UART is handled by the LSR
+ * error discard below. Only probe-positive ports are ever polled. */
+static int serial_ok = -1;
+static int serial_probe(void) {
+    if (serial_ok >= 0) return serial_ok;
+    outb(0x3FF, 0xA5);
+    serial_ok = (inb(0x3FF) == 0xA5) ? 1 : 0;
+    return serial_ok;
+}
+
 static void serial_handler(void) {
-    for (;;) {
+    /* Bounded: an interrupt handler must always return. */
+    for (int iter = 0; iter < 64; iter++) {
         u8 lsr = inb(0x3FD);
         if (!(lsr & 1)) break;
         u8 c = inb(0x3F8);
@@ -124,13 +138,15 @@ int keyboard_init(void) {
     outb(0x3FB, 0x03);
     outb(0x3FC, 0x0B);
     outb(0x3F9, 0x01);
-    idt_register_irq(4, serial_handler);
-    irq_unmask(4);
+    if (serial_probe()) {
+        idt_register_irq(4, serial_handler);
+        irq_unmask(4);
+    }
     kbd_shim_set_leds(0);
     return 0;
 }
 
-static inline int serial_data_ready(void) { return inb(0x3FD) & 1; }
+static inline int serial_data_ready(void) { return serial_probe() && (inb(0x3FD) & 1); }
 
 int keyboard_data_ready(void) { return kbd_state.head != kbd_state.tail || serial_data_ready(); }
 
@@ -142,7 +158,7 @@ u8 keyboard_getc(void) {
             /* Same LSR-error discard as serial_handler: never hand a
              * noise-framed byte to the tty readers (syscall fd0 path
              * consumes keyboard_getc directly, unfiltered). */
-            if ((lsr & 0x1E) || c == 0) continue;
+            if ((lsr & 0x1E) || c == 0) { keyboard_wait_data(); continue; }
             if (c == '\r') c = '\n';
             return c;
         }
