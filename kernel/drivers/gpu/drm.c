@@ -732,6 +732,18 @@ static void cons_clear_screen(void);
 static void console_emit(char c);
 static void console_putchar(char c);
 
+static u32 ansi256_color(int n) {
+    static const u32 levels[6] = {0, 95, 135, 175, 215, 255};
+    if (n < 16) return ansi_palette[n];
+    if (n < 232) {
+        int m = n - 16;
+        u32 r = levels[(m / 36) % 6], g = levels[(m / 6) % 6], b = levels[m % 6];
+        return 0xFF000000u | (r << 16) | (g << 8) | b;
+    }
+    u32 v = 8 + 10 * (u32)(n - 232);
+    return 0xFF000000u | (v << 16) | (v << 8) | v;
+}
+
 static void cons_csi_dispatch(char final) {
     switch (final) {
         case 'H':
@@ -809,16 +821,36 @@ static void cons_csi_dispatch(char final) {
             drm_dev.cursor_y = cons_saved_y;
             break;
         case 'm': {
+            int bold = 0;
             for (int i = 0; i < cons_param_count; i++) {
                 int v = cons_params[i];
                 if (v < 0) v = 0;
                 if (v == 0) {
                     drm_dev.text_fg = ansi_palette[15];
                     drm_dev.text_bg = ansi_palette[0];
+                    bold = 0;
+                } else if (v == 1) {
+                    bold = 1;
                 } else if (v == 7) {
                     u32 t = drm_dev.text_fg;
                     drm_dev.text_fg = drm_dev.text_bg;
                     drm_dev.text_bg = t;
+                } else if (v == 39) {
+                    drm_dev.text_fg = ansi_palette[15];
+                } else if (v == 49) {
+                    drm_dev.text_bg = ansi_palette[0];
+                } else if (v == 38 || v == 48) {
+                    int is_bg = (v == 48);
+                    if (i + 2 < cons_param_count && cons_params[i + 1] == 5) {
+                        u32 c = ansi256_color(cons_params[i + 2]);
+                        if (is_bg) drm_dev.text_bg = c; else drm_dev.text_fg = c;
+                        i += 2;
+                    } else if (i + 4 < cons_param_count && cons_params[i + 1] == 2) {
+                        u32 c = 0xFF000000u | ((u32)(cons_params[i + 2] & 255) << 16) |
+                                ((u32)(cons_params[i + 3] & 255) << 8) | (u32)(cons_params[i + 4] & 255);
+                        if (is_bg) drm_dev.text_bg = c; else drm_dev.text_fg = c;
+                        i += 4;
+                    }
                 } else if (v >= 30 && v <= 37) {
                     drm_dev.text_fg = ansi_palette[v - 30];
                 } else if (v >= 40 && v <= 47) {
@@ -827,6 +859,11 @@ static void cons_csi_dispatch(char final) {
                     drm_dev.text_fg = ansi_palette[v - 90 + 8];
                 } else if (v >= 100 && v <= 107) {
                     drm_dev.text_bg = ansi_palette[v - 100 + 8];
+                }
+            }
+            if (bold) {
+                for (int k = 0; k < 8; k++) {
+                    if (drm_dev.text_fg == ansi_palette[k]) { drm_dev.text_fg = ansi_palette[k + 8]; break; }
                 }
             }
             break;
