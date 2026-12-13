@@ -103,17 +103,17 @@ static u64 registry_prev_owner(u64 block) {
 /* Free-side registry: lets freelist recovery jump to the next known
  * free block when a stomped header severs the list (its size field
  * is gone, so forward scanning cannot skip its payload). */
-static u64 regf_ptr[1024];
-static u64 regf_sz[1024];
+static u64 regf_ptr[8192];
+static u64 regf_sz[8192];
 static u32 regf_next = 0;
 static void registry_record_free(u64 ptr, u64 sz) {
-    regf_ptr[regf_next & 1023] = ptr;
-    regf_sz[regf_next & 1023] = sz;
+    regf_ptr[regf_next & 8191] = ptr;
+    regf_sz[regf_next & 8191] = sz;
     regf_next++;
 }
 static block_header_t* registry_next_free(u64 after) {
     block_header_t* best = NULL;
-    for (int i = 0; i < 1024; i++) {
+    for (int i = 0; i < 8192; i++) {
         u64 a = regf_ptr[i];
         if (!a || a <= after) continue;
         block_header_t* cand = (block_header_t*)a;
@@ -125,8 +125,8 @@ static block_header_t* registry_next_free(u64 after) {
      * registry free block whose header was zeroed, rewriting its
      * header from the registry. Only when it is not currently
      * recorded as allocated in the recent alloc ring. */
-    for (int i = 0; i < 1024; i++) {
-        u32 idx = (regf_next + 1023 - (u32)i) & 1023;
+    for (int i = 0; i < 8192; i++) {
+        u32 idx = (regf_next + 8191 - (u32)i) & 8191;
         u64 a = regf_ptr[idx];
         if (!a || regf_sz[idx] < 4096) continue;
         block_header_t* cand = (block_header_t*)a;
@@ -156,15 +156,35 @@ static u64 registry_lookup(u64 block) {
  * link chain. Only blocks whose headers currently validate as free
  * are linked. Returns new head (NULL if none). */
 static u64 rebuild_scratch[1024];
+/* Heap-dead last resort: rewrite headers for every registry free
+ * entry whose header was zeroed (newest first). Idempotent: after
+ * rewriting, magic != 0 so later passes skip them. */
+static void registry_resurrect_all(void) {
+    for (int i = 0; i < 8192; i++) {
+        u32 idx = (regf_next + 8191 - (u32)i) & 8191;
+        u64 a = regf_ptr[idx];
+        if (!a || regf_sz[idx] < 4096) continue;
+        block_header_t* cand = (block_header_t*)a;
+        if (cand->magic == 0 && cand->size == 0 && cand->next == 0) {
+            cand->size = regf_sz[idx];
+            cand->magic = KMAGIC;
+            cand->free = 1;
+            cand->next = NULL;
+            print("[kmalloc] resurrected free block at "); printhex(a);
+            print(" size="); printhex(regf_sz[idx]); print("\n");
+        }
+    }
+}
+
 static block_header_t* registry_rebuild_freelist(void) {
     int n = 0;
-    for (int i = 0; i < 1024; i++) {
+    for (int i = 0; i < 8192; i++) {
         u64 a = regf_ptr[i];
         if (!a) continue;
         block_header_t* cand = (block_header_t*)a;
         if (cand->magic != KMAGIC || !cand->free) continue;
         if (cand->size == 0 || cand->size > total_memory || (cand->size & 7)) continue;
-        rebuild_scratch[n++] = a;
+        if (n < 1024) rebuild_scratch[n++] = a;
     }
     /* insertion sort ascending + dedupe */
     for (int i = 1; i < n; i++) {
@@ -176,12 +196,19 @@ static block_header_t* registry_rebuild_freelist(void) {
     block_header_t* head = NULL;
     block_header_t* tail = NULL;
     u64 last = 0;
+    u64 covered_end = 0;
     for (int i = 0; i < n; i++) {
         u64 a = rebuild_scratch[i];
         if (a == last) continue;
         last = a;
+        /* Drop stale registry entries that fall inside an already
+         * accepted block (merged/coalesced payloads can still show
+         * an old magic+free header): linking those would create
+         * overlapping free blocks and double allocation. */
+        if (a < covered_end) continue;
         block_header_t* cand = (block_header_t*)a;
         cand->next = NULL;
+        covered_end = a + sizeof(block_header_t) + cand->size;
         if (!head) head = cand; else tail->next = cand;
         tail = cand;
     }
@@ -200,6 +227,7 @@ void* kmalloc(u64 size) {
     void* result = NULL;
     u32 guard = 0;
     int rebuilt = 0;
+scan_again:
     while (curr) {
         if (++guard > 2000000) { print("[kmalloc scan guard] size="); printhex(size); print(" guard="); printhex(guard); print("\n"); mem_unlock(flags); return NULL; }
         if (curr->magic != KMAGIC && !rebuilt) {
@@ -277,6 +305,21 @@ void* kmalloc(u64 size) {
         }
         prev = curr;
         curr = curr->next;
+    }
+    if (!result && !rebuilt) {
+        /* Silent sever: scan ended at a NULL next without hitting a
+         * bad header. Rebuild from the registry and rescan once. */
+        rebuilt = 1;
+        block_header_t* nh = registry_rebuild_freelist();
+        if (!nh) { registry_resurrect_all(); nh = registry_rebuild_freelist(); }
+        if (!nh) nh = registry_next_free(0);
+        if (nh) {
+            free_list = nh;
+            prev = NULL;
+            curr = nh;
+            guard = 0;
+            goto scan_again;
+        }
     }
     if (!result) {
         print("[kmalloc exhausted] size="); printhex(size); print(" nodes="); printhex(guard); print("\n");

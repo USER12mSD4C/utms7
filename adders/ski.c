@@ -159,8 +159,27 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
         if (bhi > blo) { print("[mem] PMM bitmap "); printhex(blo); print("-"); printhex(bhi); print("\n"); }
     }
 
+    /* CRITICAL partition: PMM bitmap marks every range free, and the
+     * heap carves sub-1GiB parts of the same ranges — those heap
+     * pages must be reserved in the PMM or the PMM hands live heap
+     * to user processes/page tables (the '@'/zero heap-stomper).
+     * Split each range's sub-1GiB part 3/4 PMM (bottom) / 1/4 heap
+     * (top): heap keeps its >=256MiB-class share on big ranges while
+     * the PMM always retains pages below 1GiB for kernel stacks. */
     for (int i = 0; i < nrng; i++) {
-        add_avail_region(mem_rng_s[i], mem_rng_e[i]);
+        u64 rs = mem_rng_s[i];
+        u64 re = mem_rng_e[i];
+        u64 sub_e = re < 0x40000000ULL ? re : 0x40000000ULL;
+        if (sub_e <= rs) continue;
+        u64 sub_len = sub_e - rs;
+        u64 heap_s = rs;
+        if (sub_len >= 16 * 1024 * 1024ULL) {
+            heap_s = rs + ((sub_len / 4) * 3);
+            heap_s = (heap_s + 4095) & ~4095ULL;
+            if (heap_s > sub_e) heap_s = sub_e;
+        }
+        if (sub_e > heap_s) pmm_reserve_range(heap_s, sub_e - heap_s);
+        add_avail_region(heap_s, re);
     }
     if (!mem_found) {
         print("[memory:FAIL] no available memory\n");

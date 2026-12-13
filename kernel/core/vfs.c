@@ -71,6 +71,29 @@ const char* vfs_absolute_path(const char* path, char* buf, u32 buf_size) {
     return make_absolute_path(path, buf, buf_size);
 }
 
+extern void* sched_current(void);
+u32 vfs_current_uid(void) {
+    /* process_t layout mirror: uid at sched.h offset (see sched.h) */
+    extern u32 sched_current_uid(void);
+    return sched_current_uid();
+}
+u32 vfs_current_gid(void) {
+    extern u32 sched_current_gid(void);
+    return sched_current_gid();
+}
+int vfs_access_check(vfs_node_t* node, int want) {
+    if (!node) return -13;
+    if (node->mode == 0) return 0; /* unset permissions: legacy/permissive */
+    extern u32 sched_current_euid(void);
+    extern u32 sched_current_egid(void);
+    u32 euid = sched_current_euid();
+    u32 egid = sched_current_egid();
+    if (euid == 0) return 0; /* root bypass */
+    int shift = (euid == node->uid) ? 6 : (egid == node->gid) ? 3 : 0;
+    int have = (node->mode >> shift) & 7;
+    return ((have & want) == want) ? 0 : -13;
+}
+
 vfs_node_t* vfs_create_node(const char* name, u32 type) {
     vfs_node_t* n = kmalloc(sizeof(vfs_node_t));
     if (!n) return NULL;
@@ -79,6 +102,8 @@ vfs_node_t* vfs_create_node(const char* name, u32 type) {
     n->type = type;
     n->refcount = 1;
     n->dir_offset = 0;
+    n->uid = vfs_current_uid();
+    n->gid = vfs_current_gid();
     return n;
 }
 
@@ -152,6 +177,7 @@ extern void inotify_notify(void* node, void* parent, const char* name, u32 mask,
 #define IN_EV_MOVE_SELF 0x00000800u
 
 static int ramfs_create(vfs_node_t* dir, const char* name, u32 mode) {
+    if (vfs_access_check(dir, 2) != 0) return -13;
     if (!dir || dir->type != VFS_DIR || !name) return -1;
     if (ramfs_find_child(dir, name)) return -1;
     vfs_node_t* n = vfs_create_node(name, VFS_FILE);
@@ -164,6 +190,7 @@ static int ramfs_create(vfs_node_t* dir, const char* name, u32 mode) {
 }
 
 static int ramfs_mkdir(vfs_node_t* dir, const char* name, u32 mode) {
+    if (vfs_access_check(dir, 2) != 0) return -13;
     if (!dir || dir->type != VFS_DIR || !name) return -1;
     if (ramfs_find_child(dir, name)) return -1;
     vfs_node_t* n = vfs_create_node(name, VFS_DIR);
@@ -178,6 +205,7 @@ static int ramfs_mkdir(vfs_node_t* dir, const char* name, u32 mode) {
 static void ramfs_free_node(vfs_node_t* node);
 
 static int ramfs_unlink(vfs_node_t* dir, const char* name) {
+    if (vfs_access_check(dir, 2) != 0) return -13;
     if (!dir || dir->type != VFS_DIR || !name) return -1;
     vfs_node_t* child = ramfs_find_child(dir, name);
     if (!child) return -1;
@@ -761,6 +789,11 @@ vfs_node_t* vfs_open(const char* path, int flags, int mode) {
         node = vfs_resolve_path(resolved);
         if (!node) break;
         if (node->type != VFS_SYMLINK) {
+            {
+                int acc = flags & 3;
+                int want = (acc != 1 ? 4 : 0) | (acc != 0 ? 2 : 0);
+                if (vfs_access_check(node, want) != 0) return NULL;
+            }
             if ((flags & 0x200) && node->type == VFS_FILE) {
                 if (node->fs && node->fs->truncate) {
                     node->fs->truncate(node, 0);

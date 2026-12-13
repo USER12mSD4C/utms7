@@ -53,6 +53,9 @@ struct vfs_node {
     vfs_block_ops_t* block_ops;
     u64 dir_offset;
     u8 data_external;
+    u8 pad_tail[7];
+    u32 uid; /* appended: offset 616 (Wand ufs.w VN_UID mirrors this) */
+    u32 gid; /* offset 620 */
 };
 
 struct vfs_fs_ops {
@@ -95,6 +98,9 @@ int vfs_init(void);
 int vfs_register_fs(vfs_fs_ops_t* ops);
 vfs_fs_ops_t* vfs_get_ramfs_ops(void);
 vfs_node_t* vfs_create_node(const char* name, u32 type);
+int vfs_access_check(vfs_node_t* node, int want); /* want: 4=read 2=write 1=exec; 0 ok, -13 denied */
+u32 vfs_current_uid(void);
+u32 vfs_current_gid(void);
 vfs_node_t* vfs_root(void);
 vfs_node_t* vfs_resolve_path(const char* path);
 vfs_node_t* vfs_resolve_path_nofollow(const char* path);

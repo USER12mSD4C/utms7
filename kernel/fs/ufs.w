@@ -154,6 +154,8 @@ const CE_SIZEOF = 12;
 extern fn kmalloc(u64 size) -> u64;
 extern fn kfree(u64 ptr) -> u64;
 extern fn get_ticks() -> u32;
+extern fn vfs_current_uid() -> u32;
+extern fn vfs_current_gid() -> u32;
 extern fn vfs_read(u64 node, u64 buf, u64 size, u64 offset) -> i32;
 extern fn vfs_write(u64 node, u64 buf, u64 size, u64 offset) -> i32;
 
@@ -183,6 +185,8 @@ const VN_PARENT = 544;
 const VN_FS = 568;
 const VN_PRIVATE = 576;
 const VN_FS_DATA = 584;
+const VN_UID = 616;
+const VN_GID = 620;
 
 u64[26] ufs_ops;
 
@@ -797,6 +801,8 @@ fn ufs_w_lookup(u64 dir, u64 name, u64 out_ptr) -> i32 {
     u64 node = vfs_create_node(name, typ);
     if (node == 0) { kfree(in_ptr); m_unlock(m); return(-1); }
     ufs_node_set_mode(node, (u32)mode);
+    mem_store_u32(node + (u64)VN_UID, (u32)mem_load_u16(in_ptr + IN_UID));
+    mem_store_u32(node + (u64)VN_GID, (u32)mem_load_u16(in_ptr + IN_GID));
     ufs_node_set_size(node, (u64)mem_load_u32(in_ptr + IN_SIZE));
     ufs_node_set_private(node, m);
     ufs_node_set_fs_data(node, (u64)ino);
@@ -822,6 +828,8 @@ fn ufs_w_create(u64 dir, u64 name, u32 mode) -> i32 {
     if (in_ptr == 0) { free_inode(m, ino); m_unlock(m); return(0 - (i32)ENOSPC); }
     memset(in_ptr, 0, IN_SIZEOF);
     mem_store_u16(in_ptr + IN_MODE, (u16)(UFS_INODE_FILE | (mode & 0777)));
+    mem_store_u16(in_ptr + IN_UID, (u16)(vfs_current_uid() & 0xFFFF));
+    mem_store_u16(in_ptr + IN_GID, (u16)(vfs_current_gid() & 0xFFFF));
     mem_store_u16(in_ptr + IN_NLINK, 1);
     u32 now = get_ticks();
     mem_store_u32(in_ptr + IN_ATIME, now); mem_store_u32(in_ptr + IN_MTIME, now); mem_store_u32(in_ptr + IN_CTIME, now);
@@ -847,6 +855,8 @@ fn ufs_w_mkdir(u64 dir, u64 name, u32 mode) -> i32 {
     if (in_ptr == 0) { free_inode(m, ino); m_unlock(m); return(-1); }
     memset(in_ptr, 0, IN_SIZEOF);
     mem_store_u16(in_ptr + IN_MODE, (u16)(UFS_INODE_DIR | (mode & 0777)));
+    mem_store_u16(in_ptr + IN_UID, (u16)(vfs_current_uid() & 0xFFFF));
+    mem_store_u16(in_ptr + IN_GID, (u16)(vfs_current_gid() & 0xFFFF));
     mem_store_u16(in_ptr + IN_NLINK, 2);
     u32 now = get_ticks();
     mem_store_u32(in_ptr + IN_ATIME, now); mem_store_u32(in_ptr + IN_MTIME, now); mem_store_u32(in_ptr + IN_CTIME, now);
@@ -1726,8 +1736,8 @@ fn ufs_w_chown(u64 node, u32 uid, u32 gid) -> i32 {
     u64 inp = kmalloc(IN_SIZEOF);
     if (inp == 0) { m_unlock(m); return(0 - (i32)EIO); }
     if (read_inode(m, ino, inp) != 0) { kfree(inp); m_unlock(m); return(0 - (i32)EIO); }
-    if (uid != 0xFFFFFFFF) { mem_store_u16(inp + IN_UID, (u16)(uid & 0xFFFF)); }
-    if (gid != 0xFFFFFFFF) { mem_store_u16(inp + IN_GID, (u16)(gid & 0xFFFF)); }
+    if (uid != 0xFFFFFFFF) { mem_store_u16(inp + IN_UID, (u16)(uid & 0xFFFF)); mem_store_u32(node + (u64)VN_UID, uid); }
+    if (gid != 0xFFFFFFFF) { mem_store_u16(inp + IN_GID, (u16)(gid & 0xFFFF)); mem_store_u32(node + (u64)VN_GID, gid); }
     mem_store_u32(inp + IN_CTIME, get_ticks());
     i32 rc = write_inode(m, ino, inp);
     kfree(inp);

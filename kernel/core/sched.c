@@ -873,6 +873,10 @@ int sched_waitpid(int pid, int *status, int options) {
 
 
 u32 sched_get_pid(void) { return current ? current->pid : 0; }
+u32 sched_current_uid(void) { return current ? current->uid : 0; }
+u32 sched_current_gid(void) { return current ? current->gid : 0; }
+u32 sched_current_euid(void) { return current ? current->euid : 0; }
+u32 sched_current_egid(void) { return current ? current->egid : 0; }
 u32 sched_get_ppid(void) { return current ? current->ppid : 0; }
 process_t* sched_current(void) { return current; }
 
