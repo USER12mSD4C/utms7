@@ -10,7 +10,9 @@ typedef struct block_header {
     u8 free;
     u8 pad[3];
     u32 magic; /* KMAG64 check: catches adjacent-block header stomps */
+    u64 alloc_ra; /* kmalloc caller, for overflow attribution */
 } block_header_t;
+#define KCANARY 0xCAFEBABECAFEBABEULL
 #define KMAGIC 0x4B4D4147u
 
 void memory_init(u64 mem_start, u64 mem_size);

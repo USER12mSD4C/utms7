@@ -80,8 +80,11 @@ void memory_add_region(u64 base, u64 size) {
 
 void* kmalloc(u64 size) {
     if (!initialized || size == 0) return NULL;
+    if (size > total_memory) return NULL;
     u64 flags = mem_lock();
-    size = ALIGN_UP(size, 8);
+    /* Reserve 8 trailing bytes for the overflow canary (checked in kfree):
+     * block payload is ALIGN_UP(size,8)+8, caller writes <= size. */
+    size = ALIGN_UP(size, 8) + 8;
     block_header_t* prev = NULL;
     block_header_t* curr = free_list;
     void* result = NULL;
@@ -115,6 +118,8 @@ void* kmalloc(u64 size) {
             else free_list = curr->next;
             curr->free = 0;
             curr->next = NULL;
+            curr->alloc_ra = (u64)__builtin_return_address(0);
+            *(volatile u64*)((u8*)curr + sizeof(block_header_t) + curr->size - 8) = KCANARY;
             used_memory += curr->size + sizeof(block_header_t);
             result = (void*)((u8*)curr + sizeof(block_header_t));
             break;
@@ -134,6 +139,14 @@ void kfree(void* ptr) {
     if (block->free) {
         mem_unlock(flags);
         return;
+    }
+    if (*(volatile u64*)((u8*)block + sizeof(block_header_t) + block->size - 8) != KCANARY) {
+        static int cn;
+        if (cn < 8) { cn++; print("[kfree canary BAD block="); printhex((u64)block);
+            print(" size="); printhex(block->size);
+            print(" alloc_ra="); printhex(block->alloc_ra);
+            print(" canary="); printhex(*(volatile u64*)((u8*)block + sizeof(block_header_t) + block->size - 8));
+            print("]\n"); }
     }
     block->free = 1;
     used_memory -= block->size + sizeof(block_header_t);
