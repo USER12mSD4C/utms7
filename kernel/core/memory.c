@@ -33,6 +33,7 @@ static void add_free_block(u64 base, u64 size) {
     block->size = adjusted_size - sizeof(block_header_t);
     block->free = 1;
     block->next = free_list;
+    block->magic = KMAGIC;
     free_list = block;
 }
 
@@ -84,13 +85,17 @@ void* kmalloc(u64 size) {
     block_header_t* prev = NULL;
     block_header_t* curr = free_list;
     void* result = NULL;
+    u32 guard = 0;
     while (curr) {
+        if (++guard > 100000) { print("[kmalloc freelist cycle]\n"); mem_unlock(flags); return NULL; }
+        if (curr->magic != KMAGIC) { print("[kmalloc bad magic at "); printhex((u64)curr); print(" magic="); printhex(curr->magic); print(" size="); printhex(curr->size); print("]\n"); mem_unlock(flags); return NULL; }
         if (curr->free && curr->size >= size) {
             u64 remaining = curr->size - size;
             if (remaining >= sizeof(block_header_t) + 16) {
                 block_header_t* new_block = (block_header_t*)((u8*)curr + sizeof(block_header_t) + size);
                 new_block->size = remaining - sizeof(block_header_t);
                 new_block->free = 1;
+                new_block->magic = KMAGIC;
                 new_block->next = curr->next;
                 curr->size = size;
                 curr->next = new_block;
@@ -114,6 +119,7 @@ void kfree(void* ptr) {
     if (!initialized || !ptr) return;
     u64 flags = mem_lock();
     block_header_t* block = (block_header_t*)((u8*)ptr - sizeof(block_header_t));
+    if (block->magic != KMAGIC) { print("[kfree bad magic ptr="); printhex((u64)ptr); print(" magic="); printhex(block->magic); print(" size="); printhex(block->size); print("]\n"); mem_unlock(flags); return; }
     if (block->free) {
         mem_unlock(flags);
         return;

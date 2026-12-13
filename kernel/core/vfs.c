@@ -818,13 +818,38 @@ int vfs_close(vfs_node_t* node) {
     return 0;
 }
 
+static int vfs_bad_ptr(vfs_node_t* node, const char* what, u64 ra) {
+    static int badn;
+    if (badn < 8) { badn++; extern void print(const char*); extern void printhex(u64);
+        print("[vfs bad "); print(what); print(" node="); printhex((u64)node);
+        if (node && (u64)node >= 0x100000ULL && (u64)node < 0x40000000ULL) {
+            print(" fs="); printhex((u64)node->fs);
+        }
+        print(" ra="); printhex(ra); print("]\n"); }
+    return 1;
+}
+
 int vfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
-    if (!node || !node->fs || !node->fs->read) return -1;
+    /* Validate pointers BEFORE dereferencing fs->read: nodes/fd entries
+     * corrupted by stray writes otherwise #GP the kernel mid-syscall.
+     * Range checks must precede the deref in program order (the compiler
+     * otherwise hoists the fs->read load above the checks). */
+    if (!node) return -1;
+    if ((u64)node < 0x100000ULL || (u64)node >= 0x40000000ULL) return vfs_bad_ptr(node, "read-node", (u64)__builtin_return_address(0)) ? -1 : -1;
+    if (!node->fs) return -1;
+    if ((u64)node->fs < 0x100000ULL || (u64)node->fs >= 0x800000ULL) return vfs_bad_ptr(node, "read-fs", (u64)__builtin_return_address(0)) ? -1 : -1;
+    if (!node->fs->read) return -1;
+    if ((u64)node->fs->read < 0x100000ULL || (u64)node->fs->read >= 0x800000ULL) return vfs_bad_ptr(node, "read-op", (u64)__builtin_return_address(0)) ? -1 : -1;
     return node->fs->read(node, buf, size, offset);
 }
 
 int vfs_write(vfs_node_t* node, const void* buf, u64 size, u64 offset) {
-    if (!node || !node->fs || !node->fs->write) return -1;
+    if (!node) return -1;
+    if ((u64)node < 0x100000ULL || (u64)node >= 0x40000000ULL) return vfs_bad_ptr(node, "write-node", (u64)__builtin_return_address(0)) ? -1 : -1;
+    if (!node->fs) return -1;
+    if ((u64)node->fs < 0x100000ULL || (u64)node->fs >= 0x800000ULL) return vfs_bad_ptr(node, "write-fs", (u64)__builtin_return_address(0)) ? -1 : -1;
+    if (!node->fs->write) return -1;
+    if ((u64)node->fs->write < 0x100000ULL || (u64)node->fs->write >= 0x800000ULL) return vfs_bad_ptr(node, "write-op", (u64)__builtin_return_address(0)) ? -1 : -1;
     return node->fs->write(node, buf, size, offset);
 }
 

@@ -35,7 +35,7 @@ u64 kcr3_enter(void) {
     u64 flags;
     __asm__ volatile("pushfq; pop %0" : "=r"(flags));
     __asm__ volatile("cli");
-    if (kcr3_depth == 0) {
+    if (kcr3_depth <= 0) { kcr3_depth = 0;
         kcr3_saved_flags = flags;
         __asm__ volatile("mov %%cr3, %0" : "=r"(kcr3_saved_cr3));
         if (kcr3_saved_cr3 != (u64)PML4_ADDR) {
@@ -45,9 +45,15 @@ u64 kcr3_enter(void) {
     kcr3_depth++;
     return kcr3_saved_cr3;
 }
+void kcr3_reset(void) {
+    /* Self-heal leaked depth: a task that died inside a wrapped region
+     * (fault/OOM) never ran kcr3_exit. sched_do_switch calls this on
+     * every switch; CR3 itself is loaded from next->cr3 there. */
+    kcr3_depth = 0;
+}
 void kcr3_exit(u64 old_cr3) {
     (void)old_cr3;
-    if (--kcr3_depth == 0) {
+    if (--kcr3_depth <= 0) { kcr3_depth = 0;
         __asm__ volatile("mov %0, %%cr3" : : "r"(kcr3_saved_cr3) : "memory");
         __asm__ volatile("push %0; popfq" :: "r"(kcr3_saved_flags) : "memory");
     }

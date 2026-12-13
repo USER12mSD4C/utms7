@@ -8,7 +8,10 @@ typedef struct block_header {
     u64 size;
     struct block_header* next;
     u8 free;
+    u8 pad[3];
+    u32 magic; /* KMAG64 check: catches adjacent-block header stomps */
 } block_header_t;
+#define KMAGIC 0x4B4D4147u
 
 void memory_init(u64 mem_start, u64 mem_size);
 void memory_add_region(u64 base, u64 size);
