@@ -2283,7 +2283,9 @@ static long sys_partition_mount(trap_frame_t* frame, long dev, long point, long 
         if (probe_fs_type(dev_buf, fs_buf, sizeof(fs_buf)) != 0) strcpy(fs_buf, "ufs");
     }
 
-    if (vfs_mount_fs(fs_buf, dev_buf, point_buf) != 0) return -1;
+    print("[mount] dev="); print(dev_buf); print(" fs="); print(fs_buf); print(" point="); print(point_buf); print("\n");
+    if (vfs_mount_fs(fs_buf, dev_buf, point_buf) != 0) { print("[mount] vfs_mount_fs FAILED\n"); return -1; }
+    print("[mount] OK\n");
 
     if (point_buf[0] == '/' && point_buf[1] == '\0') {
         void fs_set_current_dir(const char*);
