@@ -327,7 +327,20 @@ static int devfs_stat(vfs_node_t* node, u64* size, u32* mode, u8* is_dir) {
 /* DRM devfs ops */
 extern int drm_ioctl(unsigned int cmd, unsigned long arg);
 extern drm_device_t drm_dev;
-static int devfs_drm_read(vfs_node_t* n, void* b, u64 s, u64 o){ (void)n;(void)b;(void)s;(void)o; return 0; }
+extern int copy_to_user(void* d, const void* s, u64 n);
+extern int drm_pop_event(void* out);
+extern int drm_events_pending(void);
+static int devfs_drm_read(vfs_node_t* n, void* b, u64 s, u64 o){
+    (void)n; (void)o;
+    int total = 0;
+    while ((u64)total + 32 <= s) {
+        struct { u32 type; u32 length; u64 user_data; u32 tv_sec; u32 tv_usec; u32 sequence; u32 crtc_id; } ev;
+        if (!drm_pop_event(&ev)) break;
+        if (copy_to_user((u8*)b + total, &ev, sizeof(ev)) != 0) return total ? total : -14;
+        total += (int)sizeof(ev);
+    }
+    return total;
+}
 static int devfs_drm_write(vfs_node_t* n, const void* b, u64 s, u64 o){ (void)n;(void)b;(void)o; return (int)s; }
 static vfs_fs_ops_t devfs_drm_ops = { .name="devfs_drm", .read=devfs_drm_read, .write=devfs_drm_write, .stat=devfs_stat };
 

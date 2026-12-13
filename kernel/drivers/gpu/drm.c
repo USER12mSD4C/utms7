@@ -8,6 +8,7 @@
 #include "../../../include/io.h"
 #include "../../arch/x86_64/paging.h"
 #include "../../core/memory.h"
+extern u64 sched_uptime_ms(void);
 #include "../../core/bootinfo.h"
 #include "gem.h"
 #include "i915.h"
@@ -33,17 +34,25 @@ extern u64 drm_vblank_sequence(u64 type, u64 requested);
  * plane starts reading at the beginning of the first mapped page.  If the CPU
  * writes start mid-page, the displayed image is shifted by that byte offset
  * and every scanline looks torn. */
-u32 drm_scratch[1920 * 1200] __attribute__((aligned(4096)));
+/* Fallback framebuffer allocated from the PMM on first use (was a
+ * 9.1 MiB static BSS array - the kernel must stay under 4 MiB). */
+static u32* drm_scratch_ptr = NULL;
 
 /* Console framebuffers must not live in the low virtual range where Linux
  * ET_EXEC binaries are loaded (0x400000+).  Syscalls run on the user's CR3,
  * so a low framebuffer pointer would be translated through the user page
  * tables and overwrite user code.  Map the framebuffer in PML4[256], which
  * create_address_space() copies into every process. */
+#define CONS_CELL_W 6
 #define DRM_FB_VBASE 0xFFFF800000000000ULL
 
 static void drm_use_scratch(void) {
-    drm_set_framebuffer((u64)drm_scratch, 1920, 1200, 1920 * 4, 32);
+    if (!drm_scratch_ptr) {
+        u64 bytes = 1920ULL * 1200 * 4;
+        drm_scratch_ptr = (u32*)pmm_alloc_pages((u32)((bytes + 4095) / 4096));
+        if (!drm_scratch_ptr) return;
+    }
+    drm_set_framebuffer((u64)drm_scratch_ptr, 1920, 1200, 1920 * 4, 32);
 }
 
 drm_device_t drm_dev;
@@ -76,8 +85,8 @@ static void drm_default_flush(void) {
         drm_fb_dirty = 0;
         return;
     }
-    u32 x0 = drm_dirty_x0 * 8;
-    u32 x1 = (drm_dirty_x1 + 1) * 8;
+    u32 x0 = drm_dirty_x0 * CONS_CELL_W;
+    u32 x1 = (drm_dirty_x1 + 1) * CONS_CELL_W;
     u32 y0 = drm_dirty_y0 * 8;
     u32 y1 = (drm_dirty_y1 + 1) * 8;
     if (x1 > fb->width) x1 = fb->width;
@@ -167,7 +176,7 @@ static const u32 ansi_palette[16] = {
 };
 
 typedef struct { u8 ch; u32 fg; u32 bg; } cons_cell_t;
-#define MAX_CONS_COLS 256
+#define MAX_CONS_COLS 768
 #define MAX_CONS_ROWS 128
 static cons_cell_t cons_screen_static[MAX_CONS_COLS * MAX_CONS_ROWS];
 static cons_cell_t* cons_screen = NULL;
@@ -192,21 +201,21 @@ static void cons_render_cell(u32 x, u32 y, int with_cursor) {
     drm_framebuffer_t* fb = &drm_dev.primary_fb;
     u32 wpl = fb->pitch / 4;
     volatile u32* base = (volatile u32*)fb->vaddr;
-    u32 px = x * 8;
+    u32 px = x * CONS_CELL_W;
     u32 py = y * 8;
     if (cell->ch < 32 || cell->ch > 126) {
         for (u32 dy = 0; dy < 8; dy++) {
-            for (u32 dx = 0; dx < 8; dx++) {
+            for (u32 dx = 0; dx < CONS_CELL_W; dx++) {
                 base[(py + dy) * wpl + px + dx] = bg;
             }
         }
         return;
     }
-    const u8* glyph = font8x8[(int)cell->ch];
+    const u8* glyph = font6x8[(int)cell->ch];
     for (u32 dy = 0; dy < 8; dy++) {
         u8 line = glyph[dy];
-        for (u32 dx = 0; dx < 8; dx++) {
-            base[(py + dy) * wpl + px + dx] = (line & (1 << (7 - dx))) ? fg : bg;
+        for (u32 dx = 0; dx < CONS_CELL_W; dx++) {
+            base[(py + dy) * wpl + px + dx] = (line & (1 << (5 - dx))) ? fg : bg;
         }
     }
 }
@@ -346,7 +355,7 @@ void drm_switch_fb(u64 paddr, void* vaddr, u32 w, u32 h, u32 pitch) {
 
     drm_dev.crtcs[0].fb = fb; drm_dev.crtc.fb = fb;
     drm_dev.crtcs[0].enabled = 1; drm_dev.crtc.enabled = 1;
-    drm_dev.text_cols = w / 8;
+    drm_dev.text_cols = w / CONS_CELL_W;
     drm_dev.text_rows = h / 8;
     drm_dev.cursor_x = 0;
     drm_dev.cursor_y = 0;
@@ -539,7 +548,7 @@ int drm_init(void) {
     }
     drm_mode_set_crtc(drm_dev.crtc.id, fb, 0, 0, &best);
 
-    drm_dev.text_cols = fb->width / 8;
+    drm_dev.text_cols = fb->width / CONS_CELL_W;
     drm_dev.text_rows = fb->height / 8;
     drm_dev.cursor_x = 0;
     drm_dev.cursor_y = 0;
@@ -581,7 +590,7 @@ static void drm_fit_console_to(u32 pw, u32 ph) {
      * framebuffer geometry (width/height/pitch/buffer) must stay as the
      * scanout was set up, otherwise text is drawn with a stride that does
      * not match the buffer and runs past the visible area. */
-    drm_dev.text_cols = pw / 8;
+    drm_dev.text_cols = pw / CONS_CELL_W;
     drm_dev.text_rows = ph / 8;
     if (drm_dev.text_cols > MAX_CONS_COLS) drm_dev.text_cols = MAX_CONS_COLS;
     if (drm_dev.text_rows > MAX_CONS_ROWS) drm_dev.text_rows = MAX_CONS_ROWS;
@@ -1321,6 +1330,52 @@ static int drm_uapi_get_plane(struct drm_mode_get_plane* p) {
     return 0;
 }
 
+/* DRM event queue (page-flip completion + vblank), wire format is
+ * struct drm_event_vblank (32 bytes) as in Linux uAPI. wlroots-class
+ * compositors block in poll() on the DRM fd for flip events; without
+ * this the legacy modeset path hangs at the first flip. */
+#define DRM_EVENT_VBLANK_TYPE 0x01
+#define DRM_EVENT_FLIP_COMPLETE_TYPE 0x02
+#define DRM_MODE_PAGE_FLIP_EVENT_FLAG 0x01
+#define DRM_VBLANK_EVENT_FLAG 0x04000000u
+struct drm_event_vblank_wire {
+    u32 type;
+    u32 length;
+    u64 user_data;
+    u32 tv_sec;
+    u32 tv_usec;
+    u32 sequence;
+    u32 crtc_id;
+};
+#define DRM_EVENT_RING 64
+static struct drm_event_vblank_wire drm_event_ring[DRM_EVENT_RING];
+static u32 drm_event_head = 0, drm_event_tail = 0, drm_event_count = 0;
+static u64 drm_event_seq_total = 0;
+int drm_events_pending(void) { return drm_event_count > 0; }
+u64 drm_events_seq(void) { return drm_event_seq_total; }
+static void drm_event_enqueue(u32 type, u64 user_data, u32 crtc_id) {
+    if (drm_event_count >= DRM_EVENT_RING) return;
+    u64 ms = sched_uptime_ms();
+    struct drm_event_vblank_wire* e = &drm_event_ring[drm_event_head];
+    e->type = type;
+    e->length = sizeof(*e);
+    e->user_data = user_data;
+    e->tv_sec = (u32)(ms / 1000);
+    e->tv_usec = (u32)((ms % 1000) * 1000);
+    e->sequence = (u32)(ms / 16);
+    e->crtc_id = crtc_id;
+    drm_event_head = (drm_event_head + 1) % DRM_EVENT_RING;
+    drm_event_count++;
+    drm_event_seq_total++;
+}
+int drm_pop_event(void* out) {
+    if (!drm_event_count) return 0;
+    *(struct drm_event_vblank_wire*)out = drm_event_ring[drm_event_tail];
+    drm_event_tail = (drm_event_tail + 1) % DRM_EVENT_RING;
+    drm_event_count--;
+    return 1;
+}
+
 static int drm_uapi_page_flip(struct drm_mode_crtc_page_flip* f) {
     if (!f) return -22;
     drm_crtc_t* cr = drm_find_crtc(f->crtc_id ? f->crtc_id : 1);
@@ -1332,6 +1387,8 @@ static int drm_uapi_page_flip(struct drm_mode_crtc_page_flip* f) {
         if (slot >= 0 && slot < DRM_MAX_USER_FBS && user_fb_used[slot]) fb = &user_fb_pool[slot];
     }
     if (!fb) return -2;
+    if (f->flags & DRM_MODE_PAGE_FLIP_EVENT_FLAG)
+        drm_event_enqueue(DRM_EVENT_FLIP_COMPLETE_TYPE, f->user_data, cr->id);
     cr->fb = fb;
     if (cr->id == 1) {
         drm_dev.crtc.fb = fb;
@@ -1346,6 +1403,8 @@ static int drm_uapi_page_flip(struct drm_mode_crtc_page_flip* f) {
 
 static int drm_uapi_wait_vblank(union drm_wait_vblank* v) {
     if (!v) return -22;
+    if (v->request.type & DRM_VBLANK_EVENT_FLAG)
+        drm_event_enqueue(DRM_EVENT_VBLANK_TYPE, v->request.signal, v->request.type & 0xFF);
     u64 seq = drm_vblank_sequence(v->request.type, v->request.sequence);
     v->reply.type     = v->request.type;
     v->reply.sequence = (u32)seq;
@@ -1565,9 +1624,9 @@ static u32 default_cursor[16 * 16] = {
 };
 
 static void drm_mark_dirty_pixels(u32 px0, u32 py0, u32 px1, u32 py1) {
-    u32 cx0 = px0 / 8;
+    u32 cx0 = px0 / CONS_CELL_W;
     u32 cy0 = py0 / 8;
-    u32 cx1 = px1 / 8;
+    u32 cx1 = px1 / CONS_CELL_W;
     u32 cy1 = py1 / 8;
     drm_fb_dirty = 1;
     if (cx0 < drm_dirty_x0) drm_dirty_x0 = cx0;

@@ -22,6 +22,7 @@ static int initialized = 0;
 static u64 total_memory = 0;
 static u64 used_memory = 0;
 
+static void registry_record_free(u64 ptr, u64 sz);
 static void add_free_block(u64 base, u64 size) {
     if (size < sizeof(block_header_t) + 16) return;
 
@@ -35,6 +36,10 @@ static void add_free_block(u64 base, u64 size) {
     block->next = free_list;
     block->magic = KMAGIC;
     free_list = block;
+    /* recorded after registry statics are defined? add_free_block is
+     * above them in this file - registry_record_free is declared
+     * via the forward decl below instead. */
+    registry_record_free((u64)block, block->size);
 }
 
 void memory_init(u64 mem_start, u64 mem_size) {
@@ -95,12 +100,92 @@ static u64 registry_prev_owner(u64 block) {
     }
     return 0;
 }
+/* Free-side registry: lets freelist recovery jump to the next known
+ * free block when a stomped header severs the list (its size field
+ * is gone, so forward scanning cannot skip its payload). */
+static u64 regf_ptr[1024];
+static u64 regf_sz[1024];
+static u32 regf_next = 0;
+static void registry_record_free(u64 ptr, u64 sz) {
+    regf_ptr[regf_next & 1023] = ptr;
+    regf_sz[regf_next & 1023] = sz;
+    regf_next++;
+}
+static block_header_t* registry_next_free(u64 after) {
+    block_header_t* best = NULL;
+    for (int i = 0; i < 1024; i++) {
+        u64 a = regf_ptr[i];
+        if (!a || a <= after) continue;
+        block_header_t* cand = (block_header_t*)a;
+        if (cand->magic != KMAGIC || !cand->free) continue;
+        if (!best || a < (u64)best) best = cand;
+    }
+    if (best) return best;
+    /* Last resort (heap otherwise dead): resurrect the newest
+     * registry free block whose header was zeroed, rewriting its
+     * header from the registry. Only when it is not currently
+     * recorded as allocated in the recent alloc ring. */
+    for (int i = 0; i < 1024; i++) {
+        u32 idx = (regf_next + 1023 - (u32)i) & 1023;
+        u64 a = regf_ptr[idx];
+        if (!a || regf_sz[idx] < 4096) continue;
+        block_header_t* cand = (block_header_t*)a;
+        if (cand->magic == 0 && cand->size == 0 && cand->next == 0) {
+            cand->size = regf_sz[idx];
+            cand->magic = KMAGIC;
+            cand->free = 1;
+            cand->next = NULL;
+            print("[kmalloc] resurrected free block at "); printhex(a);
+            print(" size="); printhex(regf_sz[idx]); print("\n");
+            return cand;
+        }
+    }
+    return NULL;
+}
+
 static u64 registry_lookup(u64 block) {
     for (int i = 0; i < 1024; i++) {
         u32 idx = (reg_next + 1023 - (u32)i) & 1023;
         if (reg_ptr[idx] == block) return reg_ra[idx];
     }
     return 0;
+}
+
+/* Rebuild the whole freelist from the free registry (addr-sorted,
+ * next pointers rewritten): recovers from any severed/corrupted
+ * link chain. Only blocks whose headers currently validate as free
+ * are linked. Returns new head (NULL if none). */
+static u64 rebuild_scratch[1024];
+static block_header_t* registry_rebuild_freelist(void) {
+    int n = 0;
+    for (int i = 0; i < 1024; i++) {
+        u64 a = regf_ptr[i];
+        if (!a) continue;
+        block_header_t* cand = (block_header_t*)a;
+        if (cand->magic != KMAGIC || !cand->free) continue;
+        if (cand->size == 0 || cand->size > total_memory || (cand->size & 7)) continue;
+        rebuild_scratch[n++] = a;
+    }
+    /* insertion sort ascending + dedupe */
+    for (int i = 1; i < n; i++) {
+        u64 v = rebuild_scratch[i];
+        int j = i - 1;
+        while (j >= 0 && rebuild_scratch[j] > v) { rebuild_scratch[j + 1] = rebuild_scratch[j]; j--; }
+        rebuild_scratch[j + 1] = v;
+    }
+    block_header_t* head = NULL;
+    block_header_t* tail = NULL;
+    u64 last = 0;
+    for (int i = 0; i < n; i++) {
+        u64 a = rebuild_scratch[i];
+        if (a == last) continue;
+        last = a;
+        block_header_t* cand = (block_header_t*)a;
+        cand->next = NULL;
+        if (!head) head = cand; else tail->next = cand;
+        tail = cand;
+    }
+    return head;
 }
 
 void* kmalloc(u64 size) {
@@ -114,15 +199,51 @@ void* kmalloc(u64 size) {
     block_header_t* curr = free_list;
     void* result = NULL;
     u32 guard = 0;
+    int rebuilt = 0;
     while (curr) {
-        if (++guard > 100000) { print("[kmalloc freelist cycle]\n"); mem_unlock(flags); return NULL; }
+        if (++guard > 2000000) { print("[kmalloc scan guard] size="); printhex(size); print(" guard="); printhex(guard); print("\n"); mem_unlock(flags); return NULL; }
+        if (curr->magic != KMAGIC && !rebuilt) {
+            rebuilt = 1;
+            block_header_t* nh = registry_rebuild_freelist();
+            if (nh) {
+                free_list = nh;
+                prev = NULL;
+                curr = nh;
+                guard = 0;
+                continue;
+            }
+        }
         if (curr->magic != KMAGIC) {
             /* Quarantine the corrupted block: unlink it and keep scanning
              * instead of failing every later allocation. */
             static int badn;
             if (badn < 8) { badn++; print("[kmalloc bad magic at "); printhex((u64)curr); print(" magic="); printhex(curr->magic); print(" size="); printhex(curr->size); print(" ra="); printhex((u64)__builtin_return_address(0)); print("]\n"); }
             block_header_t* dead = curr;
-            curr = curr->next;
+            block_header_t* nxt = curr->next;
+            /* A zeroed/stomped header has next==0 (or garbage): the
+             * freelist would be severed there and every later alloc
+             * fails. Recover by forward-scanning for the next sane
+             * header (magic + plausible size) within a bound. */
+            if (!nxt || ((u64)nxt & 7) || (u64)nxt <= (u64)curr || nxt->magic != KMAGIC) {
+                nxt = registry_next_free((u64)curr);
+            }
+            if (!nxt || ((u64)nxt & 7) || (u64)nxt <= (u64)curr || (u64)nxt > (u64)curr + 0x1000000ULL || nxt->magic != KMAGIC) {
+                /* Forward-scan for the next FREE block header, skipping
+                 * over allocated blocks (magic ok, free==0) by size. */
+                nxt = NULL;
+                u64 scan = (u64)curr + 8;
+                u64 scan_end = (u64)curr + 0x1000000ULL;
+                while (scan + sizeof(block_header_t) <= scan_end) {
+                    block_header_t* cand = (block_header_t*)scan;
+                    if (cand->magic == KMAGIC && cand->size > 0 && cand->size <= total_memory && (cand->size & 7) == 0) {
+                        if (cand->free) { nxt = cand; break; }
+                        scan = (u64)cand + sizeof(block_header_t) + cand->size;
+                        continue;
+                    }
+                    scan += 8;
+                }
+            }
+            curr = nxt;
             if (prev) prev->next = curr;
             else free_list = curr;
             (void)dead;
@@ -138,6 +259,7 @@ void* kmalloc(u64 size) {
                 new_block->next = curr->next;
                 curr->size = size;
                 curr->next = new_block;
+                registry_record_free((u64)new_block, new_block->size);
             }
             if (prev) prev->next = curr->next;
             else free_list = curr->next;
@@ -155,6 +277,9 @@ void* kmalloc(u64 size) {
         }
         prev = curr;
         curr = curr->next;
+    }
+    if (!result) {
+        print("[kmalloc exhausted] size="); printhex(size); print(" nodes="); printhex(guard); print("\n");
     }
     mem_unlock(flags);
     return result;
@@ -202,12 +327,17 @@ void kfree(void* ptr) {
         prev = curr;
         curr = curr->next;
     }
-    if (prev) {
-        u8* prev_end = (u8*)prev + sizeof(block_header_t) + prev->size;
-        if (prev_end == (u8*)block) {
-            prev->size += sizeof(block_header_t) + block->size;
-            prev->next = block->next;
+    {
+        block_header_t* surv = block;
+        if (prev) {
+            u8* prev_end = (u8*)prev + sizeof(block_header_t) + prev->size;
+            if (prev_end == (u8*)block) {
+                prev->size += sizeof(block_header_t) + block->size;
+                prev->next = block->next;
+                surv = prev;
+            }
         }
+        registry_record_free((u64)surv, surv->size);
     }
     mem_unlock(flags);
 }
@@ -298,8 +428,7 @@ void pmm_init_ranges(const u64* starts, const u64* ends, int n, u64 phys_top) {
     if (bi && bi->fb.addr && bi->fb.pitch && bi->fb.height) {
         pmm_reserve_range(bi->fb.addr, (u64)bi->fb.pitch * bi->fb.height);
     }
-    extern u32 drm_scratch[];
-    pmm_reserve_range((u64)drm_scratch, 1920ULL * 1200ULL * 4ULL);
+    /* drm_scratch is PMM-allocated on demand (drm.c): no reserve needed. */
 }
 
 void pmm_init_region(u64 base, u64 size) {

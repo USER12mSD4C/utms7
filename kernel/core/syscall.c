@@ -606,6 +606,7 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
                 if(p->fds[fd].type==10){ timerfd_obj_t* o=timerfd_get(p,fd); if(o) timerfd_update(o); if((e->items[i].events&1) && o && o->expirations!=0) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==11){ if((e->items[i].events&1) && signalfd_pending_sig(p,fd)) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==FD_TYPE_UNIX){ unix_socket_t* sk=(unix_socket_t*)p->fds[fd].data.unix_sock; if(sk) etseq=sk->write_seq; re |= (u32)unix_poll_fd(fd, (short)e->items[i].events); }
+                if(p->fds[fd].type==FD_TYPE_DRM){ extern int drm_events_pending(void); extern u64 drm_events_seq(void); etseq=drm_events_seq(); if((e->items[i].events&1) && drm_events_pending()) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==FD_TYPE_PTYM || p->fds[fd].type==FD_TYPE_PTYS){ pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); if(e->items[i].events&1){ if(avail>0) re|=1; if(!peer_open) re|=16; } if((e->items[i].events&4)&&space>0) re|=4; } }
             }
             if(e->items[i].events & 0x80000000u){ /* EPOLLET: report on armed edge or writer-seq change (ERR/HUP always) */
@@ -1396,10 +1397,10 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     if (!is_user_pointer((void*)path)) return -1;
 
     char path_buf[256];
-    if (copy_string_from_user(path_buf, (const char*)path, 255) != 0) return -1;
+    if (copy_string_from_user(path_buf, (const char*)path, 255) != 0) { print("[exec] path copy fail\n"); return -1; }
 
     char (*argv_buf)[256] = kmalloc(64 * 256);
-    if (!argv_buf) return -1;
+    if (!argv_buf) { print("[exec] argv kmalloc fail\n"); return -1; }
 
     int argc = 0;
     if (argv_ptr && is_user_pointer((void*)argv_ptr)) {
@@ -1423,7 +1424,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     }
 
     char (*envp_buf)[256] = kmalloc(64 * 256);
-    if (!envp_buf) { kfree(argv_buf); return -1; }
+    if (!envp_buf) { print("[exec] envp kmalloc fail\n"); kfree(argv_buf); return -1; }
     int envc = 0;
     if (envp_ptr && is_user_pointer((void*)envp_ptr)) {
         for (int i = 0; i < 63; i++) {
@@ -1499,7 +1500,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     }
 
     u64* new_pml4 = create_address_space();
-    if (!new_pml4) {
+    if (!new_pml4) { print("[exec] create_address_space fail\n");
         kfree(elf_data);
         kfree(envp_buf);
         kfree(argv_buf);
@@ -1517,6 +1518,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
       if(pe&1) {  }
     }
     if (entry == 0) {
+        print("[exec] elf_load entry==0 path="); print(resolved_path); print("\n");
         free_address_space(new_pml4);
         kfree(elf_data);
         kfree(envp_buf);
@@ -1547,7 +1549,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
         u64 interp_load_bias = 0x20000000ULL;
         elf_tls_info_t interp_tls = {0};
         interp_entry = elf_load_at(interp_data, interp_size, new_pml4, &interp_max, interp_load_bias, &interp_tls);
-        if (interp_entry == 0) {
+        if (interp_entry == 0) { print("[exec] interp entry==0\n");
             free_address_space(new_pml4); kfree(elf_data); kfree(interp_data); kfree(envp_buf); kfree(argv_buf); return -1;
         }
         {
@@ -1568,6 +1570,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     for (u64 i = 0; i < stack_pages; i++) {
         u64 phys = (u64)pmm_alloc_page();
         if (!phys) {
+            print("[exec] user stack pmm fail i="); printnum((u64)i); print("\n");
             free_address_space(new_pml4);
             kfree(elf_data);
             kfree(envp_buf);
@@ -1577,6 +1580,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
         { u64 kold = kcr3_enter(); memset((void*)phys, 0, 4096); kcr3_exit(kold); }
         u64 virt = stack_bottom + i * 4096;
         if (paging_map_for_process(new_pml4, phys, virt, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX) != 0) {
+            print("[exec] stack map fail i="); printnum((u64)i); print("\n");
             pmm_free_page((void*)phys);
             free_address_space(new_pml4);
             kfree(elf_data);
@@ -3416,6 +3420,12 @@ static long poll_core(struct sys_pollfd* kfds, long nfds, long timeout) {
                 if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); short rr=0; if(kfds[i].events&1){ if(avail>0) rr|=1; if(!peer_open) rr|=16; } if((kfds[i].events&4)&&space>0) rr|=4; if(rr){ kfds[i].revents=rr; ready++; } } continue; }
                 if (p->fds[fd].type == FD_TYPE_UNIX) { short re = unix_poll_fd(fd, kfds[i].events); if (re != 0) { kfds[i].revents = re; ready++; } continue; }
                 if (p->fds[fd].type == FD_TYPE_KCHAN) { short re=0; if(kchan_poll_fd(p, fd, kfds[i].events, &re)){kfds[i].revents=re; ready++;} continue; }
+                if (p->fds[fd].type == FD_TYPE_DRM && p->fds[fd].data.vnode) {
+                    extern int drm_events_pending(void);
+                    if ((kfds[i].events & 1) && drm_events_pending()) { kfds[i].revents |= 1; ready++; }
+                    if (kfds[i].events & 4) { kfds[i].revents |= 4; ready++; }
+                    continue;
+                }
                 if ((p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) && p->fds[fd].data.vnode) {
                     if (kfds[i].events & 1) { kfds[i].revents |= 1; ready++; }
                     if (kfds[i].events & 4) { kfds[i].revents |= 4; ready++; }
