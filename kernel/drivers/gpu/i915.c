@@ -870,6 +870,11 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
     /* Pipe on */
     i915_write32_force(PIPEACONF, sc.snap.pipeconf | PIPE_ENABLE);
     (void)i915_read32(PIPEACONF);
+    /* Backlight: restore snapshot PWM values with enable bits set
+     * (CPU ctl2 enable bit31, PCH ctl2 enable bit31 | polarity bit29). */
+    i915_write32_force(0x48254, sc.snap.blc_pwm_cpu_ctl);
+    i915_write32_force(0xC8250, sc.snap.blc_pwm_pch_ctl1);
+    i915_write32_force(0xC8254, sc.snap.blc_pwm_pch_ctl2 | (1u << 31) | (1u << 29));
     /* Plane: stride/surf + enable with BIOS control format bits */
     i915_write32_force(DSPASTRIDE, stride);
     i915_write32_force(0x70184, 0);
