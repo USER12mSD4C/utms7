@@ -1311,7 +1311,7 @@ static long sys_mremap(trap_frame_t* frame, long old_addr, long old_size, long n
     for (u64 i = 0; i < npg; i++) {
         u64 phys = (u64)pmm_alloc_page();
         if (!phys) { if (switched) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory"); return -12; }
-        memset((void*)phys, 0, 4096);
+        { u64 kold = kcr3_enter(); memset((void*)phys, 0, 4096); kcr3_exit(kold); }
         if (paging_map_for_process((u64*)p->cr3, phys, nv + i*4096, PAGE_PRESENT|PAGE_USER|PAGE_WRITABLE|PAGE_NX|PAGE_ZRAMABLE) != 0) {
             pmm_free_page((void*)phys);
             if (switched) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
@@ -1574,7 +1574,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
             kfree(argv_buf);
             return -1;
         }
-        memset((void*)phys, 0, 4096);
+        { u64 kold = kcr3_enter(); memset((void*)phys, 0, 4096); kcr3_exit(kold); }
         u64 virt = stack_bottom + i * 4096;
         if (paging_map_for_process(new_pml4, phys, virt, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX) != 0) {
             pmm_free_page((void*)phys);

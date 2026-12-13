@@ -7,6 +7,11 @@ const LZ4_HASH_SIZE = 4096;
 const LZ4_MINMATCH = 4;
 const LZ4_ACCEL = 1;
 const LZ4_MAX_DIST = 65535;
+
+// Static hash table: a 16KB stack array here overflowed 32KB kernel
+// stacks on the reclaim->compress call chain. Caller serializes
+// (zram compress runs under zr_lock).
+i32[4096] lz4_hash_table;
 const LZ4_MFLIMIT = 12;
 
 fn lz4_hash(u32 seq) -> u32 {
@@ -39,8 +44,7 @@ fn lz4_wildcopy(u8* dst, i32 d, u8* src, i32 s, i32 n) -> u64 {
 
 export fn lz4_compress(u8* src, i32 src_size, u8* dst, i32 dst_cap) -> i32 {
     if (src_size <= 0 || dst_cap <= 0) { return(0); }
-    i32 hash_table[LZ4_HASH_SIZE];
-    for (i32 i = 0; i < LZ4_HASH_SIZE; i++) { hash_table[i] = -1; }
+    for (i32 i = 0; i < LZ4_HASH_SIZE; i++) { lz4_hash_table[i] = -1; }
 
     i32 ip = 0;
     i32 anchor = 0;
@@ -65,8 +69,8 @@ export fn lz4_compress(u8* src, i32 src_size, u8* dst, i32 dst_cap) -> i32 {
     while (ip <= src_limit) {
         u32 seq = lz4_read32(src, ip);
         u32 h = lz4_hash(seq);
-        i32 ref = hash_table[h];
-        hash_table[h] = ip;
+        i32 ref = lz4_hash_table[h];
+        lz4_hash_table[h] = ip;
         if (ref >= 0 && (ip - ref) <= LZ4_MAX_DIST && lz4_read32(src, ref) == seq) {
             i32 lit_len = ip - anchor;
             i32 token_pos = op;

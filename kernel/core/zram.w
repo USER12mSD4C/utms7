@@ -41,6 +41,7 @@ struct ZramState {
     u32 ready;
 }
 
+u8[4352] zram_tmp;
 u64 zram_free_top = 0;
 u64 zram_watermark = 0;
 u64 zram_used = 0;
@@ -111,30 +112,30 @@ fn release_slot_locked(u32 idx) -> u64 {
 
 export fn zram_compress_page(u64 phys, u64* out_slot) -> u64 {
     if (zram_ready == 0 || out_slot == 0) { return(0); }
-    u8[4352] tmp;
-    i32 csz = lz4_compress((u8*)phys, ZRAM_CHUNK, (u8*)tmp, 4352);
+    // Hold zr_lock across compress+install: scratch buffers are static,
+    // and the raw path reads phys under lock so the page cannot be
+    // reclaimed/reused between the lz4 pass and the memcpy.
     zr_lock();
+    i32 csz = lz4_compress((u8*)phys, ZRAM_CHUNK, (u8*)zram_tmp, 4352);
     u32 idx = alloc_slot_locked();
     if (idx == 0xFFFFFFFF) { zram_fail_alloc = zram_fail_alloc + 1; zr_unlock(); return(0); }
-    zr_unlock();
 
     u32 store_raw = 0;
     if (csz <= 0 || csz >= ZRAM_CHUNK - 128) { store_raw = 1; }
     u16 store_size = (u16)csz;
     u64 store_bytes = (u64)csz;
-    u8* src = (u8*)tmp;
+    u8* src = (u8*)zram_tmp;
     if (store_raw != 0) { store_size = ZRAM_RAW_MARKER; store_bytes = ZRAM_CHUNK; src = (u8*)phys; }
 
     u8* buf = kmalloc(store_bytes);
     if (buf == 0) {
-        zr_lock(); zram_fail_alloc = zram_fail_alloc + 1;
+        zram_fail_alloc = zram_fail_alloc + 1;
         if (zram_free_top < ZRAM_MAX_SLOTS) { zram_free_stack[zram_free_top] = idx; zram_free_top = zram_free_top + 1; }
         zr_unlock();
         return(0);
     }
     memcpy(buf, src, store_bytes);
 
-    zr_lock();
     if (zram_slots[idx].data != 0 || zram_slots[idx].size != 0) {
         release_slot_locked(idx); zram_fail_alloc = zram_fail_alloc + 1; zr_unlock(); kfree(buf); return(0);
     }

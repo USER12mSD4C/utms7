@@ -820,6 +820,11 @@ int sched_kill(int pid) {
 static u64 oom_scores[MAX_PROCESSES];
 int sched_oom_kill(void) {
     if (!sched_initialized || !current) return 0;
+    /* Save/restore IF instead of cli/sti: callers may already be inside a
+     * cli region (kcr3 phys-access wrapper in pmm_alloc_page); an
+     * unconditional sti there re-opens a preemption window mid-wrapper. */
+    u64 oom_flags;
+    __asm__ volatile("pushfq; pop %0" : "=r"(oom_flags));
     __asm__ volatile ("cli");
     u32 cur = cur_slot();
     for (u32 i = 0; i < MAX_PROCESSES; i++) {
@@ -847,7 +852,7 @@ int sched_oom_kill(void) {
         print(") pages="); printnum(oom_scores[slot]); print("\n");
         reclaimed = 1;
     }
-    __asm__ volatile ("sti");
+    __asm__ volatile("push %0; popfq" :: "r"(oom_flags) : "memory");
     return reclaimed;
 }
 
