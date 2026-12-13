@@ -325,6 +325,87 @@ static timerfd_obj_t* timerfd_get(process_t* p, int fd) {
     if (i < 0 || i >= MAX_TIMERFDS || !timerfds[i].used) return NULL;
     return &timerfds[i];
 }
+/* inotify: refcounted shared object like eventfd. Watches key on
+ * vfs_node identity; vfs.c ramfs ops call inotify_notify(). */
+#define MAX_INOTIFY 16
+#define INOTIFY_MAX_WATCH 64
+#define INOTIFY_RING 32
+#define IN_MODIFY_MASK 0x00000002u
+#define IN_ATTRIB_MASK 0x00000004u
+#define IN_CLOSE_WRITE_MASK 0x00000008u
+#define IN_MOVED_FROM_MASK 0x00000040u
+#define IN_MOVED_TO_MASK 0x00000080u
+#define IN_CREATE_MASK 0x00000100u
+#define IN_DELETE_MASK 0x00000200u
+#define IN_DELETE_SELF_MASK 0x00000400u
+#define IN_MOVE_SELF_MASK 0x00000800u
+#define IN_ISDIR_MASK 0x40000000u
+#define IN_IGNORED_MASK 0x00008000u
+#define IN_Q_OVERFLOW_MASK 0x00004000u
+typedef struct { int used; int wd; u32 mask; vfs_node_t* node; } inotify_watch_t;
+typedef struct { int wd; u32 mask; u32 cookie; char name[64]; } inotify_event_rec_t;
+typedef struct {
+    int used; int refs;
+    inotify_watch_t watches[INOTIFY_MAX_WATCH];
+    inotify_event_rec_t ring[INOTIFY_RING];
+    int head, tail, count;
+    int next_wd;
+    u64 total;
+} inotify_obj_t;
+static inotify_obj_t inotifies[MAX_INOTIFY];
+
+void inotify_fork_ref(vfs_node_t* obj) {
+    int i = (int)(unsigned long)obj - 1;
+    if (i >= 0 && i < MAX_INOTIFY && inotifies[i].used) inotifies[i].refs++;
+}
+void inotify_close_ref(vfs_node_t* obj) {
+    int i = (int)(unsigned long)obj - 1;
+    if (i >= 0 && i < MAX_INOTIFY && inotifies[i].used) {
+        if (--inotifies[i].refs <= 0) memset(&inotifies[i], 0, sizeof(inotifies[i]));
+    }
+}
+static inotify_obj_t* inotify_get(process_t* p, int fd) {
+    if (!p || fd < 0 || fd >= MAX_FDS || !p->fds[fd].used || p->fds[fd].type != FD_TYPE_INOTIFY) return NULL;
+    int i = (int)(unsigned long)p->fds[fd].data.vnode - 1;
+    if (i < 0 || i >= MAX_INOTIFY || !inotifies[i].used) return NULL;
+    return &inotifies[i];
+}
+static void inotify_enqueue(inotify_obj_t* o, int wd, u32 mask, const char* name) {
+    if (o->count >= INOTIFY_RING) {
+        /* overflow: replace newest with a single overflow marker */
+        o->ring[o->tail] = o->ring[(o->head + INOTIFY_RING - 1) % INOTIFY_RING];
+        inotify_event_rec_t* e = &o->ring[o->tail];
+        e->wd = -1; e->mask = IN_Q_OVERFLOW_MASK; e->cookie = 0; e->name[0] = 0;
+        o->total++;
+        return;
+    }
+    inotify_event_rec_t* e = &o->ring[o->head];
+    e->wd = wd; e->mask = mask; e->cookie = 0;
+    int i = 0;
+    if (name) { while (name[i] && i < 63) { e->name[i] = name[i]; i++; } }
+    e->name[i] = 0;
+    o->head = (o->head + 1) % INOTIFY_RING;
+    o->count++;
+    o->total++;
+}
+void inotify_notify(vfs_node_t* node, vfs_node_t* parent, const char* name, u32 evmask, int isdir) {
+    for (int oi = 0; oi < MAX_INOTIFY; oi++) {
+        inotify_obj_t* o = &inotifies[oi];
+        if (!o->used) continue;
+        for (int wi = 0; wi < INOTIFY_MAX_WATCH; wi++) {
+            inotify_watch_t* w = &o->watches[wi];
+            if (!w->used) continue;
+            u32 m = evmask | (isdir ? IN_ISDIR_MASK : 0);
+            if (node && w->node == node) {
+                if (w->mask & evmask) inotify_enqueue(o, w->wd, m, "");
+                if (evmask & IN_DELETE_SELF_MASK) inotify_enqueue(o, w->wd, IN_IGNORED_MASK, "");
+            } else if (parent && w->node == parent && name) {
+                if (w->mask & evmask) inotify_enqueue(o, w->wd, m, name);
+            }
+        }
+    }
+}
+
 static void timerfd_update(timerfd_obj_t* o) {
     if (!o->used || o->next_ms == 0) return;
     u64 now = sched_uptime_ms();
@@ -607,6 +688,7 @@ static long sys_epoll_pwait(trap_frame_t*f,long epfd,long events,long maxevents,
                 if(p->fds[fd].type==11){ if((e->items[i].events&1) && signalfd_pending_sig(p,fd)) re|=1; if(e->items[i].events&4) re|=4; }
                 if(p->fds[fd].type==FD_TYPE_UNIX){ unix_socket_t* sk=(unix_socket_t*)p->fds[fd].data.unix_sock; if(sk) etseq=sk->write_seq; re |= (u32)unix_poll_fd(fd, (short)e->items[i].events); }
                 if(p->fds[fd].type==FD_TYPE_DRM){ extern int drm_events_pending(void); extern u64 drm_events_seq(void); etseq=drm_events_seq(); if((e->items[i].events&1) && drm_events_pending()) re|=1; if(e->items[i].events&4) re|=4; }
+                if(p->fds[fd].type==FD_TYPE_INOTIFY){ inotify_obj_t* o=inotify_get(p,fd); if(o){ etseq=o->total; if((e->items[i].events&1) && o->count>0) re|=1; if(e->items[i].events&4) re|=4; } }
                 if(p->fds[fd].type==FD_TYPE_PTYM || p->fds[fd].type==FD_TYPE_PTYS){ pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); if(e->items[i].events&1){ if(avail>0) re|=1; if(!peer_open) re|=16; } if((e->items[i].events&4)&&space>0) re|=4; } }
             }
             if(e->items[i].events & 0x80000000u){ /* EPOLLET: report on armed edge or writer-seq change (ERR/HUP always) */
@@ -810,6 +892,35 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
         }
         return (long)got;
     }
+    if (p->fds[fd].type == FD_TYPE_INOTIFY) {
+        inotify_obj_t* o = inotify_get(p, fd);
+        if (!o) return -9;
+        long got = 0;
+        for (;;) {
+            while (o->count > 0) {
+                inotify_event_rec_t* e = &o->ring[o->tail];
+                u32 nlen = 0; while (e->name[nlen]) nlen++;
+                u32 elen = 16 + nlen + 1;
+                if (got + (long)elen > count) {
+                    if (got == 0) return -22;
+                    return got;
+                }
+                u8 hdr[16];
+                i32 wd32 = e->wd;
+                memcpy(hdr, &wd32, 4); memcpy(hdr+4, &e->mask, 4); memcpy(hdr+8, &e->cookie, 4); memcpy(hdr+12, &elen, 4);
+                if (copy_to_user((u8*)buf + got, hdr, 16) != 0) return -14;
+                if (nlen && copy_to_user((u8*)buf + got + 16, e->name, nlen + 1) != 0) return -14;
+                got += elen;
+                o->tail = (o->tail + 1) % INOTIFY_RING;
+                o->count--;
+            }
+            if (got > 0) return got;
+            if (signal_interruptible(p)) return -4;
+            if (p->fds[fd].flags & O_NONBLOCK) return -EAGAIN;
+            sched_sleep(1);
+            if (p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128+sig); }
+        }
+    }
     if (p->fds[fd].type == 9) {
         if ((u64)count < 8) return -22;
         eventfd_obj_t* eo = eventfd_get(p, fd);
@@ -938,7 +1049,9 @@ static long sys_open(trap_frame_t* frame, long path, long flags, long mode, long
     if ((u64)path >= 0xFFFF800000000000ULL) { strncpy(path_buf,(const char*)path,255); path_buf[255]=0; }
     else if (copy_string_from_user(path_buf, (const char*)path, 255) != 0) return -14;
     int fd = -1;
-    for (int i = 3; i < MAX_FDS; i++) {
+    int flim = MAX_FDS;
+    if (p->rlim_nofile_cur && p->rlim_nofile_cur < (u64)MAX_FDS) flim = (int)p->rlim_nofile_cur;
+    for (int i = 3; i < flim; i++) {
         if (!p->fds[i].used) { fd = i; break; }
     }
     if (fd == -1) return -24;
@@ -1036,6 +1149,7 @@ static long sys_close(trap_frame_t* frame, long fd, long a2, long a3, long a4, l
     }
     if (p->fds[fd].type == 10) { timerfd_close_ref(p->fds[fd].data.vnode); p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
     if (p->fds[fd].type == 11){ p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
+    if (p->fds[fd].type == FD_TYPE_INOTIFY) { inotify_close_ref(p->fds[fd].data.vnode); p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
     if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_ref_dec(&p->fds[fd]); p->fds[fd].used=0; p->fds[fd].data.vnode=NULL; p->fds[fd].type=0; return 0; }
     if (p->fds[fd].type == FD_TYPE_KCHAN) return kchan_close_fd(p, fd);
     if ((p->fds[fd].type == FD_TYPE_FILE || p->fds[fd].type == FD_TYPE_DRM) &&
@@ -1096,8 +1210,8 @@ static long sys_getpid(trap_frame_t* frame, long a1, long a2, long a3, long a4, 
 }
 
 
-static long sys_getrlimit(trap_frame_t* f,long res,long rlim,long a3,long a4,long a5,long a6){(void)f;(void)res;(void)a3;(void)a4;(void)a5;(void)a6; if(rlim){ u64 v[2]={0x7FFFFFFFFFFFFFFFULL,0x7FFFFFFFFFFFFFFFULL}; copy_to_user((void*)rlim,v,sizeof(v)); } return 0;}
-static long sys_setrlimit(trap_frame_t* f,long res,long rlim,long a3,long a4,long a5,long a6){(void)f;(void)res;(void)rlim;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
+static long sys_getrlimit(trap_frame_t* f,long res,long rlim,long a3,long a4,long a5,long a6){(void)f;(void)a3;(void)a4;(void)a5;(void)a6; if(rlim){ u64 v[2]={0x7FFFFFFFFFFFFFFFULL,0x7FFFFFFFFFFFFFFFULL}; if(res==7){ process_t* p=sched_current(); v[0]=p&&p->rlim_nofile_cur?p->rlim_nofile_cur:1048576; v[1]=1048576; } copy_to_user((void*)rlim,v,sizeof(v)); } return 0;}
+static long sys_setrlimit(trap_frame_t* f,long res,long rlim,long a3,long a4,long a5,long a6){(void)f;(void)a3;(void)a4;(void)a5;(void)a6; if(res==7&&rlim){ u64 v[2]; if(copy_from_user(v,(void*)rlim,sizeof(v))!=0) return -14; process_t* p=sched_current(); if(p) p->rlim_nofile_cur=v[0]; } return 0;}
 static long sys_sysinfo(trap_frame_t* f,long buf,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; if(!buf) return -14; /* Linux struct sysinfo is 112 bytes; writing 128 overflows the caller's buffer. */ u8 z[112]; memset(z,0,sizeof(z)); u64 up=get_ticks()/1000; memcpy(z,&up,8); u64 ram=memory_used()+memory_free(); memcpy(z+32,&ram,8); u64 freer=memory_free(); memcpy(z+40,&freer,8); copy_to_user((void*)buf,z,sizeof(z)); return 0;}
 static long sys_gettimeofday(trap_frame_t* f,long tv,long tz,long a3,long a4,long a5,long a6){
     (void)f;(void)a3;(void)a4;(void)a5;(void)a6;
@@ -1108,7 +1222,7 @@ static long sys_gettimeofday(trap_frame_t* f,long tv,long tz,long a3,long a4,lon
 static long sys_getrusage(trap_frame_t* f,long who,long usage,long a3,long a4,long a5,long a6){(void)f;(void)who;(void)a3;(void)a4;(void)a5;(void)a6; if(usage&&is_user_pointer((void*)usage)){ u8 z[144]; memset(z,0,sizeof(z)); copy_to_user((void*)usage,z,sizeof(z)); } return 0;}
 static long sys_umask(trap_frame_t* f,long mask,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; static u32 m=022; u32 o=m; m=(u32)mask; return o; }
 static long sys_personality(trap_frame_t* f,long persona,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; if((unsigned long)persona==0xffffffffUL) return 0; return 0; }
-static long sys_prctl(trap_frame_t* f,long opt,long a2,long a3,long a4,long a5,long a6){(void)f;(void)opt;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; if(opt==16){ if(a2&&is_user_pointer((void*)a2)){ char n[16]={0}; process_t* p=sched_current(); if(p){ strncpy(n,p->name,15); copy_to_user((void*)a2,n,16);} } return 0; } return 0; }
+static long sys_prctl(trap_frame_t* f,long opt,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a3;(void)a4;(void)a5;(void)a6; if(opt==16){ if(a2&&is_user_pointer((void*)a2)){ char n[16]={0}; process_t* p=sched_current(); if(p){ strncpy(n,p->name,15); copy_to_user((void*)a2,n,16);} } return 0; } if(opt==38){ process_t* p=sched_current(); if(p) p->no_new_privs=a2?1:0; return 0; } if(opt==39){ process_t* p=sched_current(); if(a2&&is_user_pointer((void*)a2)){ int v=p?p->no_new_privs:0; copy_to_user((void*)a2,&v,4);} return 0; } return 0; }
 static long sys_sched_getaffinity(trap_frame_t* f,long pid,long len,long mask,long a4,long a5,long a6){(void)f;(void)pid;(void)a4;(void)a5;(void)a6; if(mask&&is_user_pointer((void*)mask)){ u8 z[128]; memset(z,0,sizeof(z)); if(len>0){ z[0]=1; if(len>(long)sizeof(z)) len=sizeof(z); copy_to_user((void*)mask,z,(u64)len);} } return 8; }
 static long sys_sched_setaffinity(trap_frame_t* f,long pid,long len,long mask,long a4,long a5,long a6){(void)f;(void)pid;(void)len;(void)mask;(void)a4;(void)a5;(void)a6; return 0; }
 static long sys_clock_getres(trap_frame_t* f,long clk,long res,long a3,long a4,long a5,long a6){(void)f;(void)clk;(void)a3;(void)a4;(void)a5;(void)a6; if(res){ u64 ts[2]={0,1}; copy_to_user((void*)res,ts,sizeof(ts)); } return 0;}
@@ -1783,8 +1897,8 @@ static long sys_waitpid(trap_frame_t* frame, long pid, long status, long options
 }
 
 static long sys_kill(trap_frame_t* frame, long pid, long sig, long a3, long a4, long a5, long a6) {
-    (void)frame; (void)sig; (void)a3; (void)a4; (void)a5; (void)a6;
-    return sched_kill(pid);
+    (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
+    return sched_kill_signal((int)pid, (int)sig);
 }
 
 static long sys_lseek(trap_frame_t* frame, long fd, long offset, long whence, long a4, long a5, long a6) {
@@ -2276,6 +2390,7 @@ static void fd_entry_retain(fd_entry_t* e) {
     else if (e->type == 8 && e->data.vnode) epoll_fork_ref(e->data.vnode);
     else if (e->type == 9 && e->data.vnode) eventfd_fork_ref(e->data.vnode);
     else if (e->type == 10 && e->data.vnode) timerfd_fork_ref(e->data.vnode);
+    else if (e->type == FD_TYPE_INOTIFY && e->data.vnode) inotify_fork_ref(e->data.vnode);
     else if (e->type == FD_TYPE_PTYM || e->type == FD_TYPE_PTYS) pty_ref_inc(e);
     else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) ((unix_socket_t*)e->data.unix_sock)->refs++;
     kpipe_fd_ref(e);
@@ -2286,6 +2401,7 @@ static void fd_entry_release(fd_entry_t* e) {
     else if (e->type == 8 && e->data.vnode) epoll_close_ref(e->data.vnode);
     else if (e->type == 9 && e->data.vnode) eventfd_close_ref(e->data.vnode);
     else if (e->type == 10 && e->data.vnode) timerfd_close_ref(e->data.vnode);
+    else if (e->type == FD_TYPE_INOTIFY && e->data.vnode) inotify_close_ref(e->data.vnode);
     else if (e->type == FD_TYPE_PTYM || e->type == FD_TYPE_PTYS) pty_ref_dec(e);
     else if (e->type == FD_TYPE_UNIX && e->data.unix_sock) {
         unix_socket_t* s = (unix_socket_t*)e->data.unix_sock;
@@ -2466,7 +2582,8 @@ static long sys_ps(trap_frame_t* frame, long processes, long max, long a3, long 
 static long sys_gettime(trap_frame_t* frame, long clk, long tp, long a3, long a4, long a5, long a6) {
     (void)frame; (void)clk; (void)a3; (void)a4; (void)a5; (void)a6;
     if (tp && is_user_pointer((void*)tp)) {
-        u64 t = get_ticks();
+        u64 t = (clk == 0) ? sched_realtime_ms() : get_ticks();
+        if (clk == 0) { u64 ts2[2] = { t/1000, (t%1000)*1000000ULL }; if (copy_to_user((void*)tp, ts2, sizeof(ts2)) != 0) return -14; return 0; }
         u64 ts[2] = { t/1000, (t%1000)*1000000ULL };
         if (copy_to_user((void*)tp, ts, sizeof(ts)) != 0) return -14;
         return 0;
@@ -3021,7 +3138,12 @@ static long sys_prlimit64(trap_frame_t* frame, long pid, long resource,
     (void)frame; (void)pid; (void)resource; (void)new_limit; (void)a5; (void)a6;
     if (old_limit) {
         u64 rlim[2] = { 8u * 1024u * 1024u, 0x7FFFFFFFFFFFFFFFULL };
+        if (resource==7){ process_t* p=sched_current(); rlim[0]=p&&p->rlim_nofile_cur?p->rlim_nofile_cur:1048576; rlim[1]=1048576; }
         if (copy_to_user((void*)old_limit, rlim, sizeof(rlim)) != 0) return -14;
+    }
+    if (new_limit && resource==7) {
+        u64 v[2]; if (copy_from_user(v,(void*)new_limit,sizeof(v))!=0) return -14;
+        process_t* p=sched_current(); if(p) p->rlim_nofile_cur=v[0];
     }
     return 0;
 }
@@ -3420,6 +3542,7 @@ static long poll_core(struct sys_pollfd* kfds, long nfds, long timeout) {
                 if (p->fds[fd].type == FD_TYPE_PTYM || p->fds[fd].type == FD_TYPE_PTYS) { pty_pair_t* pp=pty_of(&p->fds[fd]); if(pp){ int is_m=(p->fds[fd].type==FD_TYPE_PTYM); int avail=is_m?pp->tm_n:(pp->ts_n+pp->eof_pending); int peer_open=is_m?(pp->slave_open>0):(pp->master_open>0); int space=PTY_BUF_SZ-(is_m?pp->ts_n:pp->tm_n); short rr=0; if(kfds[i].events&1){ if(avail>0) rr|=1; if(!peer_open) rr|=16; } if((kfds[i].events&4)&&space>0) rr|=4; if(rr){ kfds[i].revents=rr; ready++; } } continue; }
                 if (p->fds[fd].type == FD_TYPE_UNIX) { short re = unix_poll_fd(fd, kfds[i].events); if (re != 0) { kfds[i].revents = re; ready++; } continue; }
                 if (p->fds[fd].type == FD_TYPE_KCHAN) { short re=0; if(kchan_poll_fd(p, fd, kfds[i].events, &re)){kfds[i].revents=re; ready++;} continue; }
+                if (p->fds[fd].type == FD_TYPE_INOTIFY) { inotify_obj_t* o=inotify_get(p,fd); if((kfds[i].events&1) && o && o->count>0){kfds[i].revents|=1; ready++;} if(kfds[i].events&4){kfds[i].revents|=4; ready++;} continue; }
                 if (p->fds[fd].type == FD_TYPE_DRM && p->fds[fd].data.vnode) {
                     extern int drm_events_pending(void);
                     if ((kfds[i].events & 1) && drm_events_pending()) { kfds[i].revents |= 1; ready++; }
@@ -3931,48 +4054,130 @@ static long sys_mkdirat(trap_frame_t* frame,long dirfd,long path,long mode,long 
     if(resolve_at((int)dirfd,pb,full,sizeof(full))!=0) return -14;
     return vfs_mkdir(full,(u32)mode);
 }
-static long sys_getuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
-static long sys_getgid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
-static long sys_geteuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
-/* Single-user model: every credential is 0.  getresuid/getresgid must
- * still write the values out - callers (xterm, login tools) compare them. */
+static long sys_getuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; process_t* p=sched_current(); return p?(long)p->uid:0;}
+static long sys_getgid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; process_t* p=sched_current(); return p?(long)p->gid:0;}
+static long sys_geteuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; process_t* p=sched_current(); return p?(long)p->euid:0;}
+/* Credential model: UTMS7 is single-privilege by design - ids are
+ * stored per-process and reported honestly (getuid/setuid/getresuid,
+ * /proc status), but any id is accepted from any process (there is
+ * no privilege boundary to enforce). Args are normalized through
+ * (int) casts: 32-bit uid_t arrives zero-extended, -1 = unchanged. */
 static long sys_getres_id(trap_frame_t* f,long p1,long p2,long p3,long a4,long a5,long a6){
     (void)f;(void)a4;(void)a5;(void)a6;
-    u32 z=0;
-    if(p1 && copy_to_user((void*)p1,&z,4)!=0) return -14;
-    if(p2 && copy_to_user((void*)p2,&z,4)!=0) return -14;
-    if(p3 && copy_to_user((void*)p3,&z,4)!=0) return -14;
+    process_t* p=sched_current(); if(!p) return -3;
+    /* Distinguished by caller via separate wrappers below storing
+     * into a thread-local-ish selector is fragile; instead the two
+     * entry points are sys_getresuid/sys_getresgid. */
+    (void)p1;(void)p2;(void)p3;
+    return -38; /* replaced by wrappers */
+}
+static long sys_getegid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; process_t* p=sched_current(); return p?(long)p->egid:0;}
+static long sys_getresuid(trap_frame_t* f,long p1,long p2,long p3,long a4,long a5,long a6){
+    (void)f;(void)a4;(void)a5;(void)a6;
+    process_t* p=sched_current(); if(!p) return -3;
+    u32 r=p->uid, e=p->euid, sv=p->euid;
+    if(p1 && copy_to_user((void*)p1,&r,4)!=0) return -14;
+    if(p2 && copy_to_user((void*)p2,&e,4)!=0) return -14;
+    if(p3 && copy_to_user((void*)p3,&sv,4)!=0) return -14;
     return 0;
 }
-static long sys_getegid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return 0;}
-/* Credential changes: UTMS7 is single-user, every process is root
- * (uid/gid 0).  No-op changes succeed; anything else is refused.
- *
- * Width bug (xterm "unable to reset effective gid"): uid_t/gid_t are
- * 32-bit, and glibc's setegid()->__setresgid(-1, gid, -1) path passes
- * the -1 "unchanged" sentinel through a gid_t function parameter, so
- * it arrives zero-extended as 4294967295, not 64-bit -1.  Comparing
- * the raw 64-bit register against -1 therefore failed with EPERM
- * while setuid()'s direct-literal path (sign-extended -1) succeeded.
- * Normalize every credential argument through a 32-bit int first. */
-static int cred_arg_noop(long v) {
-    int id = (int)v;
-    return id == 0 || id == -1;
-}
-static long sys_setuid_gid(trap_frame_t* f,long id,long a2,long a3,long a4,long a5,long a6){
-    (void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
-    if (cred_arg_noop(id)) return 0;
-    return -1; /* EPERM */
-}
-static long sys_setre_id(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
-    (void)f;(void)a3;(void)a4;(void)a5;(void)a6;
-    if (cred_arg_noop(a1) && cred_arg_noop(a2)) return 0;
-    return -1; /* EPERM */
-}
-static long sys_setres_id_set(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
+static long sys_getresgid(trap_frame_t* f,long p1,long p2,long p3,long a4,long a5,long a6){
     (void)f;(void)a4;(void)a5;(void)a6;
-    if (cred_arg_noop(a1) && cred_arg_noop(a2) && cred_arg_noop(a3)) return 0;
-    return -1; /* EPERM */
+    process_t* p=sched_current(); if(!p) return -3;
+    u32 r=p->gid, e=p->egid, sv=p->egid;
+    if(p1 && copy_to_user((void*)p1,&r,4)!=0) return -14;
+    if(p2 && copy_to_user((void*)p2,&e,4)!=0) return -14;
+    if(p3 && copy_to_user((void*)p3,&sv,4)!=0) return -14;
+    return 0;
+}
+static long sys_setuid(trap_frame_t* f,long id,long a2,long a3,long a4,long a5,long a6){
+    (void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
+    process_t* p=sched_current(); if(!p) return -3;
+    int v=(int)id;
+    if(v>=0){ p->uid=(u32)v; p->euid=(u32)v; }
+    return 0;
+}
+static long sys_setgid(trap_frame_t* f,long id,long a2,long a3,long a4,long a5,long a6){
+    (void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
+    process_t* p=sched_current(); if(!p) return -3;
+    int v=(int)id;
+    if(v>=0){ p->gid=(u32)v; p->egid=(u32)v; }
+    return 0;
+}
+static long sys_setreuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
+    (void)f;(void)a3;(void)a4;(void)a5;(void)a6;
+    process_t* p=sched_current(); if(!p) return -3;
+    if((int)a1>=0) p->uid=(u32)(int)a1;
+    if((int)a2>=0) p->euid=(u32)(int)a2;
+    return 0;
+}
+static long sys_setregid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
+    (void)f;(void)a3;(void)a4;(void)a5;(void)a6;
+    process_t* p=sched_current(); if(!p) return -3;
+    if((int)a1>=0) p->gid=(u32)(int)a1;
+    if((int)a2>=0) p->egid=(u32)(int)a2;
+    return 0;
+}
+static long sys_setresuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
+    (void)f;(void)a4;(void)a5;(void)a6;
+    process_t* p=sched_current(); if(!p) return -3;
+    if((int)a1>=0) p->uid=(u32)(int)a1;
+    if((int)a2>=0) p->euid=(u32)(int)a2;
+    return 0;
+}
+static long sys_setresgid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
+    (void)f;(void)a4;(void)a5;(void)a6;
+    process_t* p=sched_current(); if(!p) return -3;
+    if((int)a1>=0) p->gid=(u32)(int)a1;
+    if((int)a2>=0) p->egid=(u32)(int)a2;
+    return 0;
+}
+static long sys_inotify_init1(trap_frame_t*f,long flags,long a2,long a3,long a4,long a5,long a6){
+    (void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
+    process_t*p=sched_current(); if(!p) return -3;
+    int oi=-1; for(int i=0;i<MAX_INOTIFY;i++) if(!inotifies[i].used){oi=i;break;}
+    if(oi<0) return -24;
+    int fd=-1; for(int i=3;i<MAX_FDS;i++) if(!p->fds[i].used){fd=i;break;}
+    if(fd<0) return -24;
+    memset(&inotifies[oi],0,sizeof(inotifies[oi]));
+    inotifies[oi].used=1; inotifies[oi].refs=1; inotifies[oi].next_wd=1;
+    p->fds[fd].used=1; p->fds[fd].type=FD_TYPE_INOTIFY;
+    p->fds[fd].data.vnode=(vfs_node_t*)(unsigned long)(oi+1);
+    p->fds[fd].pos=0; p->fds[fd].flags=(int)flags;
+    return fd;
+}
+static long sys_inotify_add_watch(trap_frame_t*f,long fd_,long pathp,long mask,long a4,long a5,long a6){
+    (void)f;(void)a4;(void)a5;(void)a6;
+    process_t*p=sched_current(); if(!p) return -9;
+    inotify_obj_t* o=inotify_get(p,(int)fd_); if(!o) return -9;
+    if(!pathp || !is_user_pointer((void*)pathp)) return -14;
+    char path[256];
+    if(copy_string_from_user(path,(const char*)pathp,255)!=0) return -14;
+    vfs_node_t* node=vfs_resolve_path(path);
+    if(!node) return -2;
+    for(int i=0;i<INOTIFY_MAX_WATCH;i++){
+        if(o->watches[i].used && o->watches[i].node==node){ o->watches[i].mask=(u32)mask; return o->watches[i].wd; }
+    }
+    for(int i=0;i<INOTIFY_MAX_WATCH;i++){
+        if(!o->watches[i].used){
+            o->watches[i].used=1; o->watches[i].wd=o->next_wd++; o->watches[i].mask=(u32)mask; o->watches[i].node=node;
+            return o->watches[i].wd;
+        }
+    }
+    return -28;
+}
+static long sys_inotify_rm_watch(trap_frame_t*f,long fd_,long wd,long a4,long a5,long a6,long a7){ (void)a7;
+    (void)f;(void)a4;(void)a5;(void)a6;
+    process_t*p=sched_current(); if(!p) return -9;
+    inotify_obj_t* o=inotify_get(p,(int)fd_); if(!o) return -9;
+    for(int i=0;i<INOTIFY_MAX_WATCH;i++){
+        if(o->watches[i].used && o->watches[i].wd==(int)wd){
+            inotify_enqueue(o, o->watches[i].wd, IN_IGNORED_MASK, "");
+            memset(&o->watches[i],0,sizeof(o->watches[i]));
+            return 0;
+        }
+    }
+    return -22;
 }
 static long sys_gettid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){(void)f;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; process_t* p=sched_current(); return p?p->pid:1;}
 static long sys_tgkill(trap_frame_t* f,long tgid,long tid,long sig,long a4,long a5,long a6){
@@ -4315,12 +4520,12 @@ int syscall_init(void) {
     syscall_table[SYS_getgid] = sys_getgid;
     syscall_table[SYS_geteuid] = sys_geteuid;
     syscall_table[SYS_getegid] = sys_getegid;
-    syscall_table[SYS_setuid] = sys_setuid_gid;
-    syscall_table[SYS_setgid] = sys_setuid_gid;
-    syscall_table[SYS_setreuid] = sys_setre_id;
-    syscall_table[SYS_setregid] = sys_setre_id;
-    syscall_table[SYS_setresuid] = sys_setres_id_set;
-    syscall_table[SYS_setresgid] = sys_setres_id_set;
+    syscall_table[SYS_setuid] = sys_setuid;
+    syscall_table[SYS_setgid] = sys_setgid;
+    syscall_table[SYS_setreuid] = sys_setreuid;
+    syscall_table[SYS_setregid] = sys_setregid;
+    syscall_table[SYS_setresuid] = sys_setresuid;
+    syscall_table[SYS_setresgid] = sys_setresgid;
     syscall_table[SYS_tgkill] = sys_tgkill;
     syscall_table[SYS_gettid] = sys_gettid;
     syscall_table[SYS_getcwd] = sys_getcwd;
@@ -4381,14 +4586,17 @@ int syscall_init(void) {
     syscall_table[287] = sys_timerfd_gettime;
     syscall_table[286] = sys_timerfd_settime;
     syscall_table[283] = sys_timerfd_create;
+    syscall_table[253] = sys_inotify_add_watch;
+    syscall_table[254] = sys_inotify_rm_watch;
+    syscall_table[294] = sys_inotify_init1;
     syscall_table[439] = sys_faccessat; /* faccessat2 */
     syscall_table[326] = sys_copy_file_range;
     syscall_table[115] = sys_stub_zero; /* getgroups */
     syscall_table[116] = sys_stub_zero; /* setgroups */
     /* 107/108 are geteuid/getegid on x86_64: keep their real handlers.
      * glibc implements seteuid/setegid via setresuid/setresgid. */
-    syscall_table[118] = sys_getres_id; /* getresuid */
-    syscall_table[120] = sys_getres_id; /* getresgid */
+    syscall_table[118] = sys_getresuid; /* getresuid */
+    syscall_table[120] = sys_getresgid; /* getresgid */
     syscall_table[435] = sys_clone3;
     syscall_table[434] = sys_enosys; /* pidfd_open TODO */
     syscall_table[424] = sys_enosys; /* pidfd_send_signal TODO */

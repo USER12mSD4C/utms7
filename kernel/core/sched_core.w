@@ -337,6 +337,40 @@ fn ws_kill(u64* S, u32 pid) -> u32 {
     return(0);
 }
 
+// kill(2) target resolution + signal posting: pid>0 single, pid==0
+// caller's group, pid<-1 process group, pid==-1 all but self/init.
+// sig==0 is an existence probe (no posting). Posting sets the single
+// pending slot and wakes blocked targets; mask/handler semantics are
+// enforced at delivery time in the syscall return path. Returns the
+// number of targets signalled (0 = none found).
+fn ws_kill_target(u64* S, i64 pid, u64 sig) -> u64 {
+    u32 cur = (u32)ws_hdr_get(S, WS_H_CURRENT);
+    u64 sent = 0;
+    for (u32 i = 0; i < WS_SLOTS; i++) {
+        u32 st = (u32)ws_get(S, i, WS_STATE);
+        if (st == WS_PROC_UNUSED || st == WS_PROC_ZOMBIE) { continue; }
+        u32 tpid = (u32)ws_get(S, i, WS_PID);
+        i64 want = pid;
+        if (want == 0) { want = -((i64)ws_get(S, cur, WS_PGID)); }
+        int hit = 0;
+        if (want > 0) { if (tpid == (u32)want) { hit = 1; } }
+        else if (want == -1) { if (i != cur && tpid > 1) { hit = 1; } }
+        else { if ((u32)ws_get(S, i, WS_PGID) == (u32)(0 - want)) { hit = 1; } }
+        if (hit == 0) { continue; }
+        sent = sent + 1;
+        if (sig != 0) {
+            ws_put(S, i, WS_PENDING_SIGNAL, sig);
+            if (st == WS_PROC_BLOCKED) {
+                ws_put(S, i, WS_STATE, WS_PROC_READY);
+                ws_put(S, i, WS_WAITING_FOR, 0);
+                ws_enqueue_ready(S, i);
+                ws_hdr_put(S, WS_H_NEED_RESCHED, 1);
+            }
+        }
+    }
+    return(sent);
+}
+
 // OOM policy: pick the process with the largest mapped address space.
 // pid 0 (idle), pid 1 (init) and the caller are never candidates.
 fn ws_oom_pick(u64* S, u64* scores, u32 cur) -> u32 {

@@ -183,10 +183,19 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
                     if (procs[i]->state == 3) state_str = "S";
                     else if (procs[i]->state == 4) state_str = "B";
                     else if (procs[i]->state == 5) state_str = "Z";
-                    len = snprintf(tmp, sizeof(tmp),
-                        "Name:\t%s\nState:\t%s\nPid:\t%d\nPPid:\t%d\nUid:\t0 0 0 0\nGid:\t0 0 0 0\n",
-                        procs[i]->name, state_str,
-                        procs[i]->pid, procs[i]->ppid);
+                    {
+                        u64 ign = 0;
+                        for (int sg = 1; sg < 64; sg++) if (procs[i]->sig_handlers[sg] == 1) ign |= 1ULL << (sg - 1);
+                        len = snprintf(tmp, sizeof(tmp),
+                            "Name:\t%s\nState:\t%s\nPid:\t%d\nPPid:\t%d\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nSigBlk:\t%016llx\nSigIgn:\t%016llx\nNoNewPrivs:\t%u\n",
+                            procs[i]->name, state_str,
+                            procs[i]->pid, procs[i]->ppid,
+                            procs[i]->uid, procs[i]->euid, procs[i]->euid, procs[i]->euid,
+                            procs[i]->gid, procs[i]->egid, procs[i]->egid, procs[i]->egid,
+                            (unsigned long long)procs[i]->sig_mask,
+                            (unsigned long long)ign,
+                            procs[i]->no_new_privs);
+                    }
                     break;
                 }
             }

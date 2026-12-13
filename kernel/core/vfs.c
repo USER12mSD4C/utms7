@@ -140,6 +140,17 @@ static int ramfs_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
     return 0;
 }
 
+extern void inotify_notify(void* node, void* parent, const char* name, u32 mask, int isdir);
+#define IN_EV_MODIFY 0x00000002u
+#define IN_EV_ATTRIB 0x00000004u
+#define IN_EV_CLOSE_WRITE 0x00000008u
+#define IN_EV_MOVED_FROM 0x00000040u
+#define IN_EV_MOVED_TO 0x00000080u
+#define IN_EV_CREATE 0x00000100u
+#define IN_EV_DELETE 0x00000200u
+#define IN_EV_DELETE_SELF 0x00000400u
+#define IN_EV_MOVE_SELF 0x00000800u
+
 static int ramfs_create(vfs_node_t* dir, const char* name, u32 mode) {
     if (!dir || dir->type != VFS_DIR || !name) return -1;
     if (ramfs_find_child(dir, name)) return -1;
@@ -148,6 +159,7 @@ static int ramfs_create(vfs_node_t* dir, const char* name, u32 mode) {
     n->mode = mode;
     n->fs = dir->fs;
     ramfs_add_child(dir, n);
+    inotify_notify(n, dir, name, IN_EV_CREATE, 0);
     return 0;
 }
 
@@ -159,6 +171,7 @@ static int ramfs_mkdir(vfs_node_t* dir, const char* name, u32 mode) {
     n->mode = mode;
     n->fs = dir->fs;
     ramfs_add_child(dir, n);
+    inotify_notify(n, dir, name, IN_EV_CREATE, 1);
     return 0;
 }
 
@@ -170,6 +183,8 @@ static int ramfs_unlink(vfs_node_t* dir, const char* name) {
     if (!child) return -1;
     if (child->type == VFS_DIR && child->children != NULL) return -1;
     if (ramfs_remove_child(dir, child) != 0) return -1;
+    inotify_notify(child, dir, name, IN_EV_DELETE, 0);
+    inotify_notify(child, NULL, NULL, IN_EV_DELETE_SELF, 0);
     ramfs_free_node(child);
     return 0;
 }
@@ -259,6 +274,7 @@ static int ramfs_write(vfs_node_t* node, const void* buf, u64 size, u64 offset) 
     if (offset > node->size) memset(node->data + node->size, 0, offset - node->size);
     memcpy(node->data + offset, buf, size);
     if (end > node->size) node->size = end;
+    inotify_notify(node, NULL, NULL, IN_EV_MODIFY | IN_EV_CLOSE_WRITE, 0);
     return (int)size;
 }
 
@@ -290,6 +306,7 @@ static int ramfs_stat(vfs_node_t* node, u64* size, u32* mode, u8* is_dir) {
 static int ramfs_chmod(vfs_node_t* node, u32 mode) {
     if (!node) return -1;
     node->mode = (node->mode & 0xFFFFF000) | (mode & 0x0FFF);
+    inotify_notify(node, NULL, NULL, IN_EV_ATTRIB, node->type == VFS_DIR);
     return 0;
 }
 
@@ -304,9 +321,12 @@ static int ramfs_rename(vfs_node_t* old_dir, const char* old_name, vfs_node_t* n
         ramfs_free_node(existing);
     }
     if (ramfs_remove_child(old_dir, child) != 0) return -1;
+    inotify_notify(child, old_dir, old_name, IN_EV_MOVED_FROM, child->type == VFS_DIR);
     strncpy(child->name, new_name, VFS_MAX_NAME - 1);
     child->name[VFS_MAX_NAME - 1] = '\0';
     ramfs_add_child(new_dir, child);
+    inotify_notify(child, new_dir, new_name, IN_EV_MOVED_TO, child->type == VFS_DIR);
+    inotify_notify(child, NULL, NULL, IN_EV_MOVE_SELF, child->type == VFS_DIR);
     return 0;
 }
 
@@ -357,6 +377,7 @@ static int ramfs_truncate(vfs_node_t* node, u64 size) {
         memset((u8*)node->data + size, 0, node->size - size);
     }
     node->size = size;
+    inotify_notify(node, NULL, NULL, IN_EV_MODIFY, 0);
     return 0;
 }
 

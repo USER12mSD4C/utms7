@@ -22,6 +22,7 @@
 #define FD_TYPE_KCHAN 4
 #define FD_TYPE_PTYM  12
 #define FD_TYPE_PTYS  13
+#define FD_TYPE_INOTIFY 14
 
 #define TIME_SLICE_MS   10
 #define MAX_PROCESSES       64
@@ -95,6 +96,13 @@ typedef struct process {
     u32 sigaltstack_flags;
     u64 sig_flags[64];   /* rt_sigaction sa_flags per signal (SA_RESTART et al) */
     u64 futex_deadline_ms; /* nonzero while blocked in FUTEX_WAIT with timeout */
+    /* Credential/limit model: real stored values, single-privilege
+     * enforcement (any id accepted; see sys_setuid_gid). 0 = unset
+     * for rlim_nofile_cur (treated as 1048576). Not synced to Wand
+     * slots - C-side only, copied explicitly at fork/clone. */
+    u32 uid; u32 gid; u32 euid; u32 egid;
+    u32 no_new_privs;
+    u64 rlim_nofile_cur;
 } process_t;
 
 struct interrupt_frame {
@@ -133,9 +141,11 @@ int sched_start(void);
 void sched_yield(void);
 void sched_sleep(u32 ms);
 u64 sched_uptime_ms(void);
+u64 sched_realtime_ms(void);
 void sched_exit(int code);
 int sched_waitpid(int pid, int* status, int options);
 int sched_kill(int pid);
+int sched_kill_signal(int pid, int sig);
 u32 sched_get_pid(void);
 u32 sched_get_ppid(void);
 process_t* sched_current(void);

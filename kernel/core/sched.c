@@ -240,6 +240,60 @@ u64 sched_uptime_ms(void) {
     return (u64)pit_ticks * 1000 / PIT_TARGET_HZ;
 }
 
+/* CMOS RTC wall clock: read once, cache epoch-ms base against the
+ * PIT uptime timescale. CLOCK_REALTIME = base + uptime; MONOTONIC
+ * stays pure uptime. Falls back to uptime if RTC reads garbage. */
+static u8 rtc_read_reg(u8 reg) {
+    __asm__ volatile ("outb %0, $0x70" :: "a"((u8)(reg | 0x80)));
+    u8 v;
+    __asm__ volatile ("inb $0x71, %0" : "=a"(v));
+    return v;
+}
+static u64 rtc_epoch_seconds(void) {
+    while (rtc_read_reg(0x0A) & 0x80) { }
+    u8 rb = rtc_read_reg(0x0B);
+    int binary = (rb & 0x04) != 0;
+    int hour24 = (rb & 0x02) != 0;
+    u8 sec = rtc_read_reg(0x00), min = rtc_read_reg(0x02), hour = rtc_read_reg(0x04);
+    u8 day = rtc_read_reg(0x07), mon = rtc_read_reg(0x08), year = rtc_read_reg(0x09);
+    u8 century = rtc_read_reg(0x32);
+    if (!binary) {
+        sec = (sec & 0x0F) + (sec >> 4) * 10;
+        min = (min & 0x0F) + (min >> 4) * 10;
+        hour = (hour & 0x0F) + ((hour >> 4) & 0x07) * 10;
+        day = (day & 0x0F) + (day >> 4) * 10;
+        mon = (mon & 0x0F) + (mon >> 4) * 10;
+        year = (year & 0x0F) + (year >> 4) * 10;
+        century = (century & 0x0F) + (century >> 4) * 10;
+    }
+    u32 full_year;
+    if (century >= 19 && century <= 21) full_year = century * 100 + year;
+    else full_year = (year >= 70) ? 1900 + year : 2000 + year;
+    if (!hour24 && (hour & 0x80)) hour = (hour & 0x0F) + 12;
+    if (!hour24) hour &= 0x7F;
+    if (full_year < 1970 || mon < 1 || mon > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 60) return 0;
+    /* days since civil 1970-01-01 (Howard Hinnant algorithm) */
+    int y = (int)full_year - (mon <= 2 ? 1 : 0);
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned mp = (mon + 9) % 12;
+    unsigned doy = (153 * mp + 2) / 5 + day - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    i64 days = (i64)era * 146097 + (i64)doe - 719468;
+    return (u64)days * 86400 + (u64)hour * 3600 + (u64)min * 60 + sec;
+}
+static u64 rtc_base_ms = 0;
+static int rtc_base_ok = 0;
+u64 sched_realtime_ms(void) {
+    u64 up = sched_uptime_ms();
+    if (!rtc_base_ok) {
+        rtc_base_ok = 1;
+        u64 sec = rtc_epoch_seconds();
+        if (sec > 0) rtc_base_ms = sec * 1000 - up;
+    }
+    return rtc_base_ms + up;
+}
+
 u32 get_ticks(void) {
     /* TSC interpolation removed: it added (now - calibration_tsc) to the
      * ever-growing pit_ticks, double-counting elapsed time so
@@ -832,6 +886,20 @@ int sched_get_processes(process_t** buf, int max) {
 }
 
 
+int sched_kill_signal(int pid, int sig) {
+    if (!sched_initialized) return -1;
+    if (sig < 0 || sig > 64) return -1;
+    __asm__ volatile ("cli");
+    sync_all_to();
+    u64 sent = ws_kill_target(sched_state, (i64)pid, (u64)sig);
+    if (sent > 0) {
+        sync_all_from();
+        sched_need_resched = (int)hf(WS_H_NEED_RESCHED_C);
+    }
+    __asm__ volatile ("sti");
+    return sent > 0 ? 0 : -1;
+}
+
 int sched_kill(int pid) {
     if (!sched_initialized) return -1;
     __asm__ volatile ("cli");
@@ -1002,6 +1070,10 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
 
     memcpy(child->fpu_context, parent->fpu_context, FPU_STATE_SIZE);
     child->fs_base = parent->fs_base;
+    child->uid = parent->uid; child->gid = parent->gid;
+    child->euid = parent->euid; child->egid = parent->egid;
+    child->no_new_privs = parent->no_new_privs;
+    child->rlim_nofile_cur = parent->rlim_nofile_cur;
     child->gs_base = parent->gs_base;
     child->sig_mask = parent->sig_mask;
     child->robust_list = parent->robust_list;
@@ -1014,6 +1086,10 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
     child->sig_restorer = parent->sig_restorer;
 
     child->fs_base = parent->fs_base;
+    child->uid = parent->uid; child->gid = parent->gid;
+    child->euid = parent->euid; child->egid = parent->egid;
+    child->no_new_privs = parent->no_new_privs;
+    child->rlim_nofile_cur = parent->rlim_nofile_cur;
 
     child->kstack = sched_kstack_alloc();
     if (!child->kstack) {
@@ -1468,6 +1544,10 @@ int sched_fork(void *frame_ptr) {
 
     memcpy(child->fpu_context, parent->fpu_context, FPU_STATE_SIZE);
     child->fs_base = parent->fs_base;
+    child->uid = parent->uid; child->gid = parent->gid;
+    child->euid = parent->euid; child->egid = parent->egid;
+    child->no_new_privs = parent->no_new_privs;
+    child->rlim_nofile_cur = parent->rlim_nofile_cur;
     child->gs_base = parent->gs_base;
     child->sig_mask = parent->sig_mask;
     child->robust_list = parent->robust_list;
@@ -1644,6 +1724,10 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
     memcpy(child->fpu_context, parent->fpu_context, FPU_STATE_SIZE);
 
     child->fs_base = parent->fs_base;
+    child->uid = parent->uid; child->gid = parent->gid;
+    child->euid = parent->euid; child->egid = parent->egid;
+    child->no_new_privs = parent->no_new_privs;
+    child->rlim_nofile_cur = parent->rlim_nofile_cur;
     if (clone_settls) {
         child->fs_base = tls;
     }
