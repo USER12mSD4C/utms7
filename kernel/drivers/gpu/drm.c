@@ -78,8 +78,8 @@ static void drm_default_flush(void) {
     }
     u32 x0 = drm_dirty_x0 * 8;
     u32 x1 = (drm_dirty_x1 + 1) * 8;
-    u32 y0 = drm_dirty_y0 * 16;
-    u32 y1 = (drm_dirty_y1 + 1) * 16;
+    u32 y0 = drm_dirty_y0 * 8;
+    u32 y1 = (drm_dirty_y1 + 1) * 8;
     if (x1 > fb->width) x1 = fb->width;
     if (y1 > fb->height) y1 = fb->height;
     u32 bpp = fb->bpp ? fb->bpp : 32;
@@ -193,17 +193,17 @@ static void cons_render_cell(u32 x, u32 y, int with_cursor) {
     u32 wpl = fb->pitch / 4;
     volatile u32* base = (volatile u32*)fb->vaddr;
     u32 px = x * 8;
-    u32 py = y * 16;
+    u32 py = y * 8;
     if (cell->ch < 32 || cell->ch > 126) {
-        for (u32 dy = 0; dy < 16; dy++) {
+        for (u32 dy = 0; dy < 8; dy++) {
             for (u32 dx = 0; dx < 8; dx++) {
                 base[(py + dy) * wpl + px + dx] = bg;
             }
         }
         return;
     }
-    const u8* glyph = font8x16[(int)cell->ch];
-    for (u32 dy = 0; dy < 16; dy++) {
+    const u8* glyph = font8x8[(int)cell->ch];
+    for (u32 dy = 0; dy < 8; dy++) {
         u8 line = glyph[dy];
         for (u32 dx = 0; dx < 8; dx++) {
             base[(py + dy) * wpl + px + dx] = (line & (1 << (7 - dx))) ? fg : bg;
@@ -347,7 +347,7 @@ void drm_switch_fb(u64 paddr, void* vaddr, u32 w, u32 h, u32 pitch) {
     drm_dev.crtcs[0].fb = fb; drm_dev.crtc.fb = fb;
     drm_dev.crtcs[0].enabled = 1; drm_dev.crtc.enabled = 1;
     drm_dev.text_cols = w / 8;
-    drm_dev.text_rows = h / 16;
+    drm_dev.text_rows = h / 8;
     drm_dev.cursor_x = 0;
     drm_dev.cursor_y = 0;
 
@@ -540,7 +540,7 @@ int drm_init(void) {
     drm_mode_set_crtc(drm_dev.crtc.id, fb, 0, 0, &best);
 
     drm_dev.text_cols = fb->width / 8;
-    drm_dev.text_rows = fb->height / 16;
+    drm_dev.text_rows = fb->height / 8;
     drm_dev.cursor_x = 0;
     drm_dev.cursor_y = 0;
     drm_dev.text_fg  = ansi_palette[15];
@@ -582,7 +582,7 @@ static void drm_fit_console_to(u32 pw, u32 ph) {
      * scanout was set up, otherwise text is drawn with a stride that does
      * not match the buffer and runs past the visible area. */
     drm_dev.text_cols = pw / 8;
-    drm_dev.text_rows = ph / 16;
+    drm_dev.text_rows = ph / 8;
     if (drm_dev.text_cols > MAX_CONS_COLS) drm_dev.text_cols = MAX_CONS_COLS;
     if (drm_dev.text_rows > MAX_CONS_ROWS) drm_dev.text_rows = MAX_CONS_ROWS;
     cons_cols = drm_dev.text_cols;
@@ -1017,7 +1017,7 @@ static void cons_clear_screen(void) {
         volatile u32 *p = (volatile u32*)drm_dev.primary_fb.vaddr;
         u32 wpl = drm_dev.primary_fb.pitch / 4;
         u32 w = drm_dev.primary_fb.width;
-        u32 h = drm_dev.text_rows * 16;
+        u32 h = drm_dev.text_rows * 8;
         if (h > drm_dev.primary_fb.height) h = drm_dev.primary_fb.height;
         for (u32 y = 0; y < h; y++) {
             for (u32 x = 0; x < w; x++) p[y*wpl + x] = drm_dev.text_bg;
@@ -1529,9 +1529,9 @@ static u32 default_cursor[16 * 16] = {
 
 static void drm_mark_dirty_pixels(u32 px0, u32 py0, u32 px1, u32 py1) {
     u32 cx0 = px0 / 8;
-    u32 cy0 = py0 / 16;
+    u32 cy0 = py0 / 8;
     u32 cx1 = px1 / 8;
-    u32 cy1 = py1 / 16;
+    u32 cy1 = py1 / 8;
     drm_fb_dirty = 1;
     if (cx0 < drm_dirty_x0) drm_dirty_x0 = cx0;
     if (cy0 < drm_dirty_y0) drm_dirty_y0 = cy0;
