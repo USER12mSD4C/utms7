@@ -98,6 +98,9 @@ typedef struct amdgpu_device {
     u32 crtc_control;
     u64 vram_start;
     u64 fb_offset;
+    u64 vram_end;
+    u32 aper_low;
+    u32 aper_high;
 
     /* Safe diagnostic capture: PCI topology/BAR identity, no GPU MMIO writes. */
     u32 pci_cmd;

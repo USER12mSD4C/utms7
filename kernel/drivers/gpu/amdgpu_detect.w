@@ -150,6 +150,26 @@ fn amdgpu_fb_offset(u64 fb_offset_reg) -> u64 {
     return(((fb_offset_reg & 0xFFFFFF) << 24));
 }
 
+// GMC system-aperture planner (Linux gmc_v8_0_mc_program +
+// amdgpu_gmc_vram_location): vram_end = vram_start + size - 1
+// (non-XGMI single node, fb window == vram window), aperture
+// registers hold frame numbers (addr >> 12). Invalid when size is 0.
+struct WAmdgpuGmcAperture version 1 {
+    u64 vram_end version 1;
+    u32 aper_low version 1;
+    u32 aper_high version 1;
+}
+
+fn amdgpu_gmc_aperture(u64 vram_start, u64 vram_size,
+                       WAmdgpuGmcAperture* out*o) -> u64 {
+    if (vram_size == 0) { return(1); }
+    u64 vend = vram_start + vram_size - 1;
+    out->vram_end = vend;
+    out->aper_low = (u32)(vram_start >> 12);
+    out->aper_high = (u32)(vend >> 12);
+    return(0);
+}
+
 // DCE11 primary-plane scanout planner (BIOS-config preserved swap).
 // GPU VA semantics from Linux 7.2.1 gmc_v8_0.c:
 //   dGPU (RX570): vram_base_offset = 0  -> gpu_va = fb_phys - BAR0_phys

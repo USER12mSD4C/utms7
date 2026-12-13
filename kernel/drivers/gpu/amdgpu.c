@@ -333,6 +333,17 @@ int amdgpu_init(pci_dev_t *pci) {
     g_adev.mc_vm_fb_offset = amdgpu_mmio_read32(&g_adev, AMDGPU_MMMC_VM_FB_OFFSET * 4);
     g_adev.vram_start = amdgpu_fb_base(g_adev.mc_vm_fb_location);
     g_adev.fb_offset = amdgpu_fb_offset(g_adev.mc_vm_fb_offset);
+    {
+        amdgpu_gmc_aperture_t ap;
+        if (amdgpu_gmc_aperture(g_adev.vram_start, g_adev.vram_size, &ap) == 0) {
+            g_adev.vram_end = ap.vram_end;
+            g_adev.aper_low = ap.aper_low;
+            g_adev.aper_high = ap.aper_high;
+            g_adev.gmc.vram_size = g_adev.vram_size;
+            g_adev.gmc.fb_start = g_adev.vram_start;
+            g_adev.gmc.fb_end = ap.vram_end;
+        }
+    }
     g_adev.grph_control = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_CONTROL * 4);
     g_adev.grph_addr_lo = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS * 4);
     g_adev.grph_addr_hi = amdgpu_mmio_read32(&g_adev, AMDGPU_MMGRPH_PRIMARY_SURFACE_ADDRESS_HIGH * 4);
@@ -366,6 +377,8 @@ int amdgpu_init(pci_dev_t *pci) {
     print(" vram_w="); printhex(g_adev.vram_width);
     print(" fb_base=0x"); printhex(g_adev.vram_start);
     print(" fb_off=0x"); printhex(g_adev.fb_offset);
+    print(" vram_end=0x"); printhex(g_adev.vram_end);
+    print(" aper=0x"); printhex(g_adev.aper_low); print("-"); printhex(g_adev.aper_high);
     print(" crtc_ht="); printhex(g_adev.crtc_h_total);
     print(" crtc_vt="); printhex(g_adev.crtc_v_total);
     print(" crtc_ctl="); printhex(g_adev.crtc_control);

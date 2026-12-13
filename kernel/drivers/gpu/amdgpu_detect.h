@@ -18,6 +18,11 @@ u64 amdgpu_vram_size_mb(u64 config_memsize_reg);
 u64 amdgpu_vram_width(u64 mc_arb_ramcfg, u64 mc_shared_chmap);
 u64 amdgpu_fb_base(u64 fb_location_reg);
 u64 amdgpu_fb_offset(u64 fb_offset_reg);
+typedef struct {
+    u64 vram_end;
+    u32 aper_low, aper_high;
+} amdgpu_gmc_aperture_t;
+u64 amdgpu_gmc_aperture(u64 vram_start, u64 vram_size, amdgpu_gmc_aperture_t* out);
 
 typedef struct {
     u32 addr_lo, addr_hi, pitch_dwords, x_end, y_end;
