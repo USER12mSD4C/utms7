@@ -48,9 +48,13 @@ static int mem_found = 0;
 static int pmm_done = 0;
 u64 g_mod_lo = 0, g_mod_hi = 0;
 
+/* Heap-add a range, split around the static page-table pool and
+ * clamped to sub-1GiB: heap pointers are dereferenced while running
+ * on user CR3s whose identity map ends at 1 GiB. PMM frames above
+ * 4 GiB are only ever touched under the kernel CR3 (kcr3_enter),
+ * whose identity map paging_identity_extend() raises to 64 GiB. */
 static void add_avail_region(u64 s, u64 e) {
     if (e <= s) return;
-    /* Keep paging.c static page-table pool out of heap/PMM. */
     const u64 pt_lo = 0x1800000ULL;
     const u64 pt_hi = 0x1C00000ULL;
     if (s < pt_hi && e > pt_lo) {
@@ -58,59 +62,20 @@ static void add_avail_region(u64 s, u64 e) {
         if (e > pt_hi) add_avail_region(pt_hi > s ? pt_hi : s, e);
         return;
     }
-
-    if (!pmm_done && (e - s) >= 16 * 1024 * 1024) {
-        u64 base = (s + 4095) & ~4095ULL;
-
-        if (base < e) {
-            u64 avail = e - base;
-            /* The PMM serves all user pages, page tables and kernel
-             * per-page allocations; the heap only serves block
-             * allocations.  Give the PMM the majority of RAM so normal
-             * workloads do not live in constant reclaim. */
-            u64 psz = (avail / 4) * 3;
-
-            /* Keep at least 256 MiB of the sub-1GiB range for the heap
-             * (heap pointers are dereferenced on user CR3s whose
-             * identity map ends at 1 GiB); PMM may extend to 4 GiB. */
-            {
-                const u64 heap_floor = 0x40000000ULL;
-                const u64 heap_keep = 256 * 1024 * 1024ULL;
-                u64 below1g = (e < heap_floor ? e : heap_floor);
-                if (below1g > base + heap_keep) {
-                    u64 maxpsz = (below1g - heap_keep) - base;
-                    if (psz > maxpsz) psz = maxpsz;
-                }
-            }
-
-            psz &= ~4095ULL;
-
-            if (psz >= 4 * 1024 * 1024) {
-                pmm_init_region(base, psz);
-                pmm_done = 1;
-                if (g_mod_hi > g_mod_lo) pmm_reserve_range(g_mod_lo, g_mod_hi - g_mod_lo);
-                print("[mem] reserved modules "); printhex(g_mod_lo); print("-"); printhex(g_mod_hi); print("\n");
-
-                print("[mem] PMM "); printhex(psz); print(" bytes at "); printhex(base); print("\n");
-                s = base + psz;
-
-                if (s >= e) return;
-            }
-        }
-    }
-
-    {
-        const u64 heap_limit = 0x40000000ULL;
-        u64 he = e < heap_limit ? e : heap_limit;
-        if (he <= s) return;
-        if (!mem_found) {
-            memory_init(s, he - s);
-            mem_found = 1;
-        } else {
-            memory_add_region(s, he - s);
-        }
+    const u64 heap_limit = 0x40000000ULL;
+    u64 he = e < heap_limit ? e : heap_limit;
+    if (he <= s) return;
+    if (!mem_found) {
+        memory_init(s, he - s);
+        mem_found = 1;
+    } else {
+        memory_add_region(s, he - s);
     }
 }
+
+#define MEM_RANGES_MAX 64
+static u64 mem_rng_s[MEM_RANGES_MAX];
+static u64 mem_rng_e[MEM_RANGES_MAX];
 
 static void init_memory_from_multiboot(u64 mb_info_addr) {
     multiboot2_info_header_t* header = (multiboot2_info_header_t*)mb_info_addr;
@@ -128,14 +93,14 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
         tag = (multiboot2_tag_t*)((u8*)tag + ((tag->size + 7) & ~7));
     }
 
-    /* RAM up to 4 GiB is usable by the PMM (kernel identity map is
-     * extended to 4 GiB in paging_init); the heap still adds only
-     * sub-1GiB ranges (see add_avail_region). Above-4GiB regions are
-     * handled in a later pass. */
-    const u64 low_limit = 0x100000000ULL;
+    /* Collect available ranges (clamped to 64 GiB, split around the
+     * loaded modules), then pick the largest one for the PMM. */
+    const u64 phys_cap = 64ULL << 30;
     mem_found = 0;
     pmm_done = 0;
     g_mod_lo = mod_lo; g_mod_hi = mod_hi;
+    int nrng = 0;
+    u64 phys_top = 0;
 
     tag = (multiboot2_tag_t*)(header + 1);
     while (tag->type != MULTIBOOT2_TAG_END) {
@@ -147,21 +112,76 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
                 if (entry->type == MULTIBOOT2_MEMORY_AVAILABLE) {
                     u64 s = entry->base_addr;
                     u64 e = entry->base_addr + entry->length;
-                    if (e > low_limit) e = low_limit;
+                    if (e > phys_cap) e = phys_cap;
                     if (s < kend) s = kend;
                     if (e > s && mod_hi > mod_lo) {
-                        u64 p1e = (e < mod_lo) ? e : mod_lo;
-                        if (p1e > s) add_avail_region(s, p1e);
-                        u64 p2s = (s > mod_hi) ? s : mod_hi;
-                        if (e > p2s) add_avail_region(p2s, e);
-                    } else if (e > s) {
-                        add_avail_region(s, e);
+                        u64 segs[2][2] = {{s, (e < mod_lo) ? e : mod_lo},
+                                          {(s > mod_hi) ? s : mod_hi, e}};
+                        for (int k = 0; k < 2; k++) {
+                            if (segs[k][1] > segs[k][0] && nrng < MEM_RANGES_MAX) {
+                                mem_rng_s[nrng] = segs[k][0];
+                                mem_rng_e[nrng] = segs[k][1];
+                                nrng++;
+                                if (segs[k][1] > phys_top) phys_top = segs[k][1];
+                            }
+                        }
+                    } else if (e > s && nrng < MEM_RANGES_MAX) {
+                        mem_rng_s[nrng] = s;
+                        mem_rng_e[nrng] = e;
+                        nrng++;
+                        if (e > phys_top) phys_top = e;
                     }
                 }
                 entry = (multiboot2_mmap_entry_t*)((u8*)entry + mmap_tag->entry_size);
             }
         }
         tag = (multiboot2_tag_t*)((u8*)tag + ((tag->size + 7) & ~7));
+    }
+
+    /* Kernel-CR3 identity must cover every PMM frame before the PMM
+     * bitmap (placed at the PMM region base) is touched. */
+    paging_identity_extend(phys_top);
+
+    int pmm_idx = -1;
+    u64 pmm_best = 0;
+    for (int i = 0; i < nrng; i++) {
+        u64 sz = mem_rng_e[i] - mem_rng_s[i];
+        if (sz >= 16 * 1024 * 1024ULL && sz > pmm_best) {
+            pmm_best = sz;
+            pmm_idx = i;
+        }
+    }
+
+    u64 pmm_heap_s = 0;
+    if (pmm_idx >= 0) {
+        u64 base = (mem_rng_s[pmm_idx] + 4095) & ~4095ULL;
+        u64 avail = mem_rng_e[pmm_idx] - base;
+        u64 psz = (avail / 4) * 3;
+        /* If the PMM region starts below 1 GiB, keep >=256 MiB of the
+         * sub-1GiB span for the heap. */
+        const u64 heap_floor = 0x40000000ULL;
+        const u64 heap_keep = 256 * 1024 * 1024ULL;
+        u64 below1g = mem_rng_e[pmm_idx] < heap_floor ? mem_rng_e[pmm_idx] : heap_floor;
+        if (base < heap_floor && below1g > base + heap_keep) {
+            u64 maxpsz = (below1g - heap_keep) - base;
+            if (psz > maxpsz) psz = maxpsz;
+        }
+        psz &= ~4095ULL;
+        if (psz >= 4 * 1024 * 1024ULL) {
+            pmm_init_region(base, psz);
+            pmm_done = 1;
+            print("[mem] PMM "); printhex(psz); print(" bytes at "); printhex(base); print("\n");
+            if (g_mod_hi > g_mod_lo) pmm_reserve_range(g_mod_lo, g_mod_hi - g_mod_lo);
+            pmm_heap_s = base + psz;
+        }
+    }
+
+    for (int i = 0; i < nrng; i++) {
+        if (i == pmm_idx && pmm_done) {
+            add_avail_region(pmm_heap_s, mem_rng_e[i]);
+        } else {
+            add_avail_region(mem_rng_s[i], mem_rng_e[i]);
+        }
     }
     if (!mem_found) {
         print("[memory:FAIL] no available memory\n");

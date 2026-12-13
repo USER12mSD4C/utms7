@@ -16,6 +16,7 @@
 #define ZRAM_PTE_SLOT(pte) (((pte) >> 12) & 0xFFFFFFFFFULL)
 
 int paging_init(void);
+void paging_identity_extend(u64 limit);
 
 int paging_map(u64 phys_addr, u64 virt_addr, u64 flags);
 int paging_map_range(u64 phys_start, u64 virt_start, u64 size, u64 flags);
