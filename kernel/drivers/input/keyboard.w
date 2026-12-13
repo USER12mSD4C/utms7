@@ -48,6 +48,9 @@ fn e0_code(u8 sc) -> u16 {
 }
 
 export fn kbd_handle_scancode(u8 sc) -> u64 {
+    // 0x00/0xFF are not valid set-1 scancodes (spurious IRQ / overrun
+    // markers some controllers emit): never let them reach evdev/tty.
+    if (sc == 0x00 || sc == 0xFF) { sched_wakeup_irq_kbd(); return(0); }
     u64 s = kbd_st();
     u32 e0 = mem_load_u32(s + 20);
     u32 e1 = mem_load_u32(s + 24);

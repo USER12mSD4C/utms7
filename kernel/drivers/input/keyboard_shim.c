@@ -80,8 +80,16 @@ void keyboard_handler(void) {
 }
 
 static void serial_handler(void) {
-    while (inb(0x3FD) & 1) {
+    for (;;) {
+        u8 lsr = inb(0x3FD);
+        if (!(lsr & 1)) break;
         u8 c = inb(0x3F8);
+        /* Drop bytes framed with overrun/parity/framing/break errors:
+         * on real hardware a floating/noisy RX line produces exactly
+         * these, and injecting them put invalid UTF-8 garbage (the
+         * "symbol from nowhere") into the console tty, crashing
+         * readline-based shells with Io(Kind(InvalidData)). */
+        if ((lsr & 0x1E) || c == 0) continue;
         if (c == '\r') c = '\n';
         keyboard_inject_char(c);
     }
@@ -129,7 +137,12 @@ int keyboard_data_ready(void) { return kbd_state.head != kbd_state.tail || seria
 u8 keyboard_getc(void) {
     while (kbd_state.head == kbd_state.tail) {
         if (serial_data_ready()) {
+            u8 lsr = inb(0x3FD);
             u8 c = inb(0x3F8);
+            /* Same LSR-error discard as serial_handler: never hand a
+             * noise-framed byte to the tty readers (syscall fd0 path
+             * consumes keyboard_getc directly, unfiltered). */
+            if ((lsr & 0x1E) || c == 0) continue;
             if (c == '\r') c = '\n';
             return c;
         }
