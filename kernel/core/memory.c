@@ -88,7 +88,18 @@ void* kmalloc(u64 size) {
     u32 guard = 0;
     while (curr) {
         if (++guard > 100000) { print("[kmalloc freelist cycle]\n"); mem_unlock(flags); return NULL; }
-        if (curr->magic != KMAGIC) { print("[kmalloc bad magic at "); printhex((u64)curr); print(" magic="); printhex(curr->magic); print(" size="); printhex(curr->size); print("]\n"); mem_unlock(flags); return NULL; }
+        if (curr->magic != KMAGIC) {
+            /* Quarantine the corrupted block: unlink it and keep scanning
+             * instead of failing every later allocation. */
+            static int badn;
+            if (badn < 8) { badn++; print("[kmalloc bad magic at "); printhex((u64)curr); print(" magic="); printhex(curr->magic); print(" size="); printhex(curr->size); print(" ra="); printhex((u64)__builtin_return_address(0)); print("]\n"); }
+            block_header_t* dead = curr;
+            curr = curr->next;
+            if (prev) prev->next = curr;
+            else free_list = curr;
+            (void)dead;
+            continue;
+        }
         if (curr->free && curr->size >= size) {
             u64 remaining = curr->size - size;
             if (remaining >= sizeof(block_header_t) + 16) {
