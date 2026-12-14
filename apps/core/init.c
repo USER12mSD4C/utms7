@@ -222,7 +222,7 @@ int main(void) {
         struct stat xst;
         int xlog = -1;
         if (stat("/xorg/bin/Xorg", &xst) != 0) {
-            /* ONLY removable-stick candidates (sdb*/sdc*): never auto-mount
+            /* ONLY removable-stick candidates (sdb and sdc families): never auto-mount
              * the internal disk (sda*) at /xorg. On the T420 the mount loop
              * wedged on the internal disk's ext4 (mount+sync of a foreign
              * filesystem), so the shell never launched. A mount that does
