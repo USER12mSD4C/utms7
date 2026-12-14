@@ -1027,7 +1027,7 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
         return (long)got;
     }
 
-    if (p->fds[fd].type != 0) { if(fd==2) {print("[w badtype fd2 t="); printnum((u64)p->fds[fd].type); print("]");} return -1; }
+    if (p->fds[fd].type != 0 && p->fds[fd].type != FD_TYPE_DRM) { if(fd==2) {print("[w badtype fd2 t="); printnum((u64)p->fds[fd].type); print("]");} return -1; }
     vfs_node_t* node = p->fds[fd].data.vnode;
     if (!node) { if(fd==2) print("[w nonode fd2]"); return -1; }
     u8* tmp_buf = kmalloc(count);
@@ -4148,7 +4148,12 @@ static long sys_inotify_init1(trap_frame_t*f,long flags,long a2,long a3,long a4,
     p->fds[fd].pos=0; p->fds[fd].flags=(int)flags;
     return fd;
 }
+static long sys_inotify_init1(trap_frame_t*f,long flags,long a2,long a3,long a4,long a5,long a6);
+static long sys_inotify_init(trap_frame_t*f,long a1,long a2,long a3,long a4,long a5,long a6){
+    return sys_inotify_init1(f,0,a2,a3,a4,a5,a6);
+}
 static long sys_inotify_add_watch(trap_frame_t*f,long fd_,long pathp,long mask,long a4,long a5,long a6){
+(void)mask;
     (void)f;(void)a4;(void)a5;(void)a6;
     process_t*p=sched_current(); if(!p) return -9;
     inotify_obj_t* o=inotify_get(p,(int)fd_); if(!o) return -9;
@@ -4588,8 +4593,9 @@ int syscall_init(void) {
     syscall_table[287] = sys_timerfd_gettime;
     syscall_table[286] = sys_timerfd_settime;
     syscall_table[283] = sys_timerfd_create;
-    syscall_table[253] = sys_inotify_add_watch;
-    syscall_table[254] = sys_inotify_rm_watch;
+    syscall_table[253] = sys_inotify_init; /* __NR_inotify_init */
+    syscall_table[254] = sys_inotify_add_watch;
+    syscall_table[255] = sys_inotify_rm_watch;
     syscall_table[294] = sys_inotify_init1;
     syscall_table[439] = sys_faccessat; /* faccessat2 */
     syscall_table[326] = sys_copy_file_range;

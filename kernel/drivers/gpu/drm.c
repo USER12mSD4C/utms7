@@ -515,6 +515,11 @@ int drm_init(void) {
 
     drm_framebuffer_t* fb = &drm_dev.primary_fb;
     if (fb->width == 0 || fb->height == 0 || fb->paddr == 0) {
+        /* Boot-time scratch allocation ran before PMM init and
+         * failed; retry now (module init runs after memory init). */
+        drm_use_scratch();
+    }
+    if (fb->width == 0 || fb->height == 0 || fb->paddr == 0) {
         return -1;
     }
 
@@ -609,7 +614,10 @@ static void drm_fit_console_to(u32 pw, u32 ph) {
 }
 
 int drm_late_init(void) {
-    if (!drm_dev.initialized) return -1;
+    if (!drm_dev.initialized) {
+        int rc = drm_init();
+        if (rc != 0) return rc;
+    }
 
     /* Always try to detect real panel size from i915 BIOS/pipe state when
      * MMIO snapshot is available. This fixes console going below visible area
