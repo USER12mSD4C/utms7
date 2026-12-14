@@ -72,7 +72,8 @@ const M_GID = 376;
 const M_MOUNT_FLAGS = 380;
 const M_JOURNAL_ACTIVE = 400;
 const M_JOURNAL_COUNT = 404;
-const M_SIZE = 416;
+const M_QUOTA_TBL = 416;
+const M_SIZE = 424;
 
 const UFS_ICACHE_SLOTS = 64;
 const ICE_INO = 0;
@@ -421,6 +422,64 @@ fn journal_commit(u64 m) -> u64 {
     return(0);
 }
 
+// --- Per-uid quotas --------------------------------------------------
+// In-memory accounting table (1024 slots by uid&1023), rebuilt by an
+// inode-table scan at mount; limits from superblock hard fields
+// (0 = unlimited). Block counts are in 512-byte units (IN_BLOCKS).
+fn quota_tbl(u64 m) -> u64 { return(m_u64(m, M_QUOTA_TBL)); }
+
+fn quota_check_inode(u64 m, u32 uid) -> i32 {
+    u64 t = quota_tbl(m);
+    if (t == 0) { return(0); }
+    u32 hard = sb_u32(m, SB_QUOTA_INODES_HARD);
+    if (hard == 0) { return(0); }
+    u32 idx = (uid & 1023) * 8;
+    if (mem_load_u32(t + idx + 4) >= hard) { return(0 - (i32)ENOSPC); }
+    return(0);
+}
+
+fn quota_check_blocks(u64 m, u32 uid, u32 delta512) -> i32 {
+    u64 t = quota_tbl(m);
+    if (t == 0) { return(0); }
+    u32 hard = sb_u32(m, SB_QUOTA_BLOCKS_HARD);
+    if (hard == 0) { return(0); }
+    u32 idx = (uid & 1023) * 8;
+    if (mem_load_u32(t + idx) + delta512 > hard) { return(0 - (i32)ENOSPC); }
+    return(0);
+}
+
+fn quota_add(u64 m, u32 uid, i32 d_inodes, i32 d_blocks) -> u64 {
+    u64 t = quota_tbl(m);
+    if (t == 0) { return(0); }
+    u32 idx = (uid & 1023) * 8;
+    u32 ino = mem_load_u32(t + idx + 4);
+    u32 blk = mem_load_u32(t + idx);
+    if (d_inodes >= 0) { ino = ino + (u32)d_inodes; } else { ino = ino - (u32)(0 - d_inodes); }
+    if (d_blocks >= 0) { blk = blk + (u32)d_blocks; } else { blk = blk - (u32)(0 - d_blocks); }
+    mem_store_u32(t + idx + 4, ino);
+    mem_store_u32(t + idx, blk);
+    return(0);
+}
+
+fn quota_scan_mount(u64 m) -> u64 {
+    u64 t = kmalloc(8192);
+    if (t == 0) { return(0); }
+    memset(t, 0, 8192);
+    m_set_u64(m, M_QUOTA_TBL, t);
+    u64 ib = m_u64(m, M_INODE_BUF);
+    if (ib == 0) { return(0); }
+    u32 icount = sb_u32(m, SB_INODE_COUNT);
+    for (u32 ino = 1; ino <= icount; ino++) {
+        if (read_inode(m, ino, ib) != 0) { continue; }
+        if (mem_load_u16(ib + IN_MODE) == 0) { continue; }
+        u32 uid = (u32)mem_load_u16(ib + IN_UID);
+        u32 idx = (uid & 1023) * 8;
+        mem_store_u32(t + idx + 4, mem_load_u32(t + idx + 4) + 1);
+        mem_store_u32(t + idx, mem_load_u32(t + idx) + mem_load_u32(ib + IN_BLOCKS));
+    }
+    return(0);
+}
+
 fn disk_write_block(u64 m, u32 b, u64 buf) -> i32 {
     if (m_u32(m, M_JOURNAL_ACTIVE) != 0) {
         u32 js = sb_u32(m, SB_JOURNAL_START);
@@ -674,6 +733,9 @@ fn free_inode(u64 m, u32 ino) -> u64 {
     if (ino > sb_u32(m, SB_INODE_COUNT)) { return(0); }
     u64 inp = m_u64(m, M_INODE_BUF);
     if (read_inode(m, ino, inp) != 0) { return(0); }
+    if (mem_load_u16(inp + IN_MODE) != 0) {
+        quota_add(m, (u32)mem_load_u16(inp + IN_UID), 0 - 1, 0 - (i32)mem_load_u32(inp + IN_BLOCKS));
+    }
     memset(inp, 0, IN_SIZEOF);
     write_inode(m, ino, inp);
     sb_set_u32(m, SB_FREE_INODES, sb_u32(m, SB_FREE_INODES) + 1);
@@ -917,6 +979,8 @@ fn ufs_w_create(u64 dir, u64 name, u32 mode) -> i32 {
     u32 dir_ino = node_ino(dir);
     u32 existing = 0;
     if (find_in_dir(m, dir_ino, name, existing*adr) == 0) { m_unlock(m); return(0 - (i32)EEXIST); }
+    i32 qrc1 = quota_check_inode(m, vfs_current_uid());
+    if (qrc1 != 0) { m_unlock(m); return(qrc1); }
     u32 ino = alloc_inode(m);
     if (ino == 0) { m_unlock(m); return(0 - (i32)ENOSPC); }
     u64 in_ptr = kmalloc(IN_SIZEOF);
@@ -931,6 +995,7 @@ fn ufs_w_create(u64 dir, u64 name, u32 mode) -> i32 {
     i32 res = write_inode(m, ino, in_ptr);
     kfree(in_ptr);
     if (res != 0) { free_inode(m, ino); m_unlock(m); return(res); }
+    quota_add(m, vfs_current_uid(), 1, 0);
     res = add_to_dir(m, dir_ino, ino, name, 1);
     m_unlock(m);
     return(res);
@@ -944,6 +1009,8 @@ fn ufs_w_mkdir(u64 dir, u64 name, u32 mode) -> i32 {
     u32 dir_ino = node_ino(dir);
     u32 existing = 0;
     if (find_in_dir(m, dir_ino, name, existing*adr) == 0) { m_unlock(m); return(-1); }
+    i32 qrc1 = quota_check_inode(m, vfs_current_uid());
+    if (qrc1 != 0) { m_unlock(m); return(qrc1); }
     u32 ino = alloc_inode(m);
     if (ino == 0) { m_unlock(m); return(-1); }
     u64 in_ptr = kmalloc(IN_SIZEOF);
@@ -973,6 +1040,7 @@ fn ufs_w_mkdir(u64 dir, u64 name, u32 mode) -> i32 {
     mem_store_u8(e2 + DE_NAME_LEN, 2);
     write_block(m, b, bb);
     write_inode(m, ino, in_ptr);
+    quota_add(m, vfs_current_uid(), 1, 8);
     kfree(in_ptr);
     i32 rc = add_to_dir(m, dir_ino, ino, name, 2);
     m_unlock(m);
@@ -1085,6 +1153,14 @@ fn ufs_w_write(u64 node, u64 buf, u64 size, u64 offset) -> i32 {
     u64 in_ptr = kmalloc(IN_SIZEOF);
     if (in_ptr == 0) { m_unlock(m); return(-1); }
     if (read_inode(m, ino, in_ptr) != 0) { kfree(in_ptr); m_unlock(m); return(-1); }
+    u32 qowner = (u32)mem_load_u16(in_ptr + IN_UID);
+    u32 qold512 = mem_load_u32(in_ptr + IN_BLOCKS);
+    u64 qend = offset + size;
+    u32 qnew512 = (u32)((qend + 511) / 512);
+    if (qend > (u64)mem_load_u32(in_ptr + IN_SIZE) && qnew512 > qold512) {
+        i32 qrc = quota_check_blocks(m, qowner, qnew512 - qold512);
+        if (qrc != 0) { kfree(in_ptr); m_unlock(m); return(qrc); }
+    }
     u32 start_block = (u32)(offset / UFS_BLOCK_SIZE);
     u32 start_off = (u32)(offset % UFS_BLOCK_SIZE);
     u64 written = 0;
@@ -1113,6 +1189,7 @@ fn ufs_w_write(u64 node, u64 buf, u64 size, u64 offset) -> i32 {
     }
     mem_store_u32(in_ptr + IN_MTIME, get_ticks());
     write_inode(m, ino, in_ptr);
+    quota_add(m, qowner, 0, (i32)mem_load_u32(in_ptr + IN_BLOCKS) - (i32)qold512);
     ufs_node_set_size(node, (u64)mem_load_u32(in_ptr + IN_SIZE));
     kfree(in_ptr);
     m_unlock(m);
@@ -1131,6 +1208,15 @@ fn ufs_w_truncate(u64 node, u64 size) -> i32 {
     if (in_ptr == 0) { m_unlock(m); return(-1); }
     if (read_inode(m, ino, in_ptr) != 0) { kfree(in_ptr); m_unlock(m); return(-1); }
     u32 fsize = mem_load_u32(in_ptr + IN_SIZE);
+    u32 qowner2 = (u32)mem_load_u16(in_ptr + IN_UID);
+    u32 qold512_2 = mem_load_u32(in_ptr + IN_BLOCKS);
+    if (size > (u64)fsize) {
+        u32 qnew512 = (u32)(((u32)size + 511) / 512);
+        if (qnew512 > qold512_2) {
+            i32 qrc = quota_check_blocks(m, qowner2, qnew512 - qold512_2);
+            if (qrc != 0) { kfree(in_ptr); m_unlock(m); return(qrc); }
+        }
+    }
     if (size < (u64)fsize) {
         u32 keep_blocks = (u32)((size + UFS_BLOCK_SIZE - 1) / UFS_BLOCK_SIZE);
         u32 seen = 0;
@@ -1181,6 +1267,7 @@ fn ufs_w_truncate(u64 node, u64 size) -> i32 {
     mem_store_u32(in_ptr + IN_BLOCKS, ((u32)size + 511) / 512);
     mem_store_u32(in_ptr + IN_MTIME, get_ticks());
     write_inode(m, ino, in_ptr);
+    quota_add(m, qowner2, 0, (i32)mem_load_u32(in_ptr + IN_BLOCKS) - (i32)qold512_2);
     ufs_node_set_size(node, size);
     kfree(in_ptr);
     m_unlock(m);
@@ -1677,6 +1764,7 @@ fn mount_common(u64 m) -> i32 {
     m_set_u32(m, M_ICACHE_CLOCK, 0);
     m_set_u32(m, M_RA_LAST_BLOCK, 0xFFFFFFFF);
     m_set_u32(m, M_RA_SEQ_COUNT, 0);
+    quota_scan_mount(m);
     u32 flags = mem_load_u32(sbp + SB_FLAGS);
     mem_store_u32(sbp + SB_FLAGS, flags & ~SB_FLAG_CLEAN);
     mem_store_u32(sbp + SB_MOUNT_COUNT, mem_load_u32(sbp + SB_MOUNT_COUNT) + 1);

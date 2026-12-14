@@ -3934,7 +3934,24 @@ static long sys_pwrite64(trap_frame_t* frame, long fd, long buf, long count, lon
     process_t* p=sched_current();
     if(!p||fd<0||fd>=MAX_FDS||!p->fds[fd].used) return -9;
     if(p->fds[fd].type!=FD_TYPE_FILE||!p->fds[fd].data.vnode) return -9;
-    return vfs_write(p->fds[fd].data.vnode, (u8*)buf, (u64)count, (u64)offset);
+    if(!is_user_pointer((void*)buf)) return -14;
+    if(count < 0 || offset < 0) return -22;
+    /* Copy in chunks: vfs_write must never dereference the user pointer
+     * directly (it runs under kernel CR3, where user VA reads garbage). */
+    u64 done = 0;
+    while (done < (u64)count) {
+        u64 chunk = (u64)count - done;
+        if (chunk > 65536) chunk = 65536;
+        u8* tmp = kmalloc(chunk);
+        if (!tmp) return done ? (long)done : -12;
+        if (copy_from_user(tmp, (void*)(buf + done), chunk) != 0) { kfree(tmp); return done ? (long)done : -14; }
+        long r = vfs_write(p->fds[fd].data.vnode, tmp, chunk, (u64)offset + done);
+        kfree(tmp);
+        if (r < 0) return done ? (long)done : r;
+        done += (u64)r;
+        if ((u64)r < chunk) break;
+    }
+    return (long)done;
 }
 
 static long sys_uname(trap_frame_t* frame, long buf, long a2, long a3, long a4, long a5, long a6) {
