@@ -564,9 +564,27 @@ int main(void) {
         if (xlog >= 0) close(xlog);
     }
 
+    /* Late-boot diagnostics dump (visible on screen even if the
+     * shell never launches): display mode + i915 state. */
+    {
+        const char* diagfiles[] = { "/proc/i915_diag", "/proc/fb", 0 };
+        for (int df = 0; diagfiles[df]; df++) {
+            char dbuf[2048];
+            int dfd = open(diagfiles[df], 0);
+            if (dfd >= 0) {
+                int dn = read(dfd, dbuf, sizeof(dbuf) - 1);
+                close(dfd);
+                if (dn > 0) { dbuf[dn] = 0; printf("[init] %s: %s\n", diagfiles[df], dbuf); fflush(stdout); }
+            }
+        }
+        printf("[init] launching shell\n"); fflush(stdout);
+    }
+
     while (1) {
         int pid = fork();
+        printf("[init] shell fork pid=%d\n", pid); fflush(stdout);
         if (pid == 0) {
+            printf("[init] child execing /bin/sfsh\n"); fflush(stdout);
             char *argv[] = { "/bin/sfsh", NULL };
             char *envp[] = {(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=xterm-256color",(char*)"LD_LIBRARY_PATH=/lib64:/lib",(char*)"WAND_LIB_PATH=/libw",(char*)"USER=root",(char*)"LOGNAME=root",(char*)"SHELL=/bin/sfsh",(char*)"HOSTNAME=utms7",0};
             int eret = execve("/bin/sfsh", argv, envp);
