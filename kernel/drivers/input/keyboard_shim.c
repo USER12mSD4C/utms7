@@ -20,7 +20,7 @@ extern void kbd_handle_scancode(u8 sc);
 #define I8042_CTR_KBDDIS  0x10
 #define I8042_CTR_XLATE   0x40
 
-typedef struct { u32 head, tail, shift, caps, ctrl, e0, e1, e1_count, wait_channel; } kbd_state_t;
+typedef struct { u32 head, tail, shift, caps, ctrl, e0, e1, e1_count, wait_channel, alt; } kbd_state_t;
 static u8 kbd_buffer[KEY_BUFFER_SIZE];
 static kbd_state_t kbd_state;
 static int keyboard_wait_channel;

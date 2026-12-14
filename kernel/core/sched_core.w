@@ -373,9 +373,10 @@ fn ws_kill_target(u64* S, i64 pid, u64 sig) -> u64 {
         sent = sent + 1;
         if (sig != 0) {
             ws_put(S, i, WS_PENDING_SIGNAL, sig);
-            if (st == WS_PROC_BLOCKED) {
+            if (st == WS_PROC_BLOCKED || st == WS_PROC_SLEEPING) {
                 ws_put(S, i, WS_STATE, WS_PROC_READY);
                 ws_put(S, i, WS_WAITING_FOR, 0);
+                ws_put(S, i, WS_SLEEP_UNTIL, 0);
                 ws_enqueue_ready(S, i);
                 ws_hdr_put(S, WS_H_NEED_RESCHED, 1);
             }
@@ -433,9 +434,10 @@ fn ws_signal_fg(u64* S, u32 pgid, u32 sig) -> u32 {
         if (ws_get(S, i, WS_STATE) == WS_PROC_UNUSED) { continue; }
         if ((u32)ws_get(S, i, WS_TERMINAL_PGID) != pgid) { continue; }
         ws_put(S, i, WS_PENDING_SIGNAL, sig);
-        if (ws_get(S, i, WS_STATE) == WS_PROC_BLOCKED) {
+        if (ws_get(S, i, WS_STATE) == WS_PROC_BLOCKED || ws_get(S, i, WS_STATE) == WS_PROC_SLEEPING) {
             ws_put(S, i, WS_STATE, WS_PROC_READY);
             ws_put(S, i, WS_WAITING_FOR, 0);
+            ws_put(S, i, WS_SLEEP_UNTIL, 0);
             ws_enqueue_ready(S, i);
             ws_hdr_put(S, WS_H_NEED_RESCHED, 1);
         }

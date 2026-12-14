@@ -222,7 +222,11 @@ int main(void) {
         struct stat xst;
         int xlog = -1;
         if (stat("/xorg/bin/Xorg", &xst) != 0) {
-            const char* devs[] = { "/dev/sdb2", "/dev/sda2", "/dev/sdb", "/dev/sda", "/dev/sdb1", "/dev/sda1" };
+            /* Stick devices first (sdb*), then internal disk (sda*).
+             * A mount that does not contain the Xorg tree is unmounted
+             * immediately: otherwise a wrong filesystem (e.g. the host
+             * disk's Linux partition) stays stacked at /xorg. */
+            const char* devs[] = { "/dev/sdb2", "/dev/sdb", "/dev/sdb1", "/dev/sda2", "/dev/sda", "/dev/sda1" };
             for (int di = 0; di < 6; di++) {
                 int mp = fork();
                 if (mp == 0) {
@@ -232,6 +236,7 @@ int main(void) {
                     _exit(127);
                 } else if (mp > 0) { int mst; waitpid(mp, &mst, 0); }
                 if (stat("/xorg/bin/Xorg", &xst) == 0) break;
+                syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0);
             }
         }
         if (stat("/xorg/bin/Xorg", &xst) == 0) {

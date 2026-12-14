@@ -7,6 +7,9 @@ extern fn mem_store_u32(u64 addr, u32 val) -> u64;
 extern fn kbdmap_translate(u64 sc, u64 shift, u64 caps) -> u64;
 extern fn kbd_shim_set_leds(u8 mask) -> u64;
 extern fn sched_signal_current(i32 sig) -> i32;
+extern fn print(u64 s) -> u64;
+extern fn printnum(u64 n) -> u64;
+extern fn vt_switch_to(u32 n) -> u64;
 extern fn sched_wakeup_irq_kbd() -> u64;
 extern fn kbd_state_ptr() -> u64;
 extern fn evdev_push_event(u16 type, u16 code, i32 value) -> u64;
@@ -68,10 +71,14 @@ export fn kbd_handle_scancode(u8 sc) -> u64 {
         if (sc == 0xAA) { evdev_push_event(1, 42, 0); } else { evdev_push_event(1, 54, 0); }
         sched_wakeup_irq_kbd(); return(0);
     }
+    if (sc == 0x38 && e0 == 0) { mem_store_u32(s + 36, 1); evdev_push_event(1, 56, 1); sched_wakeup_irq_kbd(); return(0); }
+    if (sc == 0xB8 && e0 == 0) { mem_store_u32(s + 36, 0); evdev_push_event(1, 56, 0); sched_wakeup_irq_kbd(); return(0); }
     if (sc == 0x1D) { mem_store_u32(s + 16, 1); evdev_push_event(1, 29, 1); sched_wakeup_irq_kbd(); return(0); }
     if (sc == 0x9D) { mem_store_u32(s + 16, 0); evdev_push_event(1, 29, 0); sched_wakeup_irq_kbd(); return(0); }
     if (e0 != 0) {
         mem_store_u32(s + 20, 0);
+        if (sc == 0x38) { mem_store_u32(s + 36, 1); evdev_push_event(1, 100, 1); sched_wakeup_irq_kbd(); return(0); }
+        if (sc == 0xB8) { mem_store_u32(s + 36, 0); evdev_push_event(1, 100, 0); sched_wakeup_irq_kbd(); return(0); }
         if ((sc & 0x80) != 0) {
         u16 ec = e0_code((u8)(sc & 0x7F));
         if (ec != 0) { evdev_push_event(1, ec, 0); }
@@ -112,13 +119,24 @@ export fn kbd_handle_scancode(u8 sc) -> u64 {
         sched_wakeup_irq_kbd();
         return(0);
     }
+    if (sc >= 0x3B && sc <= 0x40) {
+        u32 kc = mem_load_u32(s + 16);
+        u32 ka = mem_load_u32(s + 36);
+        if (kc != 0) { print((u64)"[kbd] Fkey ka="); printnum((u64)ka); print((u64)"\n"); }
+        if (kc != 0 && ka != 0) {
+            vt_switch_to((u32)sc - 0x3B);
+            sched_wakeup_irq_kbd();
+            return(0);
+        }
+    }
     evdev_push_event(1, (u16)sc, 1);
     if (sc < 58) {
         u32 shift = mem_load_u32(s + 8);
         u32 caps = mem_load_u32(s + 12);
         u8 c = (u8)kbdmap_translate((u64)sc, (u64)shift, (u64)caps);
         u32 ctrl = mem_load_u32(s + 16);
-        if (ctrl != 0 && c == (u8)'c') { sched_signal_current(2); sched_wakeup_irq_kbd(); return(0); }
+        if (ctrl != 0 && c == (u8)'c') { print((u64)"^C\n"); sched_signal_current(2); sched_wakeup_irq_kbd(); return(0); }
+        if (ctrl != 0 && c == (u8)'z') { print((u64)"^Z\n"); sched_signal_current(20); sched_wakeup_irq_kbd(); return(0); }
         if (c != 0) { kbd_queue(c); }
     }
     sched_wakeup_irq_kbd();

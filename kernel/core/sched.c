@@ -105,6 +105,9 @@ static u32 policy_tmp_slots[MAX_PROCESSES];
 static u32 ps_slots[MAX_PROCESSES];
 
 volatile int sched_need_resched = 0;
+/* SIGINT/SIGTSTP posted from keyboard IRQ; consumed in sched_do_switch
+ * (process context) because ws_signal_fg does full slot sync. */
+volatile int fg_sig_deferred = 0;
 static volatile int sched_locked = 0;
 static volatile int sched_initialized = 0;
 
@@ -323,6 +326,12 @@ u32 get_seconds(void) {
 u64 sched_do_switch(struct interrupt_frame *frame) {
     if (!sched_initialized) return (u64)frame;
     if (!current) return (u64)frame;
+
+    if (fg_sig_deferred != 0) {
+        int dsig = fg_sig_deferred;
+        fg_sig_deferred = 0;
+        sched_signal_fg(dsig);
+    }
 
     u32 prev_slot = cur_slot();
     current->kstack_top = (u64)frame;
@@ -1859,7 +1868,11 @@ const char* sched_get_chroot(void) {
 }
 
 int sched_signal_current(int sig) {
-    return sched_signal_fg(sig);
+    /* IRQ context: only stash + request reschedule. The actual
+     * ws_signal_fg slot sync must run in process context. */
+    fg_sig_deferred = sig;
+    sched_need_resched = 1;
+    return 0;
 }
 
 void sched_set_fg_pgid(u32 pgid) { hf_put(WS_H_FG_PGID_C, pgid); }
@@ -1867,11 +1880,23 @@ u32 sched_get_fg_pgid(void) { return (u32)hf(WS_H_FG_PGID_C); }
 
 int sched_signal_fg(int sig) {
     sync_all_to();
-    u32 sent = ws_signal_fg(sched_state,
-                            (u32)hf(WS_H_TERMINAL_PGID_C), (u32)sig);
+    u32 pgid = (u32)hf(WS_H_TERMINAL_PGID_C);
+    u32 sent = ws_signal_fg(sched_state, pgid, (u32)sig);
+    print("[sig] fg sig="); printnum((u64)(u32)sig);
+    print(" pgid="); printnum(pgid);
+    print(" sent="); printnum(sent); print("\n");
     if (sent != 0) {
         sync_all_from();
         sched_need_resched = (int)hf(WS_H_NEED_RESCHED_C);
+        for (int i = 0; i < MAX_PROCESSES; i++) {
+            if (processes[i].pgid == (int)pgid && processes[i].pid != 0) {
+                print("[sig] post pid="); printnum(processes[i].pid);
+                print(" pending="); printnum((u64)(u32)processes[i].pending_signal);
+                print(" state="); printnum(processes[i].state);
+                print(" disp2="); printnum(processes[i].sig_disp[2]);
+                print(" mask="); printhex(processes[i].sig_mask); print("\n");
+            }
+        }
     }
     return 0;
 }

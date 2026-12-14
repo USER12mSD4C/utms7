@@ -186,6 +186,64 @@ static u32 cons_cur_x = 0;
 static u32 cons_cur_y = 0;
 static int cons_cur_on = 0;
 
+/* --- Virtual terminals (Ctrl+Alt+F1..F6) -------------------------------
+ * Each VT keeps its own screen buffer (VT0 = the static boot screen),
+ * cursor and colors. Buffers for VT1+ are allocated on first switch.
+ * Input routing lives in the tty layer (devfs_tty.w). */
+#define VT_COUNT 6
+static cons_cell_t* vt_screens[VT_COUNT];
+static u32 vt_cur_x[VT_COUNT];
+static u32 vt_cur_y[VT_COUNT];
+static u32 vt_fg[VT_COUNT];
+static u32 vt_bg[VT_COUNT];
+static u32 vt_idx = 0;
+
+static void cons_render_all(void);
+
+u32 vt_active(void) { return vt_idx; }
+
+void vt_switch_to(u32 n) {
+    if (n >= VT_COUNT || n == vt_idx) return;
+    if (!cons_screen) return;
+    /* save current VT state */
+    if (vt_screens[vt_idx] == NULL) vt_screens[vt_idx] = cons_screen;
+    vt_cur_x[vt_idx] = drm_dev.cursor_x;
+    vt_cur_y[vt_idx] = drm_dev.cursor_y;
+    vt_fg[vt_idx] = drm_dev.text_fg;
+    vt_bg[vt_idx] = drm_dev.text_bg;
+    /* load target VT */
+    vt_idx = n;
+    if (vt_screens[n] == NULL) {
+        u64 bytes = (u64)cons_cols * (u64)cons_rows * sizeof(cons_cell_t);
+        cons_cell_t* scr = NULL;
+        if (bytes > 0) scr = (cons_cell_t*)kmalloc(bytes);
+        if (scr == NULL) {
+            scr = cons_screen_static;
+        } else {
+            for (u32 i = 0; i < cons_cols * cons_rows; i++) {
+                scr[i].ch = ' ';
+                scr[i].fg = ansi_palette[15];
+                scr[i].bg = ansi_palette[0];
+            }
+        }
+        vt_screens[n] = scr;
+        vt_cur_x[n] = 0; vt_cur_y[n] = 0;
+        vt_fg[n] = ansi_palette[15];
+        vt_bg[n] = ansi_palette[0];
+    }
+    cons_screen = vt_screens[n];
+    drm_dev.cursor_x = vt_cur_x[n];
+    drm_dev.cursor_y = vt_cur_y[n];
+    if (vt_fg[n] != 0) drm_dev.text_fg = vt_fg[n];
+    if (vt_bg[n] != 0) drm_dev.text_bg = vt_bg[n];
+    cons_cur_x = drm_dev.cursor_x;
+    cons_cur_y = drm_dev.cursor_y;
+    cons_cur_on = 0;
+    print("[vt] active="); printnum(vt_idx); print("\n");
+    cons_render_all();
+}
+
+
 static void cons_render_cell(u32 x, u32 y, int with_cursor) {
     if (!drm_dev.initialized || !cons_screen) return;
     if (x >= cons_cols || y >= cons_rows) return;
@@ -552,6 +610,11 @@ int drm_init(void) {
         }
     }
     drm_mode_set_crtc(drm_dev.crtc.id, fb, 0, 0, &best);
+
+    print("[drm] fb "); printnum(fb->width); print("x"); printnum(fb->height);
+    print(" pitch="); printnum(fb->pitch);
+    print(" mode="); printnum(best.hdisplay); print("x"); printnum(best.vdisplay);
+    print(" clock="); printnum(best.clock); print("\n");
 
     drm_dev.text_cols = fb->width / CONS_CELL_W;
     drm_dev.text_rows = fb->height / 8;

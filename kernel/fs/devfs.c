@@ -246,6 +246,12 @@ static int devfs_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out) {
     return -1;
 }
 
+u64 devfs_node_private(u64 node_ptr) {
+    vfs_node_t* node = (vfs_node_t*)node_ptr;
+    if (!node || (u64)node < 0x100000ULL || (u64)node >= 0x40000000ULL) return 0;
+    return (u64)node->private;
+}
+
 static int devfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
     if (!dir || dir->type != VFS_DIR || !entries || !count) return -1;
 

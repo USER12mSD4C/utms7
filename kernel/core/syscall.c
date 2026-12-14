@@ -919,7 +919,7 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
             if (signal_interruptible(p)) return -4;
             if (p->fds[fd].flags & O_NONBLOCK) return -EAGAIN;
             sched_sleep(1);
-            if (p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128+sig); }
+            if (p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128 + sig); }
         }
     }
     if (p->fds[fd].type == 9) {
@@ -929,7 +929,7 @@ static long sys_read(trap_frame_t* frame, long fd, long buf, long count, long a4
         while (eo->count == 0) {
             if (p->fds[fd].flags & O_NONBLOCK) return -EAGAIN;
             sched_sleep(1);
-            if (p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128+sig);}
+            if (p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128 + sig);}
         }
         u64 val = eo->count; eo->count = 0;
         if (copy_to_user((void*)buf, &val, 8) != 0) return -14;
@@ -1239,6 +1239,10 @@ static long sys_getppid(trap_frame_t* frame, long a1, long a2, long a3, long a4,
 static long sys_setpgid(trap_frame_t* frame, long pid, long pgid, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
     extern void sched_set_process_pgid(int, u32);
+    /* POSIX: pid==0 -> caller, pgid==0 -> pid */
+    process_t* cur = sched_current();
+    if (pid == 0) pid = cur ? (long)cur->pid : 0;
+    if (pgid == 0) pgid = pid;
     sched_set_process_pgid((int)pid, (u32)pgid);
     return 0;
 }
@@ -1884,6 +1888,17 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     frame->r14 = 0;
     frame->r15 = 0;
 
+    /* POSIX exec signal reset: pending cleared, caught handlers back to
+     * SIG_DFL (ignored dispositions preserved), blocked mask cleared.
+     * Without the mask clear, a SIGINT blocked by an ancestor (shells
+     * block around fork) stays blocked in every exec'd program and
+     * Ctrl-C is silently swallowed. */
+    p->pending_signal = 0;
+    p->sig_mask = 0;
+    for (int sgi = 1; sgi < 32; sgi++) {
+        if (p->sig_disp[sgi] != 1) { p->sig_disp[sgi] = 0; p->sig_handlers[sgi] = 0; }
+    }
+
     /* Close-on-exec: only now that the new image has loaded successfully
      * (a failed exec must leave the fd table untouched).  Without this,
      * pipe2(O_CLOEXEC)/accept4(SOCK_CLOEXEC) fds leak into the exec'd
@@ -2317,7 +2332,11 @@ static long sys_partition_mount(trap_frame_t* frame, long dev, long point, long 
 }
 
 static long sys_partition_umount(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {
-    (void)frame; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)frame; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    char path_buf[256];
+    if (a1 && is_user_pointer((void*)a1) && copy_string_from_user(path_buf, (const char*)a1, 255) == 0 && path_buf[0]) {
+        return vfs_unmount(path_buf);
+    }
     return vfs_unmount("/");
 }
 
@@ -2696,8 +2715,17 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
             if (copy_to_user((void*)arg, &ws, sizeof(ws)) != 0) return -1;
             return 0;
         }
-        if (request == 0x540F) { /* TIOCGPGRP */ int pg=1; if(copy_to_user((void*)arg,&pg,4)!=0) return -14; return 0; }
-        if (request == 0x5410) { return 0; /* TIOCSPGRP */ }
+        if (request == 0x540F) { /* TIOCGPGRP */
+            extern u32 sched_get_terminal_pgid(void);
+            int pg = (int)sched_get_terminal_pgid();
+            if (pg == 0) { process_t* cur = sched_current(); pg = cur ? (int)cur->pgid : 1; if (pg == 0) pg = 1; }
+            if (copy_to_user((void*)arg,&pg,4)!=0) return -14; return 0; }
+        if (request == 0x5410) { /* TIOCSPGRP */
+            int pg = 0;
+            if (!arg || !is_user_pointer((void*)arg) || copy_from_user(&pg, (void*)arg, 4) != 0) return -14;
+            { extern void sched_set_terminal_pgid(u32); sched_set_terminal_pgid((u32)pg); }
+            return 0;
+        }
         if (request == 0x541B) { /* FIONREAD */ int n=keyboard_data_ready()?1:0; if(copy_to_user((void*)arg,&n,4)!=0) return -14; return 0; }
         if (request == 0x802C542A) { /* TCGETS2 */ 
             if (!is_user_pointer((void*)arg)) return -14;
@@ -2764,8 +2792,17 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
             struct winsize ws; ws.ws_row=drm_dev.text_rows; ws.ws_col=drm_dev.text_cols; ws.ws_xpixel=drm_dev.primary_fb.width; ws.ws_ypixel=drm_dev.primary_fb.height;
             if (copy_to_user((void*)arg,&ws,sizeof(ws))!=0) return -14; return 0;
         }
-        if (request == 0x540F) { int pg=1; if(copy_to_user((void*)arg,&pg,4)!=0) return -14; return 0; }
-        if (request == 0x5410) return 0;
+        if (request == 0x540F) { /* TIOCGPGRP */
+            extern u32 sched_get_terminal_pgid(void);
+            int pg = (int)sched_get_terminal_pgid();
+            if (pg == 0) { process_t* cur = sched_current(); pg = cur ? (int)cur->pgid : 1; if (pg == 0) pg = 1; }
+            if (copy_to_user((void*)arg,&pg,4)!=0) return -14; return 0; }
+        if (request == 0x5410) { /* TIOCSPGRP */
+            int pg = 0;
+            if (!arg || !is_user_pointer((void*)arg) || copy_from_user(&pg, (void*)arg, 4) != 0) return -14;
+            { extern void sched_set_terminal_pgid(u32); sched_set_terminal_pgid((u32)pg); }
+            return 0;
+        }
         if (request == 0x541B) { int n=keyboard_data_ready()?1:0; if(copy_to_user((void*)arg,&n,4)!=0) return -14; return 0; }
         if (request == 0x5401 || request == 0x5413 || request == 0x5414) return 0; /* TCGETS/tty ioctls - ignore unknown tty */
         if (vn->fs && vn->fs->ioctl) return vfs_ioctl(vn, request, arg);
@@ -3009,6 +3046,10 @@ static long sys_rt_sigprocmask(trap_frame_t* frame, long how, long set, long old
     process_t *p = sched_current();
 
     if (!p || sigsetsize != 8) return -22;
+    u64 old_mask = p->sig_mask; /* snapshot BEFORE applying: oldset is the
+                                 * pre-change mask (glibc signal() restores
+                                 * from it; returning the new mask left
+                                 * SIGINT blocked after every signal()). */
     if (set) {
         u64 mask;
         if (copy_from_user(&mask, (void*)set, 8) != 0) return -14;
@@ -3018,7 +3059,7 @@ static long sys_rt_sigprocmask(trap_frame_t* frame, long how, long set, long old
         else return -22;
     }
     if (oldset) {
-        if (copy_to_user((void*)oldset, &p->sig_mask, 8) != 0) return -14;
+        if (copy_to_user((void*)oldset, &old_mask, 8) != 0) return -14;
     }
     return 0;
 }
@@ -3587,7 +3628,7 @@ static long poll_core(struct sys_pollfd* kfds, long nfds, long timeout) {
             u64 now = sched_uptime_ms();
             if ((long)(now - start) >= timeout) break;
         }
-        if (p && p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128+sig); }
+        if (p && p->pending_signal) { int sig=p->pending_signal; p->pending_signal=0; sched_exit(128 + sig); }
         sched_sleep(10);
     }
     return 0;
@@ -4916,6 +4957,13 @@ long syscall_handler_c(trap_frame_t* frame, long num) {
     process_t* cp = sched_current();
     if (cp && cp->pending_signal) {
         int sig = cp->pending_signal;
+        if (sig == 2 || sig == 20) {
+            extern void print(const char*); extern void printnum(u64);
+            print("[sig] deliver-check pid="); printnum(cp->pid);
+            print(" sig="); printnum((u64)(u32)sig);
+            print(" disp="); printnum((u64)(u32)(sig < 32 ? cp->sig_disp[sig] : 0));
+            print(" maskbit="); printnum((cp->sig_mask & (1ULL << (sig - 1))) ? 1 : 0); print("\n");
+        }
         if (sig > 0 && sig < 64 && !(cp->sig_mask & (1ULL << (sig - 1)))) {
             cp->pending_signal = 0;
             deliver_signal(cp, frame, sig);
