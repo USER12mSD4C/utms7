@@ -225,7 +225,9 @@ int main(void) {
         else if(pid>0){ int st; waitpid(pid,&st,0); }
     }
     /* Start netd once; it manages DHCP/static config and packet loop. */
+    printf("[init] forking netd\n"); fflush(stdout);
     int netd_pid = fork();
+    printf("[init] netd fork returned pid=%d\n", netd_pid); fflush(stdout);
     if (netd_pid == 0) {
         char *netd_argv[] = { "/bin/netd", NULL };
         char *netd_envp[] = {(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=xterm-256color",0};
@@ -239,9 +241,12 @@ int main(void) {
         const char* diagfiles[] = { "/proc/i915_diag", "/proc/fb", 0 };
         for (int df = 0; diagfiles[df]; df++) {
             char dbuf[2048];
+            printf("[init] diag opening %s\n", diagfiles[df]); fflush(stdout);
             int dfd = open(diagfiles[df], 0);
+            printf("[init] diag opened %s fd=%d, reading\n", diagfiles[df], dfd); fflush(stdout);
             if (dfd >= 0) {
                 int dn = read(dfd, dbuf, sizeof(dbuf) - 1);
+                printf("[init] diag read %s n=%d\n", diagfiles[df], dn); fflush(stdout);
                 close(dfd);
                 if (dn > 0) { dbuf[dn] = 0; printf("[init] %s: %s\n", diagfiles[df], dbuf); fflush(stdout); }
             }
