@@ -15,10 +15,21 @@ static void wait_bounded(int pid, int timeout_ms) {
         struct timespec ts = {0, 10000000};
         syscall(35, (long)&ts, 0, 0, 0, 0, 0);
         waited += 10;
+        if ((waited % 5000) == 0) { printf("[init] still waiting pid=%d (%d ms)\n", pid, waited); fflush(stdout); }
     }
+    printf("[init] timeout waiting pid=%d, SIGKILL\n", pid); fflush(stdout);
     syscall(62, pid, 9, 0, 0, 0, 0); /* kill(pid, SIGKILL) */
-    int st;
-    waitpid(pid, &st, 0);
+    /* Bounded reap: if the child wedges in an uninterruptible kernel
+     * path it may never die; abandon the zombie rather than hang
+     * PID 1 (and with it the shell) forever. */
+    for (int i = 0; i < 500; i++) {
+        int st;
+        int r = waitpid(pid, &st, 1);
+        if (r == pid || r < 0) return;
+        struct timespec ts = {0, 10000000};
+        syscall(35, (long)&ts, 0, 0, 0, 0, 0);
+    }
+    printf("[init] pid=%d abandoned (wedged child) \n", pid); fflush(stdout);
 }
 
 int main(void) {
@@ -291,11 +302,15 @@ int main(void) {
                 printf("[init] /xorg: unpacking xorg.tar module\n"); fflush(stdout);
                 int tp = fork();
                 if (tp == 0) {
+                    int tlog = open("/tmp/tar.log", 1|64|512, 0644);
+                    if (tlog >= 0) { dup2(tlog, 1); dup2(tlog, 2); close(tlog); }
+                    printf("[init] tar child execing busybox tar\n");
                     char *av[] = { "tar", "-xf", "/modules/xorg.tar", "-C", "/xorg", NULL };
                     char *ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
                     execve("/bin/busybox", av, ev);
                     _exit(127);
-                } else if (tp > 0) { wait_bounded(tp, 60000); printf("[init] /xorg: tar child reaped\n"); fflush(stdout); }
+                } else if (tp > 0) { wait_bounded(tp, 120000); printf("[init] /xorg: tar child reaped\n"); fflush(stdout); }
+                printf("[init] /xorg after untar: Xorg %s\n", stat("/xorg/bin/Xorg", &xst) == 0 ? "FOUND" : "missing"); fflush(stdout);
                 printf("[init] /xorg: untar done\n"); fflush(stdout);
             }
         }
