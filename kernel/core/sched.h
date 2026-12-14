@@ -23,6 +23,7 @@
 #define FD_TYPE_PTYM  12
 #define FD_TYPE_PTYS  13
 #define FD_TYPE_INOTIFY 14
+#define FD_TYPE_DMABUF 15
 
 #define TIME_SLICE_MS   10
 #define MAX_PROCESSES       64

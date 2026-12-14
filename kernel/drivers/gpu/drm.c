@@ -1558,8 +1558,26 @@ int drm_ioctl(unsigned int cmd, unsigned long arg) {
         case DRM_IOCTL_GEM_CREATE:            return drm_uapi_gem_create((struct drm_gem_create*)a);
         case DRM_IOCTL_GEM_CLOSE:             return drm_uapi_gem_close((struct drm_gem_close*)a);
         case DRM_IOCTL_GEM_MMAP:              return drm_uapi_gem_mmap((struct drm_gem_mmap*)a);
-        case DRM_IOCTL_PRIME_HANDLE_TO_FD:    { if(a){ struct drm_prime_handle* p=(struct drm_prime_handle*)a; p->fd=(i32)p->handle; } return 0; }
-        case DRM_IOCTL_PRIME_FD_TO_HANDLE:    { if(a){ struct drm_prime_handle* p=(struct drm_prime_handle*)a; p->handle=(u32)p->fd; } return 0; }
+        case DRM_IOCTL_PRIME_HANDLE_TO_FD:    {
+            if(!a) return -22;
+            struct drm_prime_handle* p=(struct drm_prime_handle*)a;
+            u64 pa=0, va=0, sz=0; u32 pi=0;
+            if (gem_lookup(p->handle, &pa, &va, &pi, &sz) != 0) return -22;
+            extern int utms_fd_alloc_dmabuf(u32 handle);
+            int nfd = utms_fd_alloc_dmabuf(p->handle);
+            if (nfd < 0) return -24;
+            p->fd = nfd;
+            return 0;
+        }
+        case DRM_IOCTL_PRIME_FD_TO_HANDLE:    {
+            if(!a) return -22;
+            struct drm_prime_handle* p=(struct drm_prime_handle*)a;
+            extern int utms_fd_dmabuf_handle(int fd);
+            int h = utms_fd_dmabuf_handle(p->fd);
+            if (h < 0) return -9;
+            p->handle = (u32)h;
+            return 0;
+        }
         case DRM_IOCTL_MODE_CREATE_DUMB:      return drm_uapi_create_dumb((struct drm_mode_create_dumb*)a);
         case DRM_IOCTL_MODE_MAP_DUMB:         return drm_uapi_map_dumb((struct drm_mode_map_dumb*)a);
         case DRM_IOCTL_MODE_DESTROY_DUMB:     return drm_uapi_destroy_dumb((struct drm_mode_destroy_dumb*)a);

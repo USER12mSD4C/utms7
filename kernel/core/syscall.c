@@ -1,5 +1,6 @@
 // kernel/syscall.c
 #include "syscall.h"
+extern u64 gem_lookup(u32 handle, u64* paddr, u64* vaddr, u32* pitch, u64* size);
 #include "sched.h"
 #include "../arch/x86_64/idt.h"
 #include "../fs/devfs.h"
@@ -1309,6 +1310,19 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
         while (!paging_range_free((u64*)p->cr3, virt, pages)) virt += 0x1000;
     }
 
+    if (fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].type == FD_TYPE_DMABUF) {
+        u64 gpaddr = 0, gvaddr = 0, gsize = 0; u32 gpitch = 0;
+        if (gem_lookup((u32)p->fds[fd].pos, &gpaddr, &gvaddr, &gpitch, &gsize) != 0) return -1;
+        if ((u64)offset >= gsize) return -22;
+        u64* pml4 = (u64*)p->cr3;
+        u64 old_cr3; __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
+        if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(p->cr3) : "memory");
+        for (u64 i = 0; i < pages; i++)
+            paging_map_for_process(pml4, gpaddr + (u64)offset + i * 4096, virt + i * 4096, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX);
+        if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
+        if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
+        return (long)virt;
+    }
     if (fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].type == FD_TYPE_DRM) {
         u64 phys = drm_mmap_fb(offset, size);
         if (phys == 0) {
@@ -4134,6 +4148,25 @@ static long sys_setresgid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a
     if((int)a2>=0) p->egid=(u32)(int)a2;
     return 0;
 }
+/* dma-buf: PRIME fd registry. The fd holds the GEM handle in pos;
+ * the GEM buffer itself owns the backing (lifetime via GEM_CLOSE). */
+int utms_fd_alloc_dmabuf(u32 handle) {
+    process_t* p = sched_current(); if (!p) return -1;
+    for (int i = 3; i < MAX_FDS; i++) {
+        if (!p->fds[i].used) {
+            p->fds[i].used = 1; p->fds[i].type = FD_TYPE_DMABUF;
+            p->fds[i].data.vnode = NULL; p->fds[i].pos = handle; p->fds[i].flags = 0;
+            return i;
+        }
+    }
+    return -1;
+}
+int utms_fd_dmabuf_handle(int fd) {
+    process_t* p = sched_current(); if (!p) return -1;
+    if (fd < 0 || fd >= MAX_FDS || !p->fds[fd].used || p->fds[fd].type != FD_TYPE_DMABUF) return -1;
+    return (int)p->fds[fd].pos;
+}
+
 static long sys_inotify_init1(trap_frame_t*f,long flags,long a2,long a3,long a4,long a5,long a6){
     (void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
     process_t*p=sched_current(); if(!p) return -3;
