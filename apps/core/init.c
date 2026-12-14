@@ -2,6 +2,25 @@
 #include "../../lib/libc.h"
 #include "version.h"
 
+/* Bounded waitpid: poll WNOHANG up to timeout_ms (10ms steps), then
+ * SIGKILL the child and reap. Prevents a wedged helper child (mount
+ * applet, tar unpacker) from blocking PID 1 forever before the
+ * shell launches - observed on T420 after netdev init. */
+static void wait_bounded(int pid, int timeout_ms) {
+    int waited = 0;
+    while (waited < timeout_ms) {
+        int st;
+        int r = waitpid(pid, &st, 1);
+        if (r == pid || r < 0) return;
+        struct timespec ts = {0, 10000000};
+        syscall(35, (long)&ts, 0, 0, 0, 0, 0);
+        waited += 10;
+    }
+    syscall(62, pid, 9, 0, 0, 0, 0); /* kill(pid, SIGKILL) */
+    int st;
+    waitpid(pid, &st, 0);
+}
+
 int main(void) {
     /* stage dynamic loader/libs for Linux binaries - symlink to avoid ramfs heap bloat */
     mkdir("/lib64",0755); mkdir("/lib",0755); mkdir("/bin",0755); mkdir("/modules",0755);
@@ -214,6 +233,23 @@ int main(void) {
         _exit(127);
     }
 
+    /* Late-boot diagnostics dump (visible on screen even if the
+     * shell never launches): display mode + i915 state. */
+    {
+        const char* diagfiles[] = { "/proc/i915_diag", "/proc/fb", 0 };
+        for (int df = 0; diagfiles[df]; df++) {
+            char dbuf[2048];
+            int dfd = open(diagfiles[df], 0);
+            if (dfd >= 0) {
+                int dn = read(dfd, dbuf, sizeof(dbuf) - 1);
+                close(dfd);
+                if (dn > 0) { dbuf[dn] = 0; printf("[init] %s: %s\n", diagfiles[df], dbuf); fflush(stdout); }
+            }
+        }
+        printf("[init] launching shell\n"); fflush(stdout);
+    }
+
+    printf("[init] x11 block start\n"); fflush(stdout);
     /* X11 session: start the X server, a window manager and a client
      * when an Xorg tree is available (already at /xorg or on a disk). */
     {
@@ -238,7 +274,7 @@ int main(void) {
                     char *ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
                     execve("/bin/udisk", av, ev);
                     _exit(127);
-                } else if (mp > 0) { int mst; waitpid(mp, &mst, 0); }
+                } else if (mp > 0) { wait_bounded(mp, 10000); }
                 if (stat("/xorg/bin/Xorg", &xst) == 0) { printf("[init] /xorg: Xorg tree found on %s\n", devs[di]); fflush(stdout); break; }
                 printf("[init] /xorg: %s is not the Xorg disk, unmounting\n", devs[di]); fflush(stdout);
                 syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0);
@@ -246,6 +282,7 @@ int main(void) {
             /* No stick mounted: unpack the Xorg tree from the RAM-resident
              * tar module (ESP module2 xorg.tar installed to /modules). */
             if (stat("/xorg/bin/Xorg", &xst) != 0 && stat("/modules/xorg.tar", &xst) == 0) {
+                printf("[init] /xorg: mount loop done, trying tar module\n"); fflush(stdout);
                 printf("[init] /xorg: unpacking xorg.tar module\n"); fflush(stdout);
                 int tp = fork();
                 if (tp == 0) {
@@ -253,7 +290,7 @@ int main(void) {
                     char *ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
                     execve("/bin/busybox", av, ev);
                     _exit(127);
-                } else if (tp > 0) { int tst; waitpid(tp, &tst, 0); }
+                } else if (tp > 0) { wait_bounded(tp, 60000); printf("[init] /xorg: tar child reaped\n"); fflush(stdout); }
                 printf("[init] /xorg: untar done\n"); fflush(stdout);
             }
         }
@@ -577,21 +614,6 @@ int main(void) {
         if (xlog >= 0) close(xlog);
     }
 
-    /* Late-boot diagnostics dump (visible on screen even if the
-     * shell never launches): display mode + i915 state. */
-    {
-        const char* diagfiles[] = { "/proc/i915_diag", "/proc/fb", 0 };
-        for (int df = 0; diagfiles[df]; df++) {
-            char dbuf[2048];
-            int dfd = open(diagfiles[df], 0);
-            if (dfd >= 0) {
-                int dn = read(dfd, dbuf, sizeof(dbuf) - 1);
-                close(dfd);
-                if (dn > 0) { dbuf[dn] = 0; printf("[init] %s: %s\n", diagfiles[df], dbuf); fflush(stdout); }
-            }
-        }
-        printf("[init] launching shell\n"); fflush(stdout);
-    }
 
     while (1) {
         int pid = fork();
