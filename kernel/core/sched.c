@@ -996,6 +996,7 @@ int sched_start(void) {
         print("SCHED: not initialized\n");
         return -1;
     }
+    { extern void drm_late_summary(void); drm_late_summary(); }
     while (1) {
         __asm__ volatile("sti; hlt");
         if (sched_need_resched) {

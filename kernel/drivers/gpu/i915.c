@@ -115,6 +115,8 @@ typedef struct {
     int initialized;
     int snapshot_valid;
     int edid_valid;
+    int modeset_rc;
+    const char* modeset_fail; /* first failure step in gen6 full modeset */
     i915_edid_mode_t edid_mode;
     u32 pci_command;
     i915_display_snapshot_t snap;
@@ -786,6 +788,7 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
     if (i915_wait_reg(DPLL_A, G6_DPLL_LOCKED, G6_DPLL_LOCKED, 100000) != 0) {
         print("i915: full modeset: DPLL not locked (continuing)\n");
         rc = -1;
+        if (!sc.modeset_fail) sc.modeset_fail = "dpll-lock";
     }
     /* Timings: EDID-packed when EDID was read, else snapshot verbatim. */
     if (sc.edid_valid) {
@@ -838,6 +841,7 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
         if (i915_wait_reg(G6_FDI_RX_IIR_A, G6_FDI_RX_BIT_LOCK, G6_FDI_RX_BIT_LOCK, 50000) != 0) {
             print("i915: full modeset: FDI train1 bit-lock timeout\n");
             rc = -1;
+            if (!sc.modeset_fail) sc.modeset_fail = "fdi-train1";
         }
         tx &= ~G6_FDI_TRAIN_MASK; tx |= G6_FDI_TRAIN_PAT2;
         i915_write32_force(G6_FDI_TX_CTL_A, tx);
@@ -848,6 +852,7 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
         if (i915_wait_reg(G6_FDI_RX_IIR_A, G6_FDI_RX_SYMBOL_LOCK, G6_FDI_RX_SYMBOL_LOCK, 50000) != 0) {
             print("i915: full modeset: FDI train2 symbol-lock timeout\n");
             rc = -1;
+            if (!sc.modeset_fail) sc.modeset_fail = "fdi-train2";
         }
         tx &= ~G6_FDI_TRAIN_MASK; tx |= G6_FDI_TRAIN_NONE;
         i915_write32_force(G6_FDI_TX_CTL_A, tx);
@@ -860,12 +865,14 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
     if (i915_panel_power_on() != 0) {
         print("i915: full modeset: panel power on timeout\n");
         rc = -1;
+        if (!sc.modeset_fail) sc.modeset_fail = "panel-power";
     }
     /* Transcoder on */
     i915_write32_force(G6_TRANS_CONF_A, sc.snap.pch_trans_conf_a | G6_TRANS_ENABLE);
     if (i915_wait_reg(G6_TRANS_CONF_A, G6_TRANS_STATE, G6_TRANS_STATE, 100000) != 0) {
         print("i915: full modeset: trans enable timeout\n");
         rc = -1;
+        if (!sc.modeset_fail) sc.modeset_fail = "trans-enable";
     }
     /* Pipe on */
     i915_write32_force(PIPEACONF, sc.snap.pipeconf | PIPE_ENABLE);
@@ -888,9 +895,15 @@ static int i915_modeset_gen6_full(u64 fb_phys, u64 fb_size, u32 pitch) {
     print(" dspcntr="); printhex(i915_read32(DSPACNTR));
     print(" dpll_a="); printhex(i915_read32(DPLL_A));
     print(" rc="); printhex((u64)(u32)rc); print("\n");
+    sc.modeset_rc = rc;
     sc.programming_enabled = 0;
     sc.initialized = 1;
     return rc;
+}
+
+const char* i915_modeset_fail_reason(void) {
+    if (sc.modeset_fail) return sc.modeset_fail;
+    return (sc.modeset_rc == 0 && sc.initialized) ? "ok" : "unknown";
 }
 
 int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,

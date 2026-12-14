@@ -681,6 +681,20 @@ static void drm_fit_console_to(u32 pw, u32 ph) {
     drm_clear(0, 0, 0);
 }
 
+static u32 drm_last_panel_w = 0, drm_last_panel_h = 0;
+static const char* drm_modeset_result = "none";
+
+void drm_late_summary(void) {
+    extern const char* i915_modeset_fail_reason(void);
+    print("[drm] fb=");
+    printnum(drm_dev.primary_fb.width); print("x"); printnum(drm_dev.primary_fb.height);
+    print(" pitch="); printnum(drm_dev.primary_fb.pitch);
+    print(" panel="); printnum(drm_last_panel_w); print("x"); printnum(drm_last_panel_h);
+    print(" modeset="); print(drm_modeset_result);
+    print(" i915fail="); print(i915_modeset_fail_reason());
+    print("\n");
+}
+
 int drm_late_init(void) {
     if (!drm_dev.initialized) {
         int rc = drm_init();
@@ -694,6 +708,7 @@ int drm_late_init(void) {
         extern int i915_bios_pipe_size(u32* out_width, u32* out_height);
         u32 pw = 0, ph = 0;
         if (i915_bios_pipe_size(&pw, &ph) == 0 && pw >= 320 && ph >= 200) {
+            drm_last_panel_w = pw; drm_last_panel_h = ph;
             drm_fit_console_to(pw, ph);
             /* Printed after the resize: fitting clears the console, so
              * anything printed before it never reaches the screen. */
@@ -707,7 +722,8 @@ int drm_late_init(void) {
     {
         extern int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode, u32 bpp, u32 pitch);
         int rc = i915_modeset(drm_dev.primary_fb.paddr, drm_dev.primary_fb.size, &drm_dev.crtc.mode, drm_dev.primary_fb.bpp, drm_dev.primary_fb.pitch);
-        if (rc == 0) { print("drm: i915 hw bringup scanout active\n"); return 0; }
+        if (rc == 0) { drm_modeset_result = "full"; print("drm: i915 hw bringup scanout active\n"); return 0; }
+        drm_modeset_result = "bios-swap";
         print("drm: i915 hw bringup scanout not applied\n");
         {
             extern int amdgpu_modeset(u64 fb_phys, u64 fb_size, u32 pitch, u32 width, u32 height);
