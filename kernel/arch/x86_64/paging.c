@@ -106,8 +106,16 @@ static inline void paging_enable_nxe(void) {
  * design is unchanged. Must run on the kernel CR3 (early boot). */
 void paging_identity_extend(u64 limit) {
     u64* pdpt = (u64*)PDPT_ADDR;
-    u64 gb_count = limit >> 30;
+    /* Ceil to whole GiB blocks: phys_top is typically RAM-epsilon
+     * (e.g. 0x7FEF0000 on a 2 GiB guest), and floor() left the top
+     * partial GiB unmapped in kernel CR3. PMM frames allocated there
+     * (guard pages, page tables) then faulted on phys-as-VA access
+     * (memset dest 0x40001000, cr3=kernel) - deterministic on
+     * >=2 GiB machines, invisible at 768 MiB. */
+    u64 gb_count = (limit + ((1ULL << 30) - 1)) >> 30;
     if (gb_count > 64) gb_count = 64;
+    print("[paging] identity extend limit="); printhex(limit);
+    print(" gb="); printnum(gb_count); print("\n");
     for (u64 gb = 1; gb < gb_count; gb++) {
         if (pdpt[gb] & PAGE_PRESENT) continue;
         u64* npd = (u64*)alloc_page_table();

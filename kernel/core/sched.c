@@ -1155,7 +1155,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
 
     u64 guard_phys = (u64)pmm_alloc_page();
     if (guard_phys) {
-        memset((void*)guard_phys, 0, 4096);
+        { extern u64 kcr3_enter(void); extern void kcr3_exit(u64); u64 o = kcr3_enter(); memset((void*)guard_phys, 0, 4096); kcr3_exit(o); }
         paging_map_for_process((u64*)child->cr3, guard_phys, 0x0000004000000000ULL, PAGE_PRESENT | PAGE_USER | PAGE_NX);
     }
 
@@ -1267,7 +1267,7 @@ int sched_create_process(const char* name, u8* elf_data, u32 elf_size) {
 
     u64 guard_phys = (u64)pmm_alloc_page();
     if (guard_phys) {
-        memset((void*)guard_phys, 0, 4096);
+        { extern u64 kcr3_enter(void); extern void kcr3_exit(u64); u64 o = kcr3_enter(); memset((void*)guard_phys, 0, 4096); kcr3_exit(o); }
         paging_map_for_process(pml4, guard_phys, user_stack_top, PAGE_PRESENT | PAGE_USER | PAGE_NX);
     }
     print("  [create] stack mapped\n");
@@ -1632,7 +1632,7 @@ int sched_fork(void *frame_ptr) {
     if (child->cr3 != (u64)0x1000) {
         u64 guard_phys = (u64)pmm_alloc_page();
         if (guard_phys) {
-            memset((void*)guard_phys, 0, 4096);
+            { extern u64 kcr3_enter(void); extern void kcr3_exit(u64); u64 o = kcr3_enter(); memset((void*)guard_phys, 0, 4096); kcr3_exit(o); }
             paging_map_for_process((u64*)child->cr3, guard_phys, 0x0000004000000000ULL, PAGE_PRESENT | PAGE_USER | PAGE_NX);
         }
     }
