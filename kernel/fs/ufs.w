@@ -70,7 +70,9 @@ const M_ICACHE_CLOCK = 368;
 const M_UID = 372;
 const M_GID = 376;
 const M_MOUNT_FLAGS = 380;
-const M_SIZE = 400;
+const M_JOURNAL_ACTIVE = 400;
+const M_JOURNAL_COUNT = 404;
+const M_SIZE = 416;
 
 const UFS_ICACHE_SLOTS = 64;
 const ICE_INO = 0;
@@ -216,8 +218,8 @@ fn ufs_dirent_fill(u64 ent, u64 name, u32 typ, u64 sz) -> u64 {
     return(0);
 }
 
-fn m_lock(u64 m) -> u64 { ufs_spin_lock(m + M_LOCK64); return(0); }
-fn m_unlock(u64 m) -> u64 { ufs_spin_unlock(m + M_LOCK64); return(0); }
+fn m_lock(u64 m) -> u64 { ufs_spin_lock(m + M_LOCK64); journal_begin(m); return(0); }
+fn m_unlock(u64 m) -> u64 { journal_commit(m); ufs_spin_unlock(m + M_LOCK64); return(0); }
 fn sb_u32(u64 m, u32 off) -> u32 { return(mem_load_u32(m + M_SB + (u64)off)); }
 fn sb_set_u32(u64 m, u32 off, u32 v) -> u64 { mem_store_u32(m + M_SB + (u64)off, v); return(0); }
 fn m_u32(u64 m, u32 off) -> u32 { return(mem_load_u32(m + off)); }
@@ -279,8 +281,8 @@ fn cache_evict(u64 m) -> i32 {
             u32 bblk = mem_load_u32(be + CE_BLOCK);
             u64 off = (u64)bblk * UFS_BLOCK_SIZE;
             u64 buf = data + (u64)best * UFS_BLOCK_SIZE;
-            i32 wr = vfs_write(m_u64(m, M_DEV_NODE), buf, UFS_BLOCK_SIZE, off);
-            if (wr != (i32)UFS_BLOCK_SIZE) { return(0 - (i32)EIO); }
+            i32 wr = disk_write_block(m, bblk, buf);
+            if (wr != 0) { return(0 - (i32)EIO); }
             mem_store_u16(be + CE_DIRTY, 0);
         }
     }
@@ -352,6 +354,102 @@ fn ufs_readahead(u64 m, u32 b) -> u64 {
     return(0);
 }
 
+// --- Journaling (metadata transactions at the mount lock) ----------
+// Disk journal area: [js+0]=header{magic,state,seq,count},
+// [js+1]=entry table (8 x {target,pad}), [js+2..js+9]=data blocks.
+// m_lock begins a txn (header state=1), disk_write_block appends
+// up to 8 block images to the journal instead of home locations
+// (header count rewritten per entry so a crash mid-txn replays a
+// valid prefix), m_unlock commits (apply to home, clear header).
+// Blocks beyond 8 in one txn fall through to direct writes.
+fn disk_raw_write(u64 m, u32 b, u64 buf) -> i32 {
+    u64 off = (u64)b * UFS_BLOCK_SIZE;
+    i32 res = vfs_write(m_u64(m, M_DEV_NODE), buf, UFS_BLOCK_SIZE, off);
+    if (res == (i32)UFS_BLOCK_SIZE) { return(0); }
+    return(0 - (i32)EIO);
+}
+
+fn journal_enabled(u64 m) -> u32 {
+    if ((sb_u32(m, SB_FEATURES) & UFS_FEATURE_JOURNAL) == 0) { return(0); }
+    if (sb_u32(m, SB_JOURNAL_BLOCKS) < 10) { return(0); }
+    return(1);
+}
+
+fn journal_begin(u64 m) -> u64 {
+    if (m_u32(m, M_MOUNTED) == 0) { return(0); }
+    if (journal_enabled(m) == 0) { return(0); }
+    u64 ib = m_u64(m, M_INODE_BUF);
+    if (ib == 0) { return(0); }
+    u32 js = sb_u32(m, SB_JOURNAL_START);
+    u32 seq = m_u32(m, M_JOURNAL_SEQ) + 1;
+    m_set_u32(m, M_JOURNAL_SEQ, seq);
+    memset(ib, 0, UFS_BLOCK_SIZE);
+    mem_store_u32(ib + 0, JOURNAL_MAGIC);
+    mem_store_u32(ib + 4, 1);
+    mem_store_u32(ib + 8, seq);
+    mem_store_u32(ib + 12, 0);
+    if (disk_raw_write(m, js, ib) != 0) { return(0); }
+    m_set_u32(m, M_JOURNAL_COUNT, 0);
+    m_set_u32(m, M_JOURNAL_ACTIVE, 1);
+    return(0);
+}
+
+fn journal_commit(u64 m) -> u64 {
+    if (m_u32(m, M_JOURNAL_ACTIVE) == 0) { return(0); }
+    m_set_u32(m, M_JOURNAL_ACTIVE, 0);
+    u32 js = sb_u32(m, SB_JOURNAL_START);
+    u32 cnt = m_u32(m, M_JOURNAL_COUNT);
+    u64 ib = m_u64(m, M_INODE_BUF);
+    u64 bb = m_u64(m, M_BLK_BUF);
+    u64 dev = m_u64(m, M_DEV_NODE);
+    if (ib == 0 || bb == 0) { return(0); }
+    if (cnt > 0) {
+        i32 rr = vfs_read(dev, ib, UFS_BLOCK_SIZE, (u64)(js + 1) * UFS_BLOCK_SIZE);
+        if (rr == (i32)UFS_BLOCK_SIZE) {
+            for (u32 i = 0; i < cnt; i++) {
+                u32 target = mem_load_u32(ib + (u64)i * 8);
+                rr = vfs_read(dev, bb, UFS_BLOCK_SIZE, (u64)(js + 2 + i) * UFS_BLOCK_SIZE);
+                if (rr != (i32)UFS_BLOCK_SIZE) { continue; }
+                disk_raw_write(m, target, bb);
+            }
+        }
+    }
+    memset(ib, 0, UFS_BLOCK_SIZE);
+    mem_store_u32(ib + 0, JOURNAL_MAGIC);
+    mem_store_u32(ib + 4, 0);
+    disk_raw_write(m, js, ib);
+    return(0);
+}
+
+fn disk_write_block(u64 m, u32 b, u64 buf) -> i32 {
+    if (m_u32(m, M_JOURNAL_ACTIVE) != 0) {
+        u32 js = sb_u32(m, SB_JOURNAL_START);
+        u32 jb = sb_u32(m, SB_JOURNAL_BLOCKS);
+        if (jb >= 10 && (b < js || b >= js + jb)) {
+            u32 cnt = m_u32(m, M_JOURNAL_COUNT);
+            if (cnt < 8) {
+                i32 rc = disk_raw_write(m, js + 2 + cnt, buf);
+                if (rc != 0) { return(rc); }
+                u64 ib = m_u64(m, M_INODE_BUF);
+                u64 dev = m_u64(m, M_DEV_NODE);
+                i32 rr = vfs_read(dev, ib, UFS_BLOCK_SIZE, (u64)(js + 1) * UFS_BLOCK_SIZE);
+                if (rr != (i32)UFS_BLOCK_SIZE) { return(0 - (i32)EIO); }
+                mem_store_u32(ib + (u64)cnt * 8, b);
+                rc = disk_raw_write(m, js + 1, ib);
+                if (rc != 0) { return(rc); }
+                rr = vfs_read(dev, ib, UFS_BLOCK_SIZE, (u64)js * UFS_BLOCK_SIZE);
+                if (rr != (i32)UFS_BLOCK_SIZE) { return(0 - (i32)EIO); }
+                mem_store_u32(ib + 12, cnt + 1);
+                rc = disk_raw_write(m, js, ib);
+                if (rc != 0) { return(rc); }
+                m_set_u32(m, M_JOURNAL_COUNT, cnt + 1);
+                return(0);
+            }
+        }
+    }
+    return(disk_raw_write(m, b, buf));
+}
+
 fn read_block(u64 m, u32 b, u64 buf) -> i32 {
     i32 rc = cache_read(m, b, buf);
     if (rc == 0) { ufs_readahead(m, b); }
@@ -377,10 +475,7 @@ fn write_block(u64 m, u32 b, u64 buf) -> i32 {
             return(0);
         }
     }
-    u64 off = (u64)b * UFS_BLOCK_SIZE;
-    i32 res = vfs_write(m_u64(m, M_DEV_NODE), buf, UFS_BLOCK_SIZE, off);
-    if (res == (i32)UFS_BLOCK_SIZE) { return(0); }
-    return(0 - (i32)EIO);
+    return(disk_write_block(m, b, buf));
 }
 
 fn cache_flush(u64 m) -> i32 {
@@ -394,8 +489,8 @@ fn cache_flush(u64 m) -> i32 {
         u32 bblk = mem_load_u32(e + CE_BLOCK);
         u64 off = (u64)bblk * UFS_BLOCK_SIZE;
         u64 buf = data + (u64)i * UFS_BLOCK_SIZE;
-        i32 wr = vfs_write(m_u64(m, M_DEV_NODE), buf, UFS_BLOCK_SIZE, off);
-        if (wr != (i32)UFS_BLOCK_SIZE) { return(0 - (i32)EIO); }
+        i32 wr = disk_write_block(m, bblk, buf);
+        if (wr != 0) { return(0 - (i32)EIO); }
         mem_store_u16(e + CE_DIRTY, 0);
     }
     return(0);
@@ -1517,8 +1612,47 @@ fn mount_common(u64 m) -> i32 {
     u32 ver = mem_load_u32(sbp + SB_VERSION);
     if (ver < 2) { return(0 - (i32)EINVAL); }
     u32 features = mem_load_u32(sbp + SB_FEATURES);
-    u32 supported = UFS_FEATURE_INODE_CSUM | UFS_FEATURE_SUPER_BACKUP;
+    u32 supported = UFS_FEATURE_INODE_CSUM | UFS_FEATURE_SUPER_BACKUP | UFS_FEATURE_JOURNAL | UFS_FEATURE_QUOTAS;
     if ((features & ~supported) != 0) { return(0 - (i32)ENOTSUP); }
+    // Journal replay: apply any pending transaction left by a crash
+    // (header state==1 with count valid entries), then clear it.
+    if ((features & UFS_FEATURE_JOURNAL) != 0) {
+        u64 dev_node = m_u64(m, M_DEV_NODE);
+        u32 js = mem_load_u32(sbp + SB_JOURNAL_START);
+        u32 jb = mem_load_u32(sbp + SB_JOURNAL_BLOCKS);
+        u32 tot = mem_load_u32(sbp + SB_TOTAL_BLOCKS);
+        if (jb >= 10 && js + jb <= tot) {
+            u64 rb = kmalloc(UFS_BLOCK_SIZE);
+            u64 tb = kmalloc(UFS_BLOCK_SIZE);
+            if (rb != 0 && tb != 0) {
+                i32 rr = vfs_read(dev_node, rb, UFS_BLOCK_SIZE, (u64)js * UFS_BLOCK_SIZE);
+                if (rr == (i32)UFS_BLOCK_SIZE && mem_load_u32(rb + 0) == JOURNAL_MAGIC && mem_load_u32(rb + 4) == 1) {
+                    u32 cnt = mem_load_u32(rb + 12);
+                    if (cnt > 8) { cnt = 8; }
+                    m_set_u32(m, M_JOURNAL_SEQ, mem_load_u32(rb + 8));
+                    rr = vfs_read(dev_node, tb, UFS_BLOCK_SIZE, (u64)(js + 1) * UFS_BLOCK_SIZE);
+                    if (rr == (i32)UFS_BLOCK_SIZE) {
+                        for (u32 i = 0; i < cnt; i++) {
+                            u32 target = mem_load_u32(tb + (u64)i * 8);
+                            if (target >= tot) { continue; }
+                            if (target >= js && target < js + jb) { continue; }
+                            rr = vfs_read(dev_node, rb, UFS_BLOCK_SIZE, (u64)(js + 2 + i) * UFS_BLOCK_SIZE);
+                            if (rr != (i32)UFS_BLOCK_SIZE) { continue; }
+                            u64 off2 = (u64)target * UFS_BLOCK_SIZE;
+                            vfs_write(dev_node, rb, UFS_BLOCK_SIZE, off2);
+                        }
+                    }
+                    memset(rb, 0, UFS_BLOCK_SIZE);
+                    mem_store_u32(rb + 0, JOURNAL_MAGIC);
+                    mem_store_u32(rb + 4, 0);
+                    vfs_write(dev_node, rb, UFS_BLOCK_SIZE, (u64)js * UFS_BLOCK_SIZE);
+                    mem_store_u32(sbp + SB_FLAGS, mem_load_u32(sbp + SB_FLAGS) | SB_FLAG_JOURNAL_REPLAY);
+                }
+            }
+            if (rb != 0) { kfree(rb); }
+            if (tb != 0) { kfree(tb); }
+        }
+    }
     m_set_u32(m, M_NEXT_FREE_BLOCK, mem_load_u32(sbp + SB_DATA_START));
     m_set_u32(m, M_NEXT_FREE_INODE, 2);
     m_set_u32(m, M_MOUNTED, 1);
@@ -1609,6 +1743,17 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
     mem_store_u32(sbp + SB_FREE_BLOCKS, total_blocks - (1 + bitmap_blocks + inode_blocks));
     mem_store_u32(sbp + SB_FREE_INODES, inode_count);
     mem_store_u32(sbp + SB_FEATURES, UFS_FEATURE_INODE_CSUM | UFS_FEATURE_SUPER_BACKUP);
+    u32 journal_blocks = 0;
+    if (total_blocks > 4096) { journal_blocks = 64; }
+    if (journal_blocks > 0) {
+        u32 js0 = total_blocks - 1 - journal_blocks;
+        mem_store_u32(sbp + SB_JOURNAL_START, js0);
+        mem_store_u32(sbp + SB_JOURNAL_BLOCKS, journal_blocks);
+        mem_store_u32(sbp + SB_FEATURES, UFS_FEATURE_INODE_CSUM | UFS_FEATURE_SUPER_BACKUP | UFS_FEATURE_JOURNAL);
+        mem_store_u32(sbp + SB_FREE_BLOCKS, mem_load_u32(sbp + SB_FREE_BLOCKS) - journal_blocks - 1);
+    } else if (total_blocks > 16) {
+        mem_store_u32(sbp + SB_FREE_BLOCKS, mem_load_u32(sbp + SB_FREE_BLOCKS) - 1);
+    }
     if (total_blocks > 16) { mem_store_u32(sbp + SB_BACKUP_SB, total_blocks - 1); } else { mem_store_u32(sbp + SB_BACKUP_SB, 0); }
     m_set_u32(m, M_MOUNTED, 1);
     m_set_u32(m, M_NEXT_FREE_BLOCK, mem_load_u32(sbp + SB_DATA_START));
@@ -1620,6 +1765,13 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
     u32 data_start = mem_load_u32(sbp + SB_DATA_START);
     for (u32 i = 0; i < data_start; i++) { if (write_block(m, i, bb) != 0) { return(-1); } }
     for (u32 j = 0; j < data_start; j++) { bitmap_set(m, j, 1); }
+    if (journal_blocks > 0) {
+        u32 js0 = total_blocks - 1 - journal_blocks;
+        for (u32 j = 0; j < journal_blocks; j++) { bitmap_set(m, js0 + j, 1); }
+        bitmap_set(m, total_blocks - 1, 1);
+    } else if (total_blocks > 16) {
+        bitmap_set(m, total_blocks - 1, 1);
+    }
 
     u32 root_block = alloc_block(m);
     if (root_block == 0) { return(-1); }
