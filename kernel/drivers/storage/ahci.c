@@ -4,6 +4,9 @@
 #include "../pci/pci.h"
 #include "../../../include/io.h"
 #include "../../../include/string.h"
+#include "../../../include/print.h"
+
+extern u32 get_ticks(void);
 
 #define AHCI_CAP        0x00
 #define AHCI_GHC        0x04
@@ -21,6 +24,9 @@
 #define AHCI_PxSIG      0x24
 #define AHCI_PxSSTS     0x28
 #define AHCI_PxCI       0x38
+#define AHCI_PxSERR     0x30
+#define AHCI_TFD_BSY    (1 << 7)
+#define AHCI_TFD_DRDY   (1 << 6)
 
 #define AHCI_GHC_AE     (1 << 31)
 #define AHCI_PxCMD_ST   (1 << 0)
@@ -83,6 +89,41 @@ static u64 virt_to_phys(void* ptr) {
     return addr;
 }
 
+/* Poll SxSSTS until the link is active (DET=3, IPM=1) or timeout (ticks).
+ * Empty ports (DET=0) give up after 300 ticks so boot does not stall
+ * for seconds on every unpopulated port. */
+static int ahci_wait_link(int port, u32 timeout_ticks) {
+    volatile u8* port_base = ahci_base + 0x100 + port * 0x80;
+    u32 start = get_ticks();
+    while (1) {
+        u32 ssts = *(volatile u32*)(port_base + AHCI_PxSSTS);
+        if ((ssts & 0xF) == 3 && ((ssts >> 8) & 0xF) == 1) return 0;
+        u32 elapsed = (u32)(get_ticks() - start);
+        if ((ssts & 0xF) == 0 && elapsed >= 300) return -1;
+        if (elapsed >= timeout_ticks) return -1;
+    }
+}
+
+/* Wait for !BSY (device not busy). DRDY is advisory: some controllers
+ * (QEMU ich9) do not assert it before the first command, so requiring
+ * it breaks IDENTIFY there. Returns raw TFD via out when non-null. */
+static int ahci_wait_tfd(int port, u32 timeout_ticks, u32* out_tfd) {
+    volatile u8* port_base = ahci_base + 0x100 + port * 0x80;
+    u32 start = get_ticks();
+    u32 tfd = 0;
+    while (1) {
+        tfd = *(volatile u32*)(port_base + AHCI_PxTFD);
+        if ((tfd & AHCI_TFD_BSY) == 0) {
+            if (out_tfd) *out_tfd = tfd;
+            return 0;
+        }
+        if ((u32)(get_ticks() - start) >= timeout_ticks) {
+            if (out_tfd) *out_tfd = tfd;
+            return -1;
+        }
+    }
+}
+
 static void ahci_port_stop(int port) {
     volatile u8* port_base = ahci_base + 0x100 + port * 0x80;
     u32 cmd = *(volatile u32*)(port_base + AHCI_PxCMD);
@@ -127,6 +168,10 @@ static void ahci_port_init(int port) {
     memset(&fis_buf[0], 0, 256);
     memset(&cmd_table[0], 0, sizeof(ahci_cmd_table_t));
 
+    /* Clear stale errors left by firmware before talking to the device. */
+    *(volatile u32*)(port_base + AHCI_PxSERR) = 0xFFFFFFFFu;
+    *(volatile u32*)(port_base + AHCI_PxIS) = 0xFFFFFFFFu;
+
     u32 sctl = *(volatile u32*)(port_base + 0x2C);
     sctl = (sctl & ~0xF) | 1;
     *(volatile u32*)(port_base + 0x2C) = sctl;
@@ -136,13 +181,11 @@ static void ahci_port_init(int port) {
     sctl = sctl & ~0xF;
     *(volatile u32*)(port_base + 0x2C) = sctl;
 
-    for(int i = 0; i < 1000; i++) {
-        u32 ssts = *(volatile u32*)(port_base + 0x28);
-        u8 det = ssts & 0xF;
-        u8 ipm = (ssts >> 8) & 0xF;
-        if(det == 3 && ipm == 1) break;
-        for(volatile int j = 0; j < 10000; j++);
-    }
+    /* Real drives take up to ~1s to re-establish the link after COMRESET;
+     * QEMU is instant, which masked the old too-short busy poll. */
+    ahci_wait_link(port, 2000);
+
+    *(volatile u32*)(port_base + AHCI_PxSERR) = 0xFFFFFFFFu;
 
     ahci_port_start(port);
 }
@@ -181,8 +224,8 @@ static int ahci_send_cmd(int port, int is_write, u8 cmd_code, u64 lba, u32 count
     *(volatile u32*)(port_base + AHCI_PxIS) = 0xFFFFFFFF;
     *(volatile u32*)(port_base + AHCI_PxCI) = 1;
 
-    int timeout = 1000000;
-    while (timeout--) {
+    u32 deadline = get_ticks() + 5000;
+    while (1) {
         u32 ci = *(volatile u32*)(port_base + AHCI_PxCI);
         u32 is = *(volatile u32*)(port_base + AHCI_PxIS);
 
@@ -199,15 +242,30 @@ static int ahci_send_cmd(int port, int is_write, u8 cmd_code, u64 lba, u32 count
         if (is & ((1 << 30) | (1 << 29) | (1 << 28) | (1 << 27) | (1 << 23))) {
             return -1;
         }
+        if ((i32)(get_ticks() - deadline) >= 0) {
+            return -1;
+        }
     }
-    return -1;
 }
 
 static void ahci_port_identify(int port) {
-    memset(identify_buf, 0, 512);
-
-    int res = ahci_send_cmd(port, 0, 0xEC, 0, 1, identify_buf);
-
+    volatile u8* port_base = ahci_base + 0x100 + port * 0x80;
+    int res = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        memset(identify_buf, 0, 512);
+        *(volatile u32*)(port_base + AHCI_PxSERR) = 0xFFFFFFFFu;
+        *(volatile u32*)(port_base + AHCI_PxIS) = 0xFFFFFFFFu;
+        u32 tfdv = 0;
+        if (ahci_wait_tfd(port, 2000, &tfdv) != 0) {
+            print("[ahci] port "); printnum((u64)port);
+            print(" device-busy tfd=0x"); printhex(tfdv); print("\n");
+            continue;
+        }
+        res = ahci_send_cmd(port, 0, 0xEC, 0, 1, identify_buf);
+        if (res == 0) break;
+        print("[ahci] identify port "); printnum((u64)port);
+        print(" attempt "); printnum((u64)attempt); print(" failed\n");
+    }
     if (res != 0) return;
 
     u16* data = (u16*)identify_buf;
@@ -236,6 +294,8 @@ static void ahci_port_identify(int port) {
 
     extern void ahci_register_disk(int, u64, const char*);
     ahci_register_disk(port, sectors, model);
+    print("[ahci] port "); printnum((u64)port); print(" disk: ");
+    print(model); print(" sectors="); printnum(sectors); print("\n");
 }
 
 int ahci_read(int port, u64 lba, u32 count, void* buffer) {
@@ -273,31 +333,40 @@ int ahci_init(void) {
                     }
 
                     u64 virt_addr = 0xFFFF900000000000ULL + bar5_phys;
-                    for (u64 i = 0; i < 4096; i += 4096) {
+                    for (u64 i = 0; i < 8192; i += 4096) {
                         paging_map(bar5_phys + i, virt_addr + i, PAGE_PRESENT | PAGE_WRITABLE);
                     }
                     ahci_base = (volatile u8*)virt_addr;
 
                     volatile u32* ghc = (volatile u32*)(ahci_base + AHCI_GHC);
+                    *ghc &= ~2u; /* GHC.IE off: we poll, firmware IRQs only storm */
                     if (!(*ghc & AHCI_GHC_AE)) {
                         *ghc = *ghc | AHCI_GHC_AE;
+                        u32 start = get_ticks();
+                        while (!(*ghc & AHCI_GHC_AE) && (u32)(get_ticks() - start) < 1000) { }
                     }
 
                     ahci_ports = *(volatile u32*)(ahci_base + AHCI_PI);
 
+                    print("[ahci] controller ports=0x"); printhex(ahci_ports); print("\n");
                     for (int i = 0; i < 32; i++) {
                         if (ahci_ports & (1 << i)) {
                             volatile u8* port_base = ahci_base + 0x100 + i * 0x80;
+                            u32 ssts0 = *(volatile u32*)(port_base + AHCI_PxSSTS);
+                            /* Bring the port up unconditionally (COMRESET inside
+                             * port_init). Firmware may leave DET/IPM not-yet-active
+                             * at boot on real hardware; gating on pre-init link
+                             * state silently skipped the internal disk on T420. */
+                            ahci_port_init(i);
                             u32 ssts = *(volatile u32*)(port_base + AHCI_PxSSTS);
-                            u8 det = ssts & 0x0F;
-                            u8 ipm = (ssts >> 8) & 0x0F;
-
-                            if (det == 3 && ipm == 1) {
-                                u32 sig = *(volatile u32*)(port_base + AHCI_PxSIG);
-                                if (sig == SATA_SIG_ATA) {
-                                    ahci_port_init(i);
-                                    ahci_port_identify(i);
-                                }
+                            u32 sig = *(volatile u32*)(port_base + AHCI_PxSIG);
+                            print("[ahci] port "); printnum((u64)i);
+                            print(" pre-det="); printnum((u64)(ssts0 & 0xF));
+                            print(" det="); printnum((u64)(ssts & 0xF));
+                            print(" ipm="); printnum((u64)((ssts >> 8) & 0xF));
+                            print(" sig=0x"); printhex(sig); print("\n");
+                            if (sig == SATA_SIG_ATA) {
+                                ahci_port_identify(i);
                             }
                         }
                     }

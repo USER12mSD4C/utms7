@@ -43,7 +43,7 @@ static u32* drm_scratch_ptr = NULL;
  * so a low framebuffer pointer would be translated through the user page
  * tables and overwrite user code.  Map the framebuffer in PML4[256], which
  * create_address_space() copies into every process. */
-#define CONS_CELL_W 6
+#define CONS_CELL_W 5
 #define DRM_FB_VBASE 0xFFFF800000000000ULL
 
 static void drm_use_scratch(void) {
@@ -211,11 +211,11 @@ static void cons_render_cell(u32 x, u32 y, int with_cursor) {
         }
         return;
     }
-    const u8* glyph = font6x8[(int)cell->ch];
+    const u8* glyph = font5x8[(int)cell->ch];
     for (u32 dy = 0; dy < 8; dy++) {
         u8 line = glyph[dy];
         for (u32 dx = 0; dx < CONS_CELL_W; dx++) {
-            base[(py + dy) * wpl + px + dx] = (line & (1 << (5 - dx))) ? fg : bg;
+            base[(py + dy) * wpl + px + dx] = (line & (1 << (4 - dx))) ? fg : bg;
         }
     }
 }

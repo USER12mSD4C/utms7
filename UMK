@@ -539,7 +539,7 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	cp $(B)/bin/fdpass.bin iso/modules/fdpass.bin
 	cp $(B)/bin/oomtest.bin iso/modules/oomtest.bin
 	cp $(B)/bin/xinputd.bin iso/modules/xinputd.bin
-	cp assets/utms7-art.txt iso/modules/utms7-art.bin
+	cp assets/utms7-art.ans iso/modules/utms7-art.bin
 	cp $(B)/bin/abitest.bin iso/modules/abitest.bin
 	cp $(B)/bin/abisweep.bin iso/modules/abisweep.bin
 	sh -c 'for f in modules/*.ko; do if [ -f "$$f" ]; then cp "$$f" iso/modules/; fi; done'

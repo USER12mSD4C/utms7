@@ -252,6 +252,9 @@ static int devfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
     u32 max = *count;
     u32 n = 0;
     u64 pos = 0;
+    /* NOTE: fill from the start every call. sys_getdents64 slices by the
+     * per-fd offset; applying dir->dir_offset here too double-slices and
+     * makes `ls /dev` show an empty directory after the first call. */
 
     if (dir == devfs_root_node) {
         udisk_scan();
@@ -261,7 +264,7 @@ static int devfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
             u64 sectors = disk_get_sectors(drive);
             if (sectors == 0) continue;
 
-            if (pos >= dir->dir_offset) {
+            {
                 char name[8];
                 name[0] = 's';
                 name[1] = 'd';
@@ -282,7 +285,7 @@ static int devfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
                     partition_t* p = &d->partitions[j];
                     if (!p->present) continue;
 
-                    if (pos >= dir->dir_offset) {
+                    {
                         char pname[16];
                         snprintf(pname, sizeof(pname), "sd%c%d", 'a' + i, p->partition_num);
 
@@ -300,7 +303,12 @@ static int devfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
 
     vfs_node_t* c = dir->children;
     while (c && n < max) {
-        if (pos >= dir->dir_offset) {
+        {
+            u32 dup = 0;
+            for (u32 j = 0; j < n; j++) {
+                if (strcmp(entries[j].name, c->name) == 0) { dup = 1; break; }
+            }
+            if (dup) { c = c->next; continue; }
             strncpy(entries[n].name, c->name, VFS_MAX_NAME - 1);
             entries[n].name[VFS_MAX_NAME - 1] = '\0';
             entries[n].type = c->type;
@@ -311,7 +319,6 @@ static int devfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
         c = c->next;
     }
 
-    dir->dir_offset = pos;
     *count = n;
     return 0;
 }

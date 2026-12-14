@@ -170,7 +170,10 @@ void multiboot_modules_to_ramfs(void) {
             }
 
             u64 msz = mod_end - mod_start;
-            vfs_node_t* node = vfs_open(path, 0x40 | 0x200, 0644);
+            /* Executables need the exec bit or shell PATH resolution
+             * (sfsh stat X_OK check) marks every command unresolved. */
+            u32 fmode = (strstr(path, ".so") != NULL) ? 0644 : 0755;
+            vfs_node_t* node = vfs_open(path, 0x40 | 0x200, fmode);
             if (node) {
                 if (node->data && !node->data_external) kfree(node->data);
                 node->data = (u8*)(u64)mod_start;
@@ -185,7 +188,7 @@ void multiboot_modules_to_ramfs(void) {
                  * /modules and are reached through the /lib64 symlinks. */
                 if (strstr(bname, ".so") == NULL) {
                     char ap[256]; snprintf(ap, sizeof(ap), "/bin/%s", bname);
-                    node = vfs_open(ap, 0x40 | 0x200, 0644);
+                    node = vfs_open(ap, 0x40 | 0x200, 0755);
                     if (node) {
                         if (node->data && !node->data_external) kfree(node->data);
                         node->data = (u8*)(u64)mod_start; node->size = msz; node->capacity = msz; node->data_external = 1;
@@ -194,7 +197,7 @@ void multiboot_modules_to_ramfs(void) {
                     char* dot = strrchr(ap, '.');
                     if (dot && strcmp(dot, ".bin") == 0) {
                         *dot = 0;
-                        node = vfs_open(ap, 0x40 | 0x200, 0644);
+                        node = vfs_open(ap, 0x40 | 0x200, 0755);
                         if (node) {
                             if (node->data && !node->data_external) kfree(node->data);
                             node->data = (u8*)(u64)mod_start; node->size = msz; node->capacity = msz; node->data_external = 1;

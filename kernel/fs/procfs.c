@@ -18,6 +18,7 @@ extern u32 get_ticks(void);
 #define PROC_ZRAMINFO    7
 #define PROC_PID_DIR     100
 #define PROC_PID_CMDLINE 101
+#define PROC_PID_COMM    110
 #define PROC_PID_STATUS  102
 #define PROC_PID_STAT    103
 #define PROC_PID_MAPS    104
@@ -27,10 +28,70 @@ extern u32 get_ticks(void);
 
 static vfs_fs_ops_t procfs_ops;
 
+static void proc_cpuid(u32 leaf, u32 sub, u32* a, u32* b, u32* c, u32* d) {
+    u32 ea, eb, ec, ed;
+    __asm__ volatile("cpuid" : "=a"(ea), "=b"(eb), "=c"(ec), "=d"(ed)
+                      : "a"(leaf), "c"(sub));
+    if (a) *a = ea;
+    if (b) *b = eb;
+    if (c) *c = ec;
+    if (d) *d = ed;
+}
+
+static void proc_cpu_topo(u32* logical, u32* cores, char* brand, u32 brandsz) {
+    u32 maxleaf = 0, maxext = 0, a, b, c, d;
+    proc_cpuid(0, 0, &maxleaf, 0, 0, 0);
+    proc_cpuid(0x80000000u, 0, &maxext, 0, 0, 0);
+    *logical = 1;
+    *cores = 1;
+    if (brand && brandsz > 1) { brand[0] = 0; }
+    if (maxleaf >= 1) {
+        proc_cpuid(1, 0, &a, &b, &c, &d);
+        u32 n = (b >> 16) & 0xFF;
+        if (n > 0 && n <= 256) *logical = n;
+    }
+    if (maxleaf >= 4) {
+        proc_cpuid(4, 0, &a, &b, &c, &d);
+        u32 n = ((a >> 26) & 0x3F) + 1;
+        if (n > 0 && n <= 256) *cores = n;
+    } else {
+        *cores = *logical;
+    }
+    if (brand && brandsz > 4 && maxext >= 0x80000004u) {
+        u32 vals[12];
+        for (u32 i = 0; i < 3; i++) {
+            proc_cpuid(0x80000002u + i, 0, &vals[i*4+0], &vals[i*4+1], &vals[i*4+2], &vals[i*4+3]);
+        }
+        u32 j = 0;
+        while (j < brandsz - 1) {
+            char ch = (char)((u8*)vals)[j];
+            if (ch == 0) break;
+            brand[j] = ch;
+            j++;
+        }
+        brand[j] = 0;
+        /* trim leading spaces */
+        u32 k = 0;
+        while (brand[k] == ' ' && brand[k]) k++;
+        if (k > 0) {
+            u32 m = 0;
+            while (brand[k]) { brand[m++] = brand[k++]; }
+            brand[m] = 0;
+        }
+    }
+}
+
+u32 proc_logical_cpus(void) {
+    u32 logical = 1, cores = 1;
+    proc_cpu_topo(&logical, &cores, 0, 0);
+    if (logical == 0 || logical > 256) logical = 1;
+    return logical;
+}
+
 static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
     if (!node || node->type != VFS_FILE) return -1;
 
-    char tmp[512];
+    char tmp[4096];
     int len = 0;
     u32 ptype = (u32)(u64)node->fs_data;
 
@@ -45,19 +106,51 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
             break;
         }
         case PROC_MEMINFO: {
-            u64 total = memory_used() + memory_free() + pmm_total_bytes();
+            /* pmm_total covers all RAM ranges incl. the heap-reserved
+             * quarters; adding heap used+free double-counted the heap
+             * (MemTotal read ~200MB high on a 768MB guest). */
+            u64 total = pmm_total_bytes();
+            if (total == 0) total = memory_used() + memory_free() + pmm_total_bytes();
             u64 used = memory_used();
             u64 free_mem = memory_free() + pmm_free_bytes();
             len = snprintf(tmp, sizeof(tmp),
-                "MemTotal: %lu kB\nMemFree: %lu kB\nMemUsed: %lu kB\n",
+                "MemTotal:       %lu kB\n"
+                "MemFree:        %lu kB\n"
+                "MemAvailable:   %lu kB\n"
+                "Buffers:          0 kB\n"
+                "Cached:           0 kB\n"
+                "SwapCached:       0 kB\n"
+                "Shmem:            0 kB\n"
+                "MemUsed:        %lu kB\n"
+                "SwapTotal:        0 kB\n"
+                "SwapFree:         0 kB\n",
                 (unsigned long)(total / 1024),
+                (unsigned long)(free_mem / 1024),
                 (unsigned long)(free_mem / 1024),
                 (unsigned long)(used / 1024));
             break;
         }
         case PROC_CPUINFO: {
-            len = snprintf(tmp, sizeof(tmp),
-                "processor\t: 0\nmodel name\t: UTMS7 Virtual CPU\n");
+            u32 logical = 1, cores = 1;
+            char brand[64];
+            proc_cpu_topo(&logical, &cores, brand, sizeof(brand));
+            if (brand[0] == 0) { strncpy(brand, "UTMS7 Virtual CPU", sizeof(brand)-1); brand[sizeof(brand)-1]=0; }
+            len = 0;
+            if (logical > 32) logical = 32;
+            for (u32 ci = 0; ci < logical; ci++) {
+                int w = snprintf(tmp + len, sizeof(tmp) - (u32)len,
+                    "processor\t: %u\n"
+                    "vendor_id\t: GenuineIntel\n"
+                    "model name\t: %s\n"
+                    "cpu family\t: 6\n"
+                    "siblings\t: %u\n"
+                    "cpu cores\t: %u\n"
+                    "\n",
+                    ci, brand, logical, cores);
+                if (w < 0) break;
+                len += w;
+                if ((u32)len >= sizeof(tmp) - 256) break;
+            }
             break;
         }
         case PROC_VERSION: {
@@ -88,15 +181,29 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
         }
         case 9: { /* stat */
             u64 ticks = get_ticks();
-            len = snprintf(tmp, sizeof(tmp),
-                "cpu  %lu 0 0 0 0 0 0 0 0 0\n"
-                "cpu0 %lu 0 0 0 0 0 0 0 0 0\n"
-                "intr 0\nctxt %lu\nbtime 0\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n",
-                (unsigned long)ticks, (unsigned long)ticks, (unsigned long)ticks);
+            {
+                process_t* plist[MAX_PROCESSES];
+                u32 pcount = (u32)sched_get_processes(plist, MAX_PROCESSES);
+                u32 running = 0;
+                for (u32 pi = 0; pi < pcount; pi++) {
+                    if (plist[pi]->state == PROC_RUNNING || plist[pi]->state == PROC_READY) running++;
+                }
+                len = snprintf(tmp, sizeof(tmp),
+                    "cpu  %lu 0 0 0 0 0 0 0 0 0\n"
+                    "cpu0 %lu 0 0 0 0 0 0 0 0 0\n"
+                    "intr 0\nctxt %lu\nbtime 0\nprocesses %u\nprocs_running %u\nprocs_blocked 0\n",
+                    (unsigned long)ticks, (unsigned long)ticks,
+                    (unsigned long)ticks, pcount, running);
+            }
             break;
         }
         case 10: { /* loadavg */
-            len = snprintf(tmp, sizeof(tmp), "0.00 0.00 0.00 1/1 1\n");
+            {
+                process_t* plist2[MAX_PROCESSES];
+                u32 pc = (u32)sched_get_processes(plist2, MAX_PROCESSES);
+                if (pc == 0) pc = 1;
+                len = snprintf(tmp, sizeof(tmp), "0.00 0.00 0.00 %u/%u %u\n", pc, pc, pc);
+            }
             break;
         }
         case PROC_ZRAMINFO: {
@@ -162,6 +269,18 @@ static int procfs_read(vfs_node_t* node, void* buf, u64 size, u64 offset) {
             break;
         }
         case PROC_PID_CMDLINE: {
+            u32 pid = (u32)(u64)node->private;
+            process_t* procs[MAX_PROCESSES];
+            int count = sched_get_processes(procs, MAX_PROCESSES);
+            for (int i = 0; i < count; i++) {
+                if (procs[i]->pid == (int)pid) {
+                    len = snprintf(tmp, sizeof(tmp), "%s\n", procs[i]->name);
+                    break;
+                }
+            }
+            break;
+        }
+        case PROC_PID_COMM: {
             u32 pid = (u32)(u64)node->private;
             process_t* procs[MAX_PROCESSES];
             int count = sched_get_processes(procs, MAX_PROCESSES);
@@ -444,6 +563,13 @@ static int procfs_pid_lookup(vfs_node_t* dir, const char* name, vfs_node_t** out
         *out = n;
         return 0;
     }
+    if (strcmp(name, "comm") == 0) {
+        vfs_node_t* n = procfs_make_file("comm", PROC_PID_COMM, dir);
+        if (!n) return -1;
+        n->private = (void*)(u64)pid;
+        *out = n;
+        return 0;
+    }
     if (strcmp(name, "status") == 0) {
         vfs_node_t* n = procfs_make_file("status", PROC_PID_STATUS, dir);
         if (!n) return -1;
@@ -548,6 +674,12 @@ static int procfs_readdir(vfs_node_t* dir, vfs_dirent_t* entries, u32* count) {
         }
         if (n < max) {
             strncpy(entries[n].name, "cmdline", VFS_MAX_NAME - 1);
+            entries[n].type = VFS_FILE;
+            entries[n].size = 0;
+            n++;
+        }
+        if (n < max) {
+            strncpy(entries[n].name, "comm", VFS_MAX_NAME - 1);
             entries[n].type = VFS_FILE;
             entries[n].size = 0;
             n++;

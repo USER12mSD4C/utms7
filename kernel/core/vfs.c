@@ -1144,6 +1144,22 @@ int vfs_init(void) {
     }
     vfs_mount_fs("procfs", NULL, "/proc");
     multiboot_modules_to_ramfs();
+    /* Minimal sysfs CPU topology: tools (fasterfetch) count
+     * /sys/devices/system/cpu/cpuN entries for the core count. */
+    {
+        extern u32 proc_logical_cpus(void);
+        vfs_mkdir("/sys", 0755);
+        vfs_mkdir("/sys/devices", 0755);
+        vfs_mkdir("/sys/devices/system", 0755);
+        vfs_mkdir("/sys/devices/system/cpu", 0755);
+        u32 ncpu = proc_logical_cpus();
+        if (ncpu > 64) ncpu = 64;
+        for (u32 ci = 0; ci < ncpu; ci++) {
+            char cpath[48];
+            snprintf(cpath, sizeof(cpath), "/sys/devices/system/cpu/cpu%u", ci);
+            vfs_mkdir(cpath, 0755);
+        }
+    }
     return 0;
 }
 

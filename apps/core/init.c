@@ -194,7 +194,7 @@ int main(void) {
         struct stat st;
     }
     {
-        char *envp[]={(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=linux",(char*)"LD_LIBRARY_PATH=/lib64:/lib",(char*)"USER=root",(char*)"LOGNAME=root",(char*)"SHELL=/bin/sfsh",(char*)"HOSTNAME=utms7",0};
+        char *envp[]={(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=xterm-256color",(char*)"LD_LIBRARY_PATH=/lib64:/lib",(char*)"USER=root",(char*)"LOGNAME=root",(char*)"SHELL=/bin/sfsh",(char*)"HOSTNAME=utms7",0};
         int pid=fork();
         if(pid==0){ char*av[]={(char*)"/bin/echo",(char*)"SFC_ECHO_OK",0}; execve(av[0],av,envp); _exit(127);} 
         else if(pid>0){ int st; waitpid(pid,&st,0); }
@@ -209,7 +209,7 @@ int main(void) {
     int netd_pid = fork();
     if (netd_pid == 0) {
         char *netd_argv[] = { "/bin/netd", NULL };
-        char *netd_envp[] = {(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=linux",0};
+        char *netd_envp[] = {(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=xterm-256color",0};
         execve("/bin/netd", netd_argv, netd_envp);
         _exit(127);
     }
@@ -558,7 +558,7 @@ int main(void) {
         int pid = fork();
         if (pid == 0) {
             char *argv[] = { "/bin/sfsh", NULL };
-            char *envp[] = {(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=linux",(char*)"LD_LIBRARY_PATH=/lib64:/lib",(char*)"WAND_LIB_PATH=/libw",(char*)"USER=root",(char*)"LOGNAME=root",(char*)"SHELL=/bin/sfsh",(char*)"HOSTNAME=utms7",0};
+            char *envp[] = {(char*)"PATH=/bin:/usr/bin:/sbin",(char*)"HOME=/root",(char*)"TERM=xterm-256color",(char*)"LD_LIBRARY_PATH=/lib64:/lib",(char*)"WAND_LIB_PATH=/libw",(char*)"USER=root",(char*)"LOGNAME=root",(char*)"SHELL=/bin/sfsh",(char*)"HOSTNAME=utms7",0};
             int eret = execve("/bin/sfsh", argv, envp);
             set_color(0x0C, 0x00);
             printf("Failed to execute /bin/sfsh (ret=%d)\n", eret);
