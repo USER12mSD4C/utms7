@@ -35,6 +35,23 @@ mcopy -i "$ESP_IMG" iso/boot/kernel.bin ::/boot/kernel.bin
 [ -f iso/boot/kernel.bin.sig ] && mcopy -i "$ESP_IMG" iso/boot/kernel.bin.sig ::/boot/kernel.bin.sig || true
 mcopy -i "$ESP_IMG" iso/boot/grub/grub.cfg ::/boot/grub/grub.cfg
 mcopy -s -i "$ESP_IMG" iso/modules/* ::/modules/
+# Xorg tree tarball module: lets init populate /xorg from RAM even when
+# no USB storage driver can see the stick (e.g. EHCI-only controllers).
+if [ -f "$XORG_IMG" ]; then
+    XORG_TAR=$(mktemp /tmp/xorg-tar.XXXXXX.tar)
+    XORG_ROOT=$(mktemp -d /tmp/xorg-root.XXXXXX)
+    debugfs -R "rdump / $XORG_ROOT" "$XORG_IMG" >/dev/null 2>&1 || true
+    tar -cf "$XORG_TAR" -C "$XORG_ROOT" . 2>/dev/null || true
+    if [ -s "$XORG_TAR" ]; then
+        mcopy -o -i "$ESP_IMG" "$XORG_TAR" ::/modules/xorg.tar
+        mcopy -i "$ESP_IMG" ::/boot/grub/grub.cfg /tmp/grub-cfg.$$.tmp
+        grep -q "xorg.tar" /tmp/grub-cfg.$$.tmp || sed -i '/^    boot$/i\    module2 /modules/xorg.tar xorg.tar' /tmp/grub-cfg.$$.tmp
+        mcopy -o -i "$ESP_IMG" /tmp/grub-cfg.$$.tmp ::/boot/grub/grub.cfg
+        rm -f /tmp/grub-cfg.$$.tmp
+        echo "mkdual: xorg.tar ($(stat -c%s "$XORG_TAR") bytes) module added"
+    fi
+    rm -rf "$XORG_ROOT" "$XORG_TAR"
+fi
 dd if="$ESP_IMG" of="$OUT" bs=512 seek=$PART1_START conv=notrunc status=none
 rm -f "$ESP_IMG"
 dd if="$XORG_IMG" of="$OUT" bs=512 seek=$P2_START conv=notrunc status=none

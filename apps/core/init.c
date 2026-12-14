@@ -243,6 +243,19 @@ int main(void) {
                 printf("[init] /xorg: %s is not the Xorg disk, unmounting\n", devs[di]); fflush(stdout);
                 syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0);
             }
+            /* No stick mounted: unpack the Xorg tree from the RAM-resident
+             * tar module (ESP module2 xorg.tar installed to /modules). */
+            if (stat("/xorg/bin/Xorg", &xst) != 0 && stat("/modules/xorg.tar", &xst) == 0) {
+                printf("[init] /xorg: unpacking xorg.tar module\n"); fflush(stdout);
+                int tp = fork();
+                if (tp == 0) {
+                    char *av[] = { "tar", "-xf", "/modules/xorg.tar", "-C", "/xorg", NULL };
+                    char *ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
+                    execve("/bin/busybox", av, ev);
+                    _exit(127);
+                } else if (tp > 0) { int tst; waitpid(tp, &tst, 0); }
+                printf("[init] /xorg: untar done\n"); fflush(stdout);
+            }
         }
         if (stat("/xorg/bin/Xorg", &xst) == 0) {
             xlog = open("/xorg/xt.log", 1|64|512, 0644);
