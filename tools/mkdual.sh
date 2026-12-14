@@ -56,5 +56,5 @@ dd if="$ESP_IMG" of="$OUT" bs=512 seek=$PART1_START conv=notrunc status=none
 rm -f "$ESP_IMG"
 dd if="$XORG_IMG" of="$OUT" bs=512 seek=$P2_START conv=notrunc status=none
 echo "mkdual: done -> $OUT"
-echo "  dd: sudo dd if=$OUT of=/dev/sdX bs=4M status=progress conv=fsync"
+echo "  flash: sudo tools/flash.sh $OUT   (or: sudo dd if=$OUT of=/dev/sdX bs=4M status=progress conv=fsync)"
 echo "  boot the stick via UEFI (F12 -> UEFI: USB)"
