@@ -188,6 +188,10 @@ static void sync_to(u32 slot) {
     sf_put(slot, WS_FS_BASE_C, p->fs_base);
     sf_put(slot, WS_GS_BASE_C, p->gs_base);
     sf_put(slot, WS_PENDING_SIGNAL_C, (u32)p->pending_signal);
+    sf_put(slot, WS_UID_C, p->uid);
+    sf_put(slot, WS_EUID_C, p->euid);
+    sf_put(slot, WS_GID_C, p->gid);
+    sf_put(slot, WS_EGID_C, p->egid);
 }
 
 static void sync_from(u32 slot) {
@@ -217,6 +221,10 @@ static void sync_from(u32 slot) {
     p->fs_base = sf(slot, WS_FS_BASE_C);
     p->gs_base = sf(slot, WS_GS_BASE_C);
     p->pending_signal = (int)sf(slot, WS_PENDING_SIGNAL_C);
+    p->uid = (u32)sf(slot, WS_UID_C);
+    p->euid = (u32)sf(slot, WS_EUID_C);
+    p->gid = (u32)sf(slot, WS_GID_C);
+    p->egid = (u32)sf(slot, WS_EGID_C);
     p->next = NULL; /* Wand owns queue order; the linked list is retired. */
 }
 
@@ -1076,6 +1084,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
     child->fs_base = parent->fs_base;
     child->uid = parent->uid; child->gid = parent->gid;
     child->euid = parent->euid; child->egid = parent->egid;
+    child->suid = parent->suid; child->sgid = parent->sgid;
     child->no_new_privs = parent->no_new_privs;
     child->rlim_nofile_cur = parent->rlim_nofile_cur;
     child->gs_base = parent->gs_base;
@@ -1092,6 +1101,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
     child->fs_base = parent->fs_base;
     child->uid = parent->uid; child->gid = parent->gid;
     child->euid = parent->euid; child->egid = parent->egid;
+    child->suid = parent->suid; child->sgid = parent->sgid;
     child->no_new_privs = parent->no_new_privs;
     child->rlim_nofile_cur = parent->rlim_nofile_cur;
 
@@ -1550,6 +1560,7 @@ int sched_fork(void *frame_ptr) {
     child->fs_base = parent->fs_base;
     child->uid = parent->uid; child->gid = parent->gid;
     child->euid = parent->euid; child->egid = parent->egid;
+    child->suid = parent->suid; child->sgid = parent->sgid;
     child->no_new_privs = parent->no_new_privs;
     child->rlim_nofile_cur = parent->rlim_nofile_cur;
     child->gs_base = parent->gs_base;
@@ -1730,6 +1741,7 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
     child->fs_base = parent->fs_base;
     child->uid = parent->uid; child->gid = parent->gid;
     child->euid = parent->euid; child->egid = parent->egid;
+    child->suid = parent->suid; child->sgid = parent->sgid;
     child->no_new_privs = parent->no_new_privs;
     child->rlim_nofile_cur = parent->rlim_nofile_cur;
     if (clone_settls) {

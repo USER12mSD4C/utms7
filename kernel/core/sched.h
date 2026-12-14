@@ -104,6 +104,7 @@ typedef struct process {
     u32 uid; u32 gid; u32 euid; u32 egid;
     u32 no_new_privs;
     u64 rlim_nofile_cur;
+    u32 suid; u32 sgid;
 } process_t;
 
 struct interrupt_frame {

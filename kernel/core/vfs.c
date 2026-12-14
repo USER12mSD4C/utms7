@@ -1046,6 +1046,11 @@ int vfs_chmod(const char* path, u32 mode) {
     if (!resolved) return -1;
     vfs_node_t* node = vfs_resolve_path(resolved);
     if (!node) return -2;
+    {
+        extern u32 sched_current_euid(void);
+        u32 eu = sched_current_euid();
+        if (eu != 0 && eu != node->uid) return -1; /* EPERM (generic -1) */
+    }
     if (node->fs && node->fs->chmod) return node->fs->chmod(node, mode);
     node->mode = (node->mode & 0xFFFFF000) | (mode & 0x0FFF);
     return 0;
@@ -1057,8 +1062,13 @@ int vfs_chown(const char* path, u32 uid, u32 gid) {
     if (!resolved) return -1;
     vfs_node_t* node = vfs_resolve_path(resolved);
     if (!node) return -2;
+    {
+        extern u32 sched_current_euid(void);
+        if (sched_current_euid() != 0) return -1; /* chown: root only */
+    }
     if (node->fs && node->fs->chown) return node->fs->chown(node, uid, gid);
-    (void)uid; (void)gid;
+    if ((int)uid >= 0) node->uid = uid;
+    if ((int)gid >= 0) node->gid = gid;
     return 0;
 }
 

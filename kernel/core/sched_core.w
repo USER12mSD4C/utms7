@@ -39,6 +39,10 @@ const WS_FS_BASE = 22;
 const WS_GS_BASE = 23;
 const WS_PENDING_SIGNAL = 24;
 const WS_NEXT = 25;
+const WS_UID = 26;
+const WS_EUID = 27;
+const WS_GID = 28;
+const WS_EGID = 29;
 
 const WS_H_NEXT_PID = 0;
 const WS_H_PROC_COUNT = 1;
@@ -357,6 +361,15 @@ fn ws_kill_target(u64* S, i64 pid, u64 sig) -> u64 {
         else if (want == -1) { if (i != cur && tpid > 1) { hit = 1; } }
         else { if ((u32)ws_get(S, i, WS_PGID) == (u32)(0 - want)) { hit = 1; } }
         if (hit == 0) { continue; }
+        // permission: non-root callers may only signal processes whose
+        // euid matches theirs or whose egid matches caller's egid.
+        u32 ceuid = (u32)ws_get(S, cur, WS_EUID);
+        if (ceuid != 0 && i != cur) {
+            u32 teuid = (u32)ws_get(S, i, WS_EUID);
+            u32 tegid = (u32)ws_get(S, i, WS_EGID);
+            u32 cegid = (u32)ws_get(S, cur, WS_EGID);
+            if (teuid != ceuid && tegid != cegid) { continue; }
+        }
         sent = sent + 1;
         if (sig != 0) {
             ws_put(S, i, WS_PENDING_SIGNAL, sig);

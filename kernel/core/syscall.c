@@ -1645,6 +1645,13 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
       if(pp[(va>>39)&0x1FF]&1){u64*q=(u64*)(pp[(va>>39)&0x1FF]&~0xFFFULL); if(q[(va>>30)&0x1FF]&1){u64*r=(u64*)(q[(va>>30)&0x1FF]&~0xFFFULL); if(r[(va>>21)&0x1FF]&1&&!(r[(va>>21)&0x1FF]&0x80)){u64*t=(u64*)(r[(va>>21)&0x1FF]&~0xFFFULL); pe=t[(va>>12)&0x1FF];}}}
       if(pe&1) {  }
     }
+    if (entry != 0 && !p->no_new_privs) {
+        vfs_node_t* xn = vfs_resolve_path(resolved_path);
+        if (xn) {
+            if (xn->mode & 04000) { p->euid = xn->uid; p->suid = xn->uid; }
+            if (xn->mode & 02000) { p->egid = xn->gid; p->sgid = xn->gid; }
+        }
+    }
     if (entry == 0) {
         print("[exec] elf_load entry==0 path="); print(resolved_path); print("\n");
         free_address_space(new_pml4);
@@ -4091,7 +4098,7 @@ static long sys_getegid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,
 static long sys_getresuid(trap_frame_t* f,long p1,long p2,long p3,long a4,long a5,long a6){
     (void)f;(void)a4;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -3;
-    u32 r=p->uid, e=p->euid, sv=p->euid;
+    u32 r=p->uid, e=p->euid, sv=p->suid;
     if(p1 && copy_to_user((void*)p1,&r,4)!=0) return -14;
     if(p2 && copy_to_user((void*)p2,&e,4)!=0) return -14;
     if(p3 && copy_to_user((void*)p3,&sv,4)!=0) return -14;
@@ -4100,52 +4107,78 @@ static long sys_getresuid(trap_frame_t* f,long p1,long p2,long p3,long a4,long a
 static long sys_getresgid(trap_frame_t* f,long p1,long p2,long p3,long a4,long a5,long a6){
     (void)f;(void)a4;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -3;
-    u32 r=p->gid, e=p->egid, sv=p->egid;
+    u32 r=p->gid, e=p->egid, sv=p->sgid;
     if(p1 && copy_to_user((void*)p1,&r,4)!=0) return -14;
     if(p2 && copy_to_user((void*)p2,&e,4)!=0) return -14;
     if(p3 && copy_to_user((void*)p3,&sv,4)!=0) return -14;
     return 0;
 }
+/* Linux-style credential transition rules (single-privilege kernel:
+ * root (euid 0) may set anything; others may only cycle among their
+ * real/effective/saved ids). Returns 0 ok, -1 EPERM. */
+static int cred_target_ok(process_t* p, int v, int is_uid, int which) {
+    /* which: 0=real 1=eff 2=saved. -1 (unchanged) always ok. */
+    if (v < 0) return 0;
+    if (p->euid == 0) return 0;
+    u32 real = is_uid ? p->uid : p->gid;
+    u32 eff = is_uid ? p->euid : p->egid;
+    u32 saved = is_uid ? p->suid : p->sgid;
+    if (which == 0) return (u32)v == real || (u32)v == eff;
+    if (which == 1) return (u32)v == real || (u32)v == eff || (u32)v == saved;
+    return (u32)v == real || (u32)v == eff || (u32)v == saved;
+}
 static long sys_setuid(trap_frame_t* f,long id,long a2,long a3,long a4,long a5,long a6){
     (void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -3;
     int v=(int)id;
-    if(v>=0){ p->uid=(u32)v; p->euid=(u32)v; }
+    if(v<0) return 0;
+    if(!cred_target_ok(p,v,1,1)) return -1;
+    if(p->euid==0){ p->uid=(u32)v; p->suid=(u32)v; }
+    p->euid=(u32)v;
     return 0;
 }
 static long sys_setgid(trap_frame_t* f,long id,long a2,long a3,long a4,long a5,long a6){
     (void)f;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -3;
     int v=(int)id;
-    if(v>=0){ p->gid=(u32)v; p->egid=(u32)v; }
+    if(v<0) return 0;
+    if(!cred_target_ok(p,v,0,1)) return -1;
+    if(p->egid==0){ p->gid=(u32)v; p->sgid=(u32)v; }
+    p->egid=(u32)v;
     return 0;
 }
 static long sys_setreuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
     (void)f;(void)a3;(void)a4;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -3;
+    if(!cred_target_ok(p,(int)a1,1,0) || !cred_target_ok(p,(int)a2,1,1)) return -1;
     if((int)a1>=0) p->uid=(u32)(int)a1;
-    if((int)a2>=0) p->euid=(u32)(int)a2;
+    if((int)a2>=0){ p->euid=(u32)(int)a2; p->suid=p->euid; }
     return 0;
 }
 static long sys_setregid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
     (void)f;(void)a3;(void)a4;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -3;
+    if(!cred_target_ok(p,(int)a1,0,0) || !cred_target_ok(p,(int)a2,0,1)) return -1;
     if((int)a1>=0) p->gid=(u32)(int)a1;
-    if((int)a2>=0) p->egid=(u32)(int)a2;
+    if((int)a2>=0){ p->egid=(u32)(int)a2; p->sgid=p->egid; }
     return 0;
 }
 static long sys_setresuid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
-    (void)f;(void)a4;(void)a5;(void)a6;
+    (void)f;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -3;
+    if(!cred_target_ok(p,(int)a1,1,0) || !cred_target_ok(p,(int)a2,1,1) || !cred_target_ok(p,(int)a3,1,2)) return -1;
     if((int)a1>=0) p->uid=(u32)(int)a1;
     if((int)a2>=0) p->euid=(u32)(int)a2;
+    if((int)a3>=0) p->suid=(u32)(int)a3;
     return 0;
 }
 static long sys_setresgid(trap_frame_t* f,long a1,long a2,long a3,long a4,long a5,long a6){
-    (void)f;(void)a4;(void)a5;(void)a6;
+    (void)f;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -3;
+    if(!cred_target_ok(p,(int)a1,0,0) || !cred_target_ok(p,(int)a2,0,1) || !cred_target_ok(p,(int)a3,0,2)) return -1;
     if((int)a1>=0) p->gid=(u32)(int)a1;
     if((int)a2>=0) p->egid=(u32)(int)a2;
+    if((int)a3>=0) p->sgid=(u32)(int)a3;
     return 0;
 }
 /* dma-buf: PRIME fd registry. The fd holds the GEM handle in pos;
@@ -4181,12 +4214,11 @@ static long sys_inotify_init1(trap_frame_t*f,long flags,long a2,long a3,long a4,
     p->fds[fd].pos=0; p->fds[fd].flags=(int)flags;
     return fd;
 }
-static long sys_inotify_init1(trap_frame_t*f,long flags,long a2,long a3,long a4,long a5,long a6);
 static long sys_inotify_init(trap_frame_t*f,long a1,long a2,long a3,long a4,long a5,long a6){
+    (void)a1;
     return sys_inotify_init1(f,0,a2,a3,a4,a5,a6);
 }
 static long sys_inotify_add_watch(trap_frame_t*f,long fd_,long pathp,long mask,long a4,long a5,long a6){
-(void)mask;
     (void)f;(void)a4;(void)a5;(void)a6;
     process_t*p=sched_current(); if(!p) return -9;
     inotify_obj_t* o=inotify_get(p,(int)fd_); if(!o) return -9;

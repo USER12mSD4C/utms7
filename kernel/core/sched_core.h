@@ -36,6 +36,10 @@
 #define WS_FS_BASE_C    22
 #define WS_GS_BASE_C    23
 #define WS_PENDING_SIGNAL_C 24
+#define WS_UID_C        26
+#define WS_EUID_C       27
+#define WS_GID_C        28
+#define WS_EGID_C       29
 
 #define WS_H_NEXT_PID_C      0
 #define WS_H_PROC_COUNT_C    1
