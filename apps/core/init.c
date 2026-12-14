@@ -222,12 +222,16 @@ int main(void) {
         struct stat xst;
         int xlog = -1;
         if (stat("/xorg/bin/Xorg", &xst) != 0) {
-            /* Stick devices first (sdb*), then internal disk (sda*).
-             * A mount that does not contain the Xorg tree is unmounted
-             * immediately: otherwise a wrong filesystem (e.g. the host
-             * disk's Linux partition) stays stacked at /xorg. */
-            const char* devs[] = { "/dev/sdb2", "/dev/sdb", "/dev/sdb1", "/dev/sda2", "/dev/sda", "/dev/sda1" };
+            /* ONLY removable-stick candidates (sdb*/sdc*): never auto-mount
+             * the internal disk (sda*) at /xorg. On the T420 the mount loop
+             * wedged on the internal disk's ext4 (mount+sync of a foreign
+             * filesystem), so the shell never launched. A mount that does
+             * not contain the Xorg tree is unmounted immediately. */
+            const char* devs[] = { "/dev/sdb2", "/dev/sdb", "/dev/sdb1", "/dev/sdc2", "/dev/sdc", "/dev/sdc1" };
             for (int di = 0; di < 6; di++) {
+                struct stat dst;
+                if (stat(devs[di], &dst) != 0) continue;
+                printf("[init] /xorg: trying %s\n", devs[di]); fflush(stdout);
                 int mp = fork();
                 if (mp == 0) {
                     char *av[] = { "/bin/udisk", "mount", (char*)devs[di], "/xorg", NULL };
@@ -235,7 +239,8 @@ int main(void) {
                     execve("/bin/udisk", av, ev);
                     _exit(127);
                 } else if (mp > 0) { int mst; waitpid(mp, &mst, 0); }
-                if (stat("/xorg/bin/Xorg", &xst) == 0) break;
+                if (stat("/xorg/bin/Xorg", &xst) == 0) { printf("[init] /xorg: Xorg tree found on %s\n", devs[di]); fflush(stdout); break; }
+                printf("[init] /xorg: %s is not the Xorg disk, unmounting\n", devs[di]); fflush(stdout);
                 syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0);
             }
         }
