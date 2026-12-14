@@ -25,7 +25,14 @@ int netdev_get_mac(const char *dev_path, u8 *mac) {
 }
 
 int net_init(const char *dev_path) {
-    net_fd = open(dev_path, O_RDWR);
+    /* The netdev node may register after this module's init runs
+     * (boot-module order); retry briefly instead of giving up. */
+    for (int attempt = 0; attempt < 50; attempt++) {
+        net_fd = open(dev_path, O_RDWR);
+        if (net_fd >= 0) break;
+        struct timespec ts = {0, 20000000};
+        syscall(35, (long)&ts, 0, 0, 0, 0, 0);
+    }
     if (net_fd < 0) {
         printf("Failed to open %s\n", dev_path);
         return -1;

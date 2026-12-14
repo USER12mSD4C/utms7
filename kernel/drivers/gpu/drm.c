@@ -317,7 +317,12 @@ void drm_flush_if_dirty(void) {
 static void console_putchar(char c);
 
 void print(const char* s) {
-    while (*s) console_putchar(*s++);
+    /* Safety cap: a corrupted/unterminated string otherwise spews
+     * megabytes of repeated bytes to fb+serial and wedges boot
+     * (observed intermittent 'KKKK...' floods after netdev init). */
+    int guard = 8192;
+    while (*s && guard-- > 0) console_putchar(*s++);
+    if (*s) console_putchar('~');
 }
 
 void println(const char* s) {
