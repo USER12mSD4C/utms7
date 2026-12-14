@@ -6,12 +6,14 @@
  * SIGKILL the child and reap. Prevents a wedged helper child (mount
  * applet, tar unpacker) from blocking PID 1 forever before the
  * shell launches - observed on T420 after netdev init. */
+static int wait_bounded_status = 0;
 static void wait_bounded(int pid, int timeout_ms) {
     int waited = 0;
     while (waited < timeout_ms) {
         int st;
         int r = waitpid(pid, &st, 1);
-        if (r == pid || r < 0) return;
+        if (r == pid) { wait_bounded_status = st; return; }
+        if (r < 0) return;
         struct timespec ts = {0, 10000000};
         syscall(35, (long)&ts, 0, 0, 0, 0, 0);
         waited += 10;
@@ -25,7 +27,8 @@ static void wait_bounded(int pid, int timeout_ms) {
     for (int i = 0; i < 500; i++) {
         int st;
         int r = waitpid(pid, &st, 1);
-        if (r == pid || r < 0) return;
+        if (r == pid) { wait_bounded_status = st; return; }
+        if (r < 0) return;
         struct timespec ts = {0, 10000000};
         syscall(35, (long)&ts, 0, 0, 0, 0, 0);
     }
@@ -307,9 +310,17 @@ int main(void) {
                     printf("[init] tar child execing busybox tar\n");
                     char *av[] = { "tar", "-xf", "/modules/xorg.tar", "-C", "/xorg", NULL };
                     char *ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
-                    execve("/bin/busybox", av, ev);
+                    execve("/bin/tar", av, ev);
                     _exit(127);
-                } else if (tp > 0) { wait_bounded(tp, 120000); printf("[init] /xorg: tar child reaped\n"); fflush(stdout); }
+                } else if (tp > 0) {
+                    wait_bounded(tp, 120000);
+                    printf("[init] /xorg: tar child reaped status=%d\n", wait_bounded_status); fflush(stdout);
+                    int tlf = open("/tmp/tar.log", 0);
+                    if (tlf >= 0) {
+                        char lb[700]; int ln = read(tlf, lb, sizeof(lb) - 1); close(tlf);
+                        if (ln > 0) { lb[ln] = 0; printf("[init] tar.log: %s\n", lb); fflush(stdout); }
+                    }
+                }
                 printf("[init] /xorg after untar: Xorg %s\n", stat("/xorg/bin/Xorg", &xst) == 0 ? "FOUND" : "missing"); fflush(stdout);
                 printf("[init] /xorg: untar done\n"); fflush(stdout);
             }
