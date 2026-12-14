@@ -222,8 +222,8 @@ int main(void) {
         struct stat xst;
         int xlog = -1;
         if (stat("/xorg/bin/Xorg", &xst) != 0) {
-            const char* devs[] = { "/dev/sdb", "/dev/sda" };
-            for (int di = 0; di < 2; di++) {
+            const char* devs[] = { "/dev/sdb2", "/dev/sda2", "/dev/sdb", "/dev/sda", "/dev/sdb1", "/dev/sda1" };
+            for (int di = 0; di < 6; di++) {
                 int mp = fork();
                 if (mp == 0) {
                     char *av[] = { "/bin/udisk", "mount", (char*)devs[di], "/xorg", NULL };
