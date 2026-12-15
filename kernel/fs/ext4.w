@@ -110,6 +110,8 @@ const FT_REG = 1;
 const FT_DIR = 2;
 const FT_SYMLINK = 7;
 
+extern fn sched_realtime_ms() -> u64;
+fn now_sec() -> u32 { return((u32)(sched_realtime_ms() / 1000)); }
 extern fn vfs_resolve_path(u64 path) -> u64;
 extern fn vfs_read(u64 node, u64 buf, u64 size, u64 offset) -> i32;
 extern fn vfs_write(u64 node, u64 buf, u64 size, u64 offset) -> i32;
@@ -611,6 +613,7 @@ fn file_write(u64 node, u32 ino, u64 buf, u64 size, u64 off) -> i32 {
         mem_store_u32((u64)ibuf + (u64)IN_SIZE_HIGH, (u32)(newsize >> 32));
         u32 nb = rd_u32((u64)ibuf, IN_BLOCKS_LO);
         mem_store_u32((u64)ibuf + (u64)IN_BLOCKS_LO, nb + alloced * (ext4:bsz / 512));
+        mem_store_u32((u64)ibuf + 12, now_sec()); mem_store_u32((u64)ibuf + 16, now_sec());
         if (write_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
         mem_store_u64(node + (u64)VN_SIZE, newsize);
     }
@@ -770,6 +773,8 @@ fn inode_free_blocks(u64 in_ptr) -> i32 {
 fn init_inode(u32 ino, u32 mode, u32 is_dir, u32 parent_ino) -> i32 {
     if (read_inode(ino, (u64)ibuf) != 0) { return(-EIO); }
     memset((u64)ibuf, 0, (u64)ext4:isz);
+    u32 now = now_sec();
+    mem_store_u32((u64)ibuf + 8, now); mem_store_u32((u64)ibuf + 12, now); mem_store_u32((u64)ibuf + 16, now);
     mem_store_u16((u64)ibuf, (u16)mode);
     mem_store_u32((u64)ibuf + 32, 0x80000); // EXT4_EXTENTS_FL
     u16 links = 1;

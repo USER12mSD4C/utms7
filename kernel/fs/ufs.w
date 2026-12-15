@@ -156,7 +156,8 @@ const CE_SIZEOF = 12;
 
 extern fn kmalloc(u64 size) -> u64;
 extern fn kfree(u64 ptr) -> u64;
-extern fn get_ticks() -> u32;
+extern fn sched_realtime_ms() -> u64;
+fn now_sec() -> u32 { return((u32)(sched_realtime_ms() / 1000)); }
 extern fn vfs_current_uid() -> u32;
 extern fn vfs_current_gid() -> u32;
 extern fn vfs_read(u64 node, u64 buf, u64 size, u64 offset) -> i32;
@@ -990,7 +991,7 @@ fn ufs_w_create(u64 dir, u64 name, u32 mode) -> i32 {
     mem_store_u16(in_ptr + IN_UID, (u16)(vfs_current_uid() & 0xFFFF));
     mem_store_u16(in_ptr + IN_GID, (u16)(vfs_current_gid() & 0xFFFF));
     mem_store_u16(in_ptr + IN_NLINK, 1);
-    u32 now = get_ticks();
+    u32 now = now_sec();
     mem_store_u32(in_ptr + IN_ATIME, now); mem_store_u32(in_ptr + IN_MTIME, now); mem_store_u32(in_ptr + IN_CTIME, now);
     i32 res = write_inode(m, ino, in_ptr);
     kfree(in_ptr);
@@ -1020,7 +1021,7 @@ fn ufs_w_mkdir(u64 dir, u64 name, u32 mode) -> i32 {
     mem_store_u16(in_ptr + IN_UID, (u16)(vfs_current_uid() & 0xFFFF));
     mem_store_u16(in_ptr + IN_GID, (u16)(vfs_current_gid() & 0xFFFF));
     mem_store_u16(in_ptr + IN_NLINK, 2);
-    u32 now = get_ticks();
+    u32 now = now_sec();
     mem_store_u32(in_ptr + IN_ATIME, now); mem_store_u32(in_ptr + IN_MTIME, now); mem_store_u32(in_ptr + IN_CTIME, now);
     u32 b = alloc_block(m);
     if (b == 0) { kfree(in_ptr); free_inode(m, ino); m_unlock(m); return(-1); }
@@ -1063,7 +1064,7 @@ fn ufs_w_unlink(u64 dir, u64 name) -> i32 {
     u16 nl = mem_load_u16(in_ptr + IN_NLINK);
     if (nl > 0) { nl = nl - 1; }
     mem_store_u16(in_ptr + IN_NLINK, nl);
-    mem_store_u32(in_ptr + IN_CTIME, get_ticks());
+    mem_store_u32(in_ptr + IN_CTIME, now_sec());
     write_inode(m, ino, in_ptr);
     kfree(in_ptr);
     i32 rc = remove_from_dir(m, dir_ino, name);
@@ -1187,7 +1188,7 @@ fn ufs_w_write(u64 node, u64 buf, u64 size, u64 offset) -> i32 {
         mem_store_u32(in_ptr + IN_SIZE, (u32)endpos);
         mem_store_u32(in_ptr + IN_BLOCKS, ((u32)endpos + 511) / 512);
     }
-    mem_store_u32(in_ptr + IN_MTIME, get_ticks());
+    mem_store_u32(in_ptr + IN_MTIME, now_sec());
     write_inode(m, ino, in_ptr);
     quota_add(m, qowner, 0, (i32)mem_load_u32(in_ptr + IN_BLOCKS) - (i32)qold512);
     ufs_node_set_size(node, (u64)mem_load_u32(in_ptr + IN_SIZE));
@@ -1265,7 +1266,7 @@ fn ufs_w_truncate(u64 node, u64 size) -> i32 {
     }
     mem_store_u32(in_ptr + IN_SIZE, (u32)size);
     mem_store_u32(in_ptr + IN_BLOCKS, ((u32)size + 511) / 512);
-    mem_store_u32(in_ptr + IN_MTIME, get_ticks());
+    mem_store_u32(in_ptr + IN_MTIME, now_sec());
     write_inode(m, ino, in_ptr);
     quota_add(m, qowner2, 0, (i32)mem_load_u32(in_ptr + IN_BLOCKS) - (i32)qold512_2);
     ufs_node_set_size(node, size);
@@ -1464,7 +1465,7 @@ fn ufs_w_symlink(u64 dir, u64 name, u64 target) -> i32 {
     memset(in_ptr, 0, IN_SIZEOF);
     mem_store_u16(in_ptr + IN_MODE, (u16)(UFS_INODE_SYMLINK | 0777));
     mem_store_u16(in_ptr + IN_NLINK, 1);
-    u32 now = get_ticks();
+    u32 now = now_sec();
     mem_store_u32(in_ptr + IN_ATIME, now); mem_store_u32(in_ptr + IN_MTIME, now); mem_store_u32(in_ptr + IN_CTIME, now);
     u64 tlen = strlen(target);
     mem_store_u32(in_ptr + IN_SIZE, (u32)tlen);
@@ -1868,7 +1869,7 @@ fn format_common(u64 m, u32 total_blocks) -> i32 {
     memset(in_ptr, 0, IN_SIZEOF);
     mem_store_u16(in_ptr + IN_MODE, (u16)(UFS_INODE_DIR | 493));
     mem_store_u16(in_ptr + IN_NLINK, 2);
-    u32 now = get_ticks();
+    u32 now = now_sec();
     mem_store_u32(in_ptr + IN_ATIME, now); mem_store_u32(in_ptr + IN_MTIME, now); mem_store_u32(in_ptr + IN_CTIME, now);
     mem_store_u32(in_ptr + IN_SIZE, 2 * DE_SIZEOF);
     mem_store_u32(in_ptr + IN_BLOCKS, ((2 * DE_SIZEOF) + 511) / 512);
@@ -1933,7 +1934,7 @@ fn ufs_w_link(u64 old_dir, u64 old_name, u64 new_dir, u64 new_name) -> i32 {
     u16 nl = mem_load_u16(inp + IN_NLINK);
     if (nl == 0xFFFF) { kfree(inp); m_unlock(m); return(0 - (i32)EMLINK); }
     mem_store_u16(inp + IN_NLINK, nl + 1);
-    mem_store_u32(inp + IN_CTIME, get_ticks());
+    mem_store_u32(inp + IN_CTIME, now_sec());
     if (write_inode(m, ino, inp) != 0) { kfree(inp); m_unlock(m); return(0 - (i32)EIO); }
     u8 typ = 1;
     if ((mode & 0xF000) == (u16)UFS_INODE_SYMLINK) { typ = 3; }
@@ -1959,7 +1960,7 @@ fn ufs_w_chmod(u64 node, u32 mode) -> i32 {
     u16 old = mem_load_u16(inp + IN_MODE);
     u16 nmode = (u16)((old & 0xF000) | (mode & 0x0FFF));
     mem_store_u16(inp + IN_MODE, nmode);
-    mem_store_u32(inp + IN_CTIME, get_ticks());
+    mem_store_u32(inp + IN_CTIME, now_sec());
     i32 rc = write_inode(m, ino, inp);
     if (rc == 0) { ufs_node_set_mode(node, (u32)nmode); }
     kfree(inp);
@@ -1978,7 +1979,7 @@ fn ufs_w_chown(u64 node, u32 uid, u32 gid) -> i32 {
     if (read_inode(m, ino, inp) != 0) { kfree(inp); m_unlock(m); return(0 - (i32)EIO); }
     if (uid != 0xFFFFFFFF) { mem_store_u16(inp + IN_UID, (u16)(uid & 0xFFFF)); mem_store_u32(node + (u64)VN_UID, uid); }
     if (gid != 0xFFFFFFFF) { mem_store_u16(inp + IN_GID, (u16)(gid & 0xFFFF)); mem_store_u32(node + (u64)VN_GID, gid); }
-    mem_store_u32(inp + IN_CTIME, get_ticks());
+    mem_store_u32(inp + IN_CTIME, now_sec());
     i32 rc = write_inode(m, ino, inp);
     kfree(inp);
     m_unlock(m);
@@ -1996,7 +1997,7 @@ fn ufs_w_utimens(u64 node, u32 atime, u32 mtime) -> i32 {
     if (read_inode(m, ino, inp) != 0) { kfree(inp); m_unlock(m); return(0 - (i32)EIO); }
     if (atime != 0xFFFFFFFF) { mem_store_u32(inp + IN_ATIME, atime); }
     if (mtime != 0xFFFFFFFF) { mem_store_u32(inp + IN_MTIME, mtime); }
-    mem_store_u32(inp + IN_CTIME, get_ticks());
+    mem_store_u32(inp + IN_CTIME, now_sec());
     i32 rc = write_inode(m, ino, inp);
     kfree(inp);
     m_unlock(m);

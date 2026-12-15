@@ -176,6 +176,12 @@ extern void inotify_notify(void* node, void* parent, const char* name, u32 mask,
 #define IN_EV_DELETE_SELF 0x00000400u
 #define IN_EV_MOVE_SELF 0x00000800u
 
+extern u64 sched_realtime_ms(void);
+static u32 vfs_now_sec(void) { return (u32)(sched_realtime_ms() / 1000); }
+/* ramfs mtime lives in the node's unused pad_tail (u32, realtime sec).
+ * FS drivers with on-disk inode times (ufs/ext4) override via getattr. */
+static void vfs_node_stamp(vfs_node_t* n) { *(u32*)n->pad_tail = vfs_now_sec(); }
+
 static int ramfs_create(vfs_node_t* dir, const char* name, u32 mode) {
     if (vfs_access_check(dir, 2) != 0) return -13;
     if (!dir || dir->type != VFS_DIR || !name) return -1;
@@ -185,6 +191,7 @@ static int ramfs_create(vfs_node_t* dir, const char* name, u32 mode) {
     n->mode = mode;
     n->fs = dir->fs;
     ramfs_add_child(dir, n);
+    vfs_node_stamp(n);
     inotify_notify(n, dir, name, IN_EV_CREATE, 0);
     return 0;
 }
@@ -198,6 +205,7 @@ static int ramfs_mkdir(vfs_node_t* dir, const char* name, u32 mode) {
     n->mode = mode;
     n->fs = dir->fs;
     ramfs_add_child(dir, n);
+    vfs_node_stamp(n);
     inotify_notify(n, dir, name, IN_EV_CREATE, 1);
     return 0;
 }
@@ -302,6 +310,7 @@ static int ramfs_write(vfs_node_t* node, const void* buf, u64 size, u64 offset) 
     if (offset > node->size) memset(node->data + node->size, 0, offset - node->size);
     memcpy(node->data + offset, buf, size);
     if (end > node->size) node->size = end;
+    vfs_node_stamp(node);
     inotify_notify(node, node->parent, node->name, IN_EV_MODIFY | IN_EV_CLOSE_WRITE, 0);
     return (int)size;
 }
@@ -405,6 +414,7 @@ static int ramfs_truncate(vfs_node_t* node, u64 size) {
         memset((u8*)node->data + size, 0, node->size - size);
     }
     node->size = size;
+    vfs_node_stamp(node);
     inotify_notify(node, node->parent, node->name, IN_EV_MODIFY, 0);
     return 0;
 }
@@ -1080,7 +1090,8 @@ int vfs_utimens(const char* path, u32 atime, u32 mtime) {
     vfs_node_t* node = vfs_resolve_path(resolved);
     if (!node) return -2;
     if (node->fs && node->fs->utimens) return node->fs->utimens(node, atime, mtime);
-    (void)atime; (void)mtime;
+    if (mtime != 0xFFFFFFFF) *(u32*)node->pad_tail = mtime;
+    (void)atime;
     return 0;
 }
 
@@ -1090,7 +1101,7 @@ int vfs_getattr(vfs_node_t* node, u32* uid, u32* gid, u32* nlink, u32* atime, u3
     if (gid) *gid = 0;
     if (nlink) *nlink = 1;
     if (atime) *atime = 0;
-    if (mtime) *mtime = 0;
+    if (mtime) *mtime = *(u32*)node->pad_tail;
     if (ctime) *ctime = 0;
     if (node->fs && node->fs->getattr) return node->fs->getattr(node, uid, gid, nlink, atime, mtime, ctime);
     if (nlink) *nlink = (node->type == VFS_DIR) ? 2 : 1;

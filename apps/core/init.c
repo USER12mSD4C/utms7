@@ -75,6 +75,17 @@ int main(void) {
             for(int i=0;mods[i];i++){ struct stat s; if(stat(mods[i],&s)==0){ symlink(mods[i],"/lib64/libgcc_s.so.1"); break; } }
         }
     }
+    /* Extra libs for real dynamically-linked Linux binaries (bash etc.):
+     * symlink any present in /modules into /lib64 like libc above. */
+    {
+        const char* libs[]={"libreadline.so.8","libtinfo.so.6","libtinfow.so.6","libncursesw.so.6","libncurses.so.6",0};
+        for(int li=0;libs[li];li++){
+            char dst[64]; dst[0]='/';dst[1]='l';dst[2]='i';dst[3]='b';dst[4]='6';dst[5]='4';dst[6]='/'; int j=0; while(libs[li][j] && j<50){dst[7+j]=libs[li][j]; j++;} dst[7+j]=0;
+            struct stat st; if(stat(dst,&st)==0) continue;
+            char src[80]; src[0]='/';src[1]='m';src[2]='o';src[3]='d';src[4]='u';src[5]='l';src[6]='e';src[7]='s';src[8]='/'; j=0; while(libs[li][j] && j<60){src[9+j]=libs[li][j]; j++;} src[9+j]=0;
+            if(stat(src,&st)==0) symlink(src,dst);
+        }
+    }
     {
         const char* mods[]={"/hello_dyn.bin","/modules/hello_dyn.bin",0};
         struct stat st; if(stat("/bin/hello_dyn",&st)!=0){

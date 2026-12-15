@@ -209,6 +209,13 @@ void multiboot_modules_to_ramfs(void) {
         }
         ptr += (tag_size + 7) & ~7;
     }
+    /* POSIX layout for any PID 1 replacement or script assuming /bin/sh:
+     * point it at the sfsh module when present (kernel-side, so distro
+     * images do not each have to ship the alias). */
+    {
+        vfs_node_t* sn = vfs_open("/bin/sfsh", 0, 0);
+        if (sn) { vfs_close(sn); vfs_symlink("/bin/sfsh", "/bin/sh"); }
+    }
 }
 
 void shell_print(const char* s) {
