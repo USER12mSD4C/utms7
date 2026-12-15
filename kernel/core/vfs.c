@@ -205,10 +205,10 @@ static int ramfs_mkdir(vfs_node_t* dir, const char* name, u32 mode) {
 static void ramfs_free_node(vfs_node_t* node);
 
 static int ramfs_unlink(vfs_node_t* dir, const char* name) {
-    if (vfs_access_check(dir, 2) != 0) return -13;
     if (!dir || dir->type != VFS_DIR || !name) return -1;
+    if (vfs_access_check(dir, 2) != 0) return -13;
     vfs_node_t* child = ramfs_find_child(dir, name);
-    if (!child) return -1;
+    if (!child) return -2; /* ENOENT: programs (tar) treat EPERM as fatal */
     if (child->type == VFS_DIR && child->children != NULL) return -1;
     if (ramfs_remove_child(dir, child) != 0) return -1;
     inotify_notify(child, dir, name, IN_EV_DELETE, 0);
@@ -967,7 +967,8 @@ int vfs_unlink(const char* path) {
     char name[VFS_MAX_NAME];
     if (split_path(resolved, dir_path, sizeof(dir_path), name, sizeof(name)) != 0) return -1;
     vfs_node_t* dir = vfs_resolve_path(dir_path);
-    if (!dir || dir->type != VFS_DIR || !dir->fs || !dir->fs->unlink) return -1;
+    if (!dir || dir->type != VFS_DIR) return -2;
+    if (!dir->fs || !dir->fs->unlink) return -1;
     return dir->fs->unlink(dir, name);
 }
 
