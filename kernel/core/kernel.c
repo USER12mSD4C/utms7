@@ -128,6 +128,10 @@ int get_module_data(const char* name, u8** buf, u32* size) {
 
 void multiboot_modules_to_ramfs(void) {
     if (multiboot_info_ptr == 0) return;
+    /* /bin must exist before the alias pass below creates /bin/<tool>
+     * links; parent-dir creation only ran for the /modules path, so
+     * aliases silently failed until init.bin made /bin much later. */
+    vfs_mkdir("/bin", 0755);
     u8* ptr = (u8*)(multiboot_info_ptr + 8);
     while (1) {
         u32 type = *(u32*)ptr;
@@ -212,10 +216,7 @@ void multiboot_modules_to_ramfs(void) {
     /* POSIX layout for any PID 1 replacement or script assuming /bin/sh:
      * point it at the sfsh module when present (kernel-side, so distro
      * images do not each have to ship the alias). */
-    {
-        vfs_node_t* sn = vfs_open("/bin/sfsh", 0, 0);
-        if (sn) { vfs_close(sn); vfs_symlink("/bin/sfsh", "/bin/sh"); }
-    }
+    if (vfs_resolve_path("/bin/sfsh")) vfs_symlink("/bin/sfsh", "/bin/sh");
 }
 
 void shell_print(const char* s) {
