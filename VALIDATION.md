@@ -3,6 +3,13 @@
 Status per feature: QEMU (emulated) and HW (user's T420 / other real
 machines). 1.8 gate = every row ✓ on HW for at least the T420.
 
+Scale target (user, 2026-12-15): RAM and UFS must work with space
+above 100 TB without problems. Current ceilings: RAM phys_cap clamp
+64 GiB in ski.c (identity window via PML4[0] PDPT tops at 512 GiB;
+beyond needs a high-VA phys window instead of phys-as-VA); UFS block
+numbers u32 x 4 KiB blocks = 16 TiB max (needs a 64-bit block-pointer
+format change for >100 TB).
+
 | Area | QEMU | HW (T420) | Notes |
 |---|---|---|---|
 | BIOS boot + display (BIOS swap) | ✓ | ✓ user-reported | resolution reported perfect |
