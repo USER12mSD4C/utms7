@@ -860,7 +860,10 @@ void sched_cr3_hold(u64 cr3) { cr3_ref_inc(cr3); }
 /* Release one holder; frees the address space when none remain. */
 void sched_cr3_drop(u64 cr3) {
     if (!cr3 || cr3 == 0x1000) return;
-    if (sched_cr3_release(cr3) == 0) free_address_space((u64*)cr3);
+    if (sched_cr3_release(cr3) == 0) {
+        free_address_space((u64*)cr3);
+        { extern void vma_clear_cr3(u64); vma_clear_cr3(cr3); }
+    }
 }
 
 int sched_waitpid(int pid, int *status, int options) {

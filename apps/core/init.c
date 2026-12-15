@@ -408,10 +408,10 @@ int main(void) {
                 _exit(127);
             } else if (xp > 0) {
                 int seen = 0;
-                for (int wi = 0; wi < 600 && !seen; wi++) {
+                for (int wi = 0; wi < 200 && !seen; wi++) {
                     int wst = 0;
                     if (waitpid(xp, &wst, 1) == xp) break;
-                    for (volatile u64 d = 0; d < 20000000ULL; d++) { }
+                    { struct timespec nst = {0, 50000000}; syscall(35, (long)&nst, 0, 0, 0, 0, 0); }
                     if (stat("/tmp/.X11-unix/X0", &xst) == 0) {
                         /* socket file exists at bind(); only proceed once the
                          * server is actually listening (connect succeeds) */

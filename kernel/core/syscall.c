@@ -1312,26 +1312,26 @@ static long sys_yield(trap_frame_t* frame, long a1, long a2, long a3, long a4, l
  * mmap_demand_fault(). Eagerly populating a 1 GiB reservation held
  * a GiB of RAM and broke fork() under the resulting pressure. */
 typedef struct { u64 cr3, start, end; u32 prot; int used; } mmap_vma_t;
-static mmap_vma_t mmap_vmas[256];
-static int vma_find_free(void) { for (int i = 0; i < 256; i++) if (!mmap_vmas[i].used) return i; return -1; }
+static mmap_vma_t mmap_vmas[1024];
+static int vma_find_free(void) { for (int i = 0; i < 1024; i++) if (!mmap_vmas[i].used) return i; return -1; }
 static mmap_vma_t* vma_lookup(u64 cr3, u64 va) {
-    for (int i = 0; i < 256; i++) { mmap_vma_t* v = &mmap_vmas[i]; if (v->used && v->cr3 == cr3 && va >= v->start && va < v->end) return v; }
+    for (int i = 0; i < 1024; i++) { mmap_vma_t* v = &mmap_vmas[i]; if (v->used && v->cr3 == cr3 && va >= v->start && va < v->end) return v; }
     return 0;
 }
 static void vma_add(u64 cr3, u64 start, u64 end, u32 prot) {
     int i = vma_find_free(); if (i < 0) return;
     mmap_vmas[i].cr3 = cr3; mmap_vmas[i].start = start; mmap_vmas[i].end = end; mmap_vmas[i].prot = prot; mmap_vmas[i].used = 1;
 }
-static void vma_clear_cr3(u64 cr3) { for (int i = 0; i < 256; i++) if (mmap_vmas[i].used && mmap_vmas[i].cr3 == cr3) mmap_vmas[i].used = 0; }
+void vma_clear_cr3(u64 cr3) { for (int i = 0; i < 1024; i++) if (mmap_vmas[i].used && mmap_vmas[i].cr3 == cr3) mmap_vmas[i].used = 0; }
 static void vma_copy(u64 from_cr3, u64 to_cr3) {
     if (from_cr3 == to_cr3) return;
-    for (int i = 0; i < 256; i++) if (mmap_vmas[i].used && mmap_vmas[i].cr3 == from_cr3) {
+    for (int i = 0; i < 1024; i++) if (mmap_vmas[i].used && mmap_vmas[i].cr3 == from_cr3) {
         int j = vma_find_free(); if (j < 0) return;
         mmap_vmas[j] = mmap_vmas[i]; mmap_vmas[j].cr3 = to_cr3;
     }
 }
 static void vma_split(u64 cr3, u64 va) {
-    for (int i = 0; i < 256; i++) { mmap_vma_t* v = &mmap_vmas[i];
+    for (int i = 0; i < 1024; i++) { mmap_vma_t* v = &mmap_vmas[i];
         if (v->used && v->cr3 == cr3 && va > v->start && va < v->end) {
             int j = vma_find_free(); if (j < 0) return;
             mmap_vmas[j] = *v; mmap_vmas[j].start = va; v->end = va; return;
@@ -1340,13 +1340,13 @@ static void vma_split(u64 cr3, u64 va) {
 }
 static void vma_set_prot(u64 cr3, u64 start, u64 end, u32 prot) {
     vma_split(cr3, start); vma_split(cr3, end);
-    for (int i = 0; i < 256; i++) { mmap_vma_t* v = &mmap_vmas[i];
+    for (int i = 0; i < 1024; i++) { mmap_vma_t* v = &mmap_vmas[i];
         if (v->used && v->cr3 == cr3 && v->start >= start && v->end <= end) v->prot = prot;
     }
 }
 static void vma_remove_range(u64 cr3, u64 start, u64 end) {
     vma_split(cr3, start); vma_split(cr3, end);
-    for (int i = 0; i < 256; i++) { mmap_vma_t* v = &mmap_vmas[i];
+    for (int i = 0; i < 1024; i++) { mmap_vma_t* v = &mmap_vmas[i];
         if (v->used && v->cr3 == cr3 && v->start >= start && v->end <= end) v->used = 0;
     }
 }
@@ -1513,7 +1513,7 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
     }
 
     if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
-    if (flags & MAP_ANONYMOUS) {
+    if ((flags & MAP_ANONYMOUS) && pages >= 256) {
         vma_remove_range((u64)p->cr3, virt, virt + pages * 4096);
         vma_add((u64)p->cr3, virt, virt + pages * 4096, (u32)prot);
     }
