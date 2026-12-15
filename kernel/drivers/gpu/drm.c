@@ -148,6 +148,11 @@ static void vga_text_putchar(char c) {
         return;
     }
     if ((u8)c < 32) return;
+    /* vga_row/vga_col are BSS: if anything ever stomps them, clamp
+     * instead of computing a wild VGA index and faulting (which the
+     * KUSER handler used to recurse on). */
+    if (vga_row >= VGA_ROWS) vga_row = VGA_ROWS - 1;
+    if (vga_col >= VGA_COLS) vga_col = VGA_COLS - 1;
     vga[vga_row * VGA_COLS + vga_col] = (u16)((vga_attr << 8) | (u8)c);
     if (++vga_col >= VGA_COLS) {
         vga_col = 0;
