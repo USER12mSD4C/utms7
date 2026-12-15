@@ -2340,6 +2340,46 @@ static long sys_partition_umount(trap_frame_t* frame, long a1, long a2, long a3,
     return vfs_unmount("/");
 }
 
+/* Standard mount(2)/umount2(2) (Linux syscall 165/166) over the
+ * partition_mount machinery, so plain Linux binaries (CRinit,
+ * util-linux mount, busybox mount) mount exactly as on Linux.
+ * Per-mount flags beyond the operation selectors are accepted and
+ * ignored for now (MS_RDONLY mounts RW; nosuid/nodev/noexec/atime
+ * not enforced). Bind/move/remount/propagation -> EINVAL. */
+#define UTMS_MS_REMOUNT 32UL
+#define UTMS_MS_BIND    4096UL
+#define UTMS_MS_MOVE    8192UL
+#define UTMS_MS_REC     16384UL
+#define UTMS_MS_PRIVATE (1UL << 18)
+#define UTMS_MS_SHARED  (1UL << 20)
+#define UTMS_MS_SLAVE   (1UL << 19)
+static long sys_mount(trap_frame_t* frame, long source, long target, long fstype, long flags, long data, long a6) {
+    (void)data; (void)a6;
+    if (!is_user_pointer((void*)source) || !is_user_pointer((void*)target)) return -14; /* EFAULT */
+    if (fstype && !is_user_pointer((void*)fstype)) return -14;
+    process_t* p = sched_current();
+    if (p && p->euid != 0) return -1; /* EPERM */
+    unsigned long fl = (unsigned long)flags;
+    if (fl & (UTMS_MS_REMOUNT | UTMS_MS_MOVE | UTMS_MS_BIND | UTMS_MS_REC |
+             UTMS_MS_PRIVATE | UTMS_MS_SHARED | UTMS_MS_SLAVE)) return -22; /* EINVAL: unsupported op */
+    char tb[256];
+    if (copy_string_from_user(tb, (const char*)target, 255) != 0) return -14;
+    if (tb[0] == '/' && !vfs_resolve_path(tb)) return -2; /* ENOENT: target missing */
+    long r = sys_partition_mount(frame, source, target, fstype, 0, 0, 0);
+    return r == 0 ? 0 : -19; /* ENODEV: unknown fs type / device / mount failure */
+}
+static long sys_umount2(trap_frame_t* frame, long target, long flags, long a3, long a4, long a5, long a6) {
+    (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (!is_user_pointer((void*)target)) return -14; /* EFAULT */
+    if (flags & ~7L) return -22; /* EINVAL: MNT_FORCE|MNT_DETACH|UMOUNT_NOFOLLOW */
+    process_t* p = sched_current();
+    if (p && p->euid != 0) return -1; /* EPERM */
+    char tb[256];
+    if (copy_string_from_user(tb, (const char*)target, 255) != 0) return -14;
+    int r = vfs_unmount(tb);
+    return r == 0 ? 0 : -22; /* EINVAL: not mounted */
+}
+
 /* SOCK_NONBLOCK/SOCK_CLOEXEC ride in the socket type word (Linux). */
 #define UTMS_SOCK_FLAG_BITS 0x800
 #define UTMS_SOCK_CLOEXEC_BITS 0x80000
@@ -4788,6 +4828,8 @@ int syscall_init(void) {
     syscall_table[uSYS_disk_list] = sys_disk_list;
     syscall_table[uSYS_part_mount] = sys_partition_mount;
     syscall_table[uSYS_part_umount] = sys_partition_umount;
+    syscall_table[165] = sys_mount; /* mount(2) */
+    syscall_table[166] = sys_umount2; /* umount2(2) */
     syscall_table[uSYS_part_format] = sys_partition_format;
     syscall_table[uSYS_disk_table] = sys_disk_table;
     syscall_table[uSYS_part_create] = sys_partition_create;
