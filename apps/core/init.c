@@ -324,6 +324,28 @@ int main(void) {
                 printf("[init] /xorg after untar: Xorg %s\n", stat("/xorg/bin/Xorg", &xst) == 0 ? "FOUND" : "missing"); fflush(stdout);
                 printf("[init] /xorg: untar done\n"); fflush(stdout);
             }
+            /* Last resort (QEMU harness: the xorg test disk is sda there):
+             * try the internal-disk candidates ONLY after stick+tar failed,
+             * with the same verify+unmount guard. On T420 the tar module
+             * succeeds first, so the internal disk is never touched. */
+            if (stat("/xorg/bin/Xorg", &xst) != 0) {
+                const char* devs2[] = { "/dev/sda2", "/dev/sda" };
+                for (int di = 0; di < 2; di++) {
+                    struct stat dst;
+                    if (stat(devs2[di], &dst) != 0) continue;
+                    printf("[init] /xorg: trying %s (last resort)\n", devs2[di]); fflush(stdout);
+                    int mp = fork();
+                    if (mp == 0) {
+                        char *av[] = { "/bin/udisk", "mount", (char*)devs2[di], "/xorg", NULL };
+                        char *ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
+                        execve("/bin/udisk", av, ev);
+                        _exit(127);
+                    } else if (mp > 0) { wait_bounded(mp, 10000); }
+                    if (stat("/xorg/bin/Xorg", &xst) == 0) { printf("[init] /xorg: Xorg tree found on %s\n", devs2[di]); fflush(stdout); break; }
+                    printf("[init] /xorg: %s is not the Xorg disk, unmounting\n", devs2[di]); fflush(stdout);
+                    syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0);
+                }
+            }
         }
         if (stat("/xorg/bin/Xorg", &xst) == 0) {
             xlog = open("/xorg/xt.log", 1|64|512, 0644);
