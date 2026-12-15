@@ -699,9 +699,15 @@ int paging_range_free(u64* pml4, u64 virt, u64 pages) {
     return 1;
 }
 
-void paging_free_user_range(u64* pml4, u64 virt, u64 pages) {
+void paging_unmap_range(u64* pml4, u64 virt, u64 pages) {
     if (!pml4) return;
+    u64 old = kcr3_enter();
     for (u64 i = 0; i < pages; i++) {
-        paging_unmap_for_process(pml4, virt + i * 4096);
+        paging_unmap_for_process_locked(pml4, virt + i * 4096);
     }
+    kcr3_exit(old);
+}
+
+void paging_free_user_range(u64* pml4, u64 virt, u64 pages) {
+    paging_unmap_range(pml4, virt, pages);
 }

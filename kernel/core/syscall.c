@@ -1350,57 +1350,83 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
     /* DEBUG (temporary): MAP_SHARED file-mapping outcome counters */
     u64 dbg_shared_ok = 0, dbg_shared_sp0 = 0, dbg_fallback = 0, dbg_capacity = 0;
     int dbg_any_shared = 0;
-    for (u64 i = 0; i < pages; i++) {
-        /* MAP_FIXED may replace an existing mapping: release the old page
-         * (or zram slot) so it is not leaked when the PTE is overwritten. */
-        paging_unmap_for_process(pml4, virt + i * 4096);
-        /* MAP_SHARED file mapping: map the file's own pages so every
-         * process mapping the same file sees the same memory (Wayland
-         * shm buffers, etc.).  The ramfs backing store is stable as
-         * long as the file is not reallocated (ftruncate once, then
-         * write through the mapping). */
-        if (!(flags & MAP_ANONYMOUS) && (flags & MAP_SHARED) &&
-            fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].data.vnode) {
-            vfs_node_t* svn = p->fds[fd].data.vnode;
-            u64 sfoff = (u64)offset + i * 4096;
-            dbg_any_shared = 1; dbg_capacity = svn->capacity;
-            if (svn->data && sfoff < svn->capacity) {
-                u64 sp = paging_virt_to_phys_for(pml4, ((u64)svn->data + sfoff) & ~0xFFFULL);
-                if (sp) {
-                    u64 spf = PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE;
-                    if (!(prot & PROT_EXEC)) spf |= PAGE_NX;
-                    if (paging_map_for_process(pml4, sp, virt + i * 4096, spf) == 0) { dbg_shared_ok++; continue; }
-                } else dbg_shared_sp0++;
+    /* Release any replaced range in ONE batched CR3 window. The old
+     * per-page paging_unmap_for_process entered/exited kcr3 (2 CR3
+     * writes + TLB flushes) for every page: a 1 GiB reservation cost
+     * 262144 rounds and took minutes under emulation. */
+    paging_unmap_range(pml4, virt, pages);
+    {
+        const u64 CHUNK = 1024;
+        u64* physbuf = kmalloc(CHUNK * 8);
+        if (!physbuf) return -12;
+        u64 done_pages = 0;
+        u64 fail_at = 0;
+        int failed = 0; /* 1 = alloc fail, 2 = map fail */
+        while (done_pages < pages && !failed) {
+            u64 chunk = pages - done_pages < CHUNK ? pages - done_pages : CHUNK;
+            for (u64 j = 0; j < chunk; j++) physbuf[j] = (u64)-1;
+            u64 kold = kcr3_enter();
+            for (u64 j = 0; j < chunk; j++) {
+                u64 i = done_pages + j;
+                /* MAP_SHARED file mapping: map the file's own pages so every
+                 * process mapping the same file sees the same memory (Wayland
+                 * shm buffers, etc.).  The ramfs backing store is stable as
+                 * long as the file is not reallocated (ftruncate once, then
+                 * write through the mapping). */
+                if (!(flags & MAP_ANONYMOUS) && (flags & MAP_SHARED) &&
+                    fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].data.vnode) {
+                    vfs_node_t* svn = p->fds[fd].data.vnode;
+                    u64 sfoff = (u64)offset + i * 4096;
+                    dbg_any_shared = 1; dbg_capacity = svn->capacity;
+                    if (svn->data && sfoff < svn->capacity) {
+                        u64 sp = paging_virt_to_phys_for(pml4, ((u64)svn->data + sfoff) & ~0xFFFULL);
+                        if (sp) {
+                            u64 spf = PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE;
+                            if (!(prot & PROT_EXEC)) spf |= PAGE_NX;
+                            if (paging_map_for_process(pml4, sp, virt + i * 4096, spf) == 0) { dbg_shared_ok++; continue; }
+                        } else dbg_shared_sp0++;
+                    }
+                }
+                dbg_fallback++;
+                u64 phys = (u64)pmm_alloc_page();
+                if (!phys) { failed = 1; fail_at = i; break; }
+                u64 p_flags = PAGE_PRESENT | PAGE_USER;
+                if (prot & PROT_WRITE) p_flags |= PAGE_WRITABLE;
+                if (!(prot & PROT_EXEC)) p_flags |= PAGE_NX;
+                if (flags & MAP_ANONYMOUS) p_flags |= PAGE_ZRAMABLE;
+                if (paging_map_for_process(pml4, phys, virt + i * 4096, p_flags) != 0) {
+                    pmm_free_page((void*)phys);
+                    failed = 2; fail_at = i; break;
+                }
+                physbuf[j] = phys;
             }
+            if (!failed) {
+                for (u64 j = 0; j < chunk; j++) if (physbuf[j] != (u64)-1) memset((void*)physbuf[j], 0, 4096);
+            }
+            kcr3_exit(kold);
+            if (failed) break;
+            if (!(flags & MAP_ANONYMOUS) && fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].data.vnode) {
+                u64 oc3; __asm__ volatile("mov %%cr3, %0" : "=r"(oc3));
+                if (oc3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(p->cr3) : "memory");
+                vfs_node_t* vn = p->fds[fd].data.vnode;
+                for (u64 j = 0; j < chunk; j++) {
+                    if (physbuf[j] == (u64)-1) continue;
+                    u64 i = done_pages + j;
+                    u64 foff = (u64)offset + i * 4096;
+                    u32 to_read = 4096;
+                    if ((u64)size < i*4096 + 4096) to_read = (u32)((u64)size - i*4096);
+                    vfs_read(vn, (u8*)(virt + i * 4096), to_read, foff);
+                }
+                if (oc3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(oc3) : "memory");
+            }
+            done_pages += chunk;
         }
-        dbg_fallback++;
-        u64 phys = (u64)pmm_alloc_page();
-        if (!phys) {
-            extern void print(const char*);
-            print("[mmap: no pages]\n");
-            for (u64 j = 0; j < i; j++) { paging_unmap_for_process(pml4, virt + j * 4096); }
+        kfree(physbuf);
+        if (failed) {
+            if (failed == 1) print("[mmap: no pages]\n");
+            paging_unmap_range(pml4, virt, fail_at);
             return -12;
         }
-        u64 p_flags = PAGE_PRESENT | PAGE_USER;
-        if (prot & PROT_WRITE) p_flags |= PAGE_WRITABLE;
-        if (!(prot & PROT_EXEC)) p_flags |= PAGE_NX;
-        if (flags & MAP_ANONYMOUS) p_flags |= PAGE_ZRAMABLE;
-        if (paging_map_for_process(pml4, phys, virt + i * 4096, p_flags) != 0) {
-            pmm_free_page((void*)phys);
-            for (u64 j = 0; j < i; j++) { paging_unmap_for_process(pml4, virt + j * 4096); }
-            return -12;
-        }
-        u64 old_cr3; __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
-        if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(p->cr3) : "memory");
-        { u64 kold = kcr3_enter(); memset((void*)phys, 0, 4096); kcr3_exit(kold); }
-        if (!(flags & MAP_ANONYMOUS) && fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].data.vnode) {
-            vfs_node_t* vn = p->fds[fd].data.vnode;
-            u64 foff = (u64)offset + i * 4096;
-            u32 to_read = 4096;
-            if ((u64)size < i*4096 + 4096) to_read = (u32)((u64)size - i*4096);
-            vfs_read(vn, (u8*)(virt + i * 4096), to_read, foff);
-        }
-        if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
     }
 
     if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
