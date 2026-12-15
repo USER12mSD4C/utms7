@@ -1306,6 +1306,64 @@ static long sys_yield(trap_frame_t* frame, long a1, long a2, long a3, long a4, l
 #define PROT_WRITE 2
 #define PROT_EXEC  4
 
+/* Demand-populated anonymous VMAs, keyed by address-space CR3.
+ * A PROT_NONE anonymous reservation (musl/glibc stack + arena
+ * reserve) records a VMA only; pages populate on first fault via
+ * mmap_demand_fault(). Eagerly populating a 1 GiB reservation held
+ * a GiB of RAM and broke fork() under the resulting pressure. */
+typedef struct { u64 cr3, start, end; u32 prot; int used; } mmap_vma_t;
+static mmap_vma_t mmap_vmas[256];
+static int vma_find_free(void) { for (int i = 0; i < 256; i++) if (!mmap_vmas[i].used) return i; return -1; }
+static mmap_vma_t* vma_lookup(u64 cr3, u64 va) {
+    for (int i = 0; i < 256; i++) { mmap_vma_t* v = &mmap_vmas[i]; if (v->used && v->cr3 == cr3 && va >= v->start && va < v->end) return v; }
+    return 0;
+}
+static void vma_add(u64 cr3, u64 start, u64 end, u32 prot) {
+    int i = vma_find_free(); if (i < 0) return;
+    mmap_vmas[i].cr3 = cr3; mmap_vmas[i].start = start; mmap_vmas[i].end = end; mmap_vmas[i].prot = prot; mmap_vmas[i].used = 1;
+}
+static void vma_clear_cr3(u64 cr3) { for (int i = 0; i < 256; i++) if (mmap_vmas[i].used && mmap_vmas[i].cr3 == cr3) mmap_vmas[i].used = 0; }
+static void vma_copy(u64 from_cr3, u64 to_cr3) {
+    if (from_cr3 == to_cr3) return;
+    for (int i = 0; i < 256; i++) if (mmap_vmas[i].used && mmap_vmas[i].cr3 == from_cr3) {
+        int j = vma_find_free(); if (j < 0) return;
+        mmap_vmas[j] = mmap_vmas[i]; mmap_vmas[j].cr3 = to_cr3;
+    }
+}
+static void vma_split(u64 cr3, u64 va) {
+    for (int i = 0; i < 256; i++) { mmap_vma_t* v = &mmap_vmas[i];
+        if (v->used && v->cr3 == cr3 && va > v->start && va < v->end) {
+            int j = vma_find_free(); if (j < 0) return;
+            mmap_vmas[j] = *v; mmap_vmas[j].start = va; v->end = va; return;
+        }
+    }
+}
+static void vma_set_prot(u64 cr3, u64 start, u64 end, u32 prot) {
+    vma_split(cr3, start); vma_split(cr3, end);
+    for (int i = 0; i < 256; i++) { mmap_vma_t* v = &mmap_vmas[i];
+        if (v->used && v->cr3 == cr3 && v->start >= start && v->end <= end) v->prot = prot;
+    }
+}
+static void vma_remove_range(u64 cr3, u64 start, u64 end) {
+    vma_split(cr3, start); vma_split(cr3, end);
+    for (int i = 0; i < 256; i++) { mmap_vma_t* v = &mmap_vmas[i];
+        if (v->used && v->cr3 == cr3 && v->start >= start && v->end <= end) v->used = 0;
+    }
+}
+int mmap_demand_fault(u64* pml4, u64 fault_addr, int error_code) {
+    mmap_vma_t* v = vma_lookup((u64)pml4, fault_addr);
+    if (!v) return -1;
+    int need = (error_code & 0x10) ? 4 : ((error_code & 0x2) ? 2 : 1);
+    if (!(v->prot & (u32)need)) return -1;
+    u64 phys = (u64)pmm_alloc_page();
+    if (!phys) return -1;
+    u64 fl = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE;
+    if (v->prot & 2) fl |= PAGE_WRITABLE;
+    if (!(v->prot & 4)) fl |= PAGE_NX;
+    if (paging_map_for_process(pml4, phys, fault_addr & ~0xFFFULL, fl) != 0) { pmm_free_page((void*)phys); return -1; }
+    return 0;
+}
+
 static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long flags, long fd, long offset) {
     (void)frame;
     process_t *p = sched_current();
@@ -1358,6 +1416,14 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
         for (u64 i = 0; i < pages; i++)
             paging_map_for_process(pml4, phys + i * 4096, virt + i * 4096, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX);
         if (old_cr3 != p->cr3) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
+        if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
+        return (long)virt;
+    }
+
+    if ((flags & MAP_ANONYMOUS) && prot == 0 && vma_find_free() >= 0) {
+        paging_unmap_range((u64*)p->cr3, virt, pages);
+        vma_remove_range((u64)p->cr3, virt, virt + pages * 4096);
+        vma_add((u64)p->cr3, virt, virt + pages * 4096, 0);
         if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
         return (long)virt;
     }
@@ -1446,6 +1512,10 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
     }
 
     if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
+    if (flags & MAP_ANONYMOUS) {
+        vma_remove_range((u64)p->cr3, virt, virt + pages * 4096);
+        vma_add((u64)p->cr3, virt, virt + pages * 4096, (u32)prot);
+    }
     (void)dbg_shared_ok; (void)dbg_shared_sp0; (void)dbg_fallback; (void)dbg_capacity; (void)dbg_any_shared; /* counters retained, print removed (serial flood slowed guest) */
     return (long)virt;
 }
@@ -1458,6 +1528,7 @@ static long sys_munmap(trap_frame_t* frame, long addr, long size, long a3, long 
     u64 pages = ((u64)size + 4095) / 4096;
     if (v >= 0x40000000ULL && v + pages*4096 <= 0x0000800000000000ULL) {
         paging_free_user_range((u64*)p->cr3, v, pages);
+        vma_remove_range((u64)p->cr3, v, v + pages * 4096);
         if (v + pages*4096 == p->heap_end && v >= p->heap_start) p->heap_end = v;
     }
     return 0;
@@ -1897,6 +1968,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     memcpy((void*)auxv_base, auxv, (u64)ai*8);
 
     p->cr3 = (u64)new_pml4;
+    vma_clear_cr3(old_cr3);
     sched_cr3_hold((u64)new_pml4);
     sched_vfork_done(old_cr3);
     __asm__ volatile("mov %0, %%cr3" : : "r"(new_pml4) : "memory");
@@ -2927,6 +2999,7 @@ static long sys_clone(trap_frame_t* frame, long flags, long child_stack, long pa
             process_t* child = sched_find_by_pid((u32)r);
             process_t* parent = sched_current();
             if (child) {
+                if (parent) vma_copy(parent->cr3, child->cr3);
                 if (f & 0x00200000) child->clear_child_tid = (int*)child_tidptr;
                 if ((f & 0x01000000) && child_tidptr) {
                     u64 ca = paging_virt_to_phys_for((u64*)child->cr3, (u64)child_tidptr);
@@ -3070,17 +3143,18 @@ static long sys_mprotect(trap_frame_t* frame, long addr, long len, long prot,
     process_t* p = sched_current();
     if (!p || !p->cr3) return -1;
     u64* pml4 = (u64*)p->cr3;
+    int any_demand = 0;
     for (u64 va = start; va < end; va += 4096) {
         u64 pml4_idx=(va>>39)&0x1FF, pdpt_idx=(va>>30)&0x1FF, pd_idx=(va>>21)&0x1FF, pt_idx=(va>>12)&0x1FF;
-        if (!(pml4[pml4_idx] & PAGE_PRESENT)) return -12;
+        if (!(pml4[pml4_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } return -12; }
         u64* pdpt=(u64*)(pml4[pml4_idx]&~0xFFFULL);
-        if (!(pdpt[pdpt_idx] & PAGE_PRESENT)) return -12;
+        if (!(pdpt[pdpt_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } return -12; }
         u64* pd=(u64*)(pdpt[pdpt_idx]&~0xFFFULL);
-        if (!(pd[pd_idx] & PAGE_PRESENT)) return -12;
+        if (!(pd[pd_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } return -12; }
         if (pd[pd_idx] & PAGE_HUGE) return -22;
         u64* pt=(u64*)(pd[pd_idx]&~0xFFFULL);
         u64 pte = pt[pt_idx];
-        if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER)) return -12;
+        if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } return -12; }
         extern int g_nxe_enabled;
         u64 flags = pte & ~PAGE_NX;
         if (prot & 2) flags |= PAGE_WRITABLE; else flags &= ~PAGE_WRITABLE;
@@ -3088,6 +3162,7 @@ static long sys_mprotect(trap_frame_t* frame, long addr, long len, long prot,
         pt[pt_idx] = flags;
         __asm__ volatile("invlpg (%0)"::"r"(va):"memory");
     }
+    if (any_demand) vma_set_prot((u64)p->cr3, start, end, (u32)prot);
     return 0;
 }
 
@@ -3462,7 +3537,13 @@ static long sys_memfd_create(trap_frame_t* frame, long namep, long flags, long a
 
 static long sys_fork(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    return sched_fork(frame);
+    process_t* parent = sched_current();
+    long r = sched_fork(frame);
+    if (r > 0 && parent) {
+        process_t* child = sched_find_by_pid((u32)r);
+        if (child) vma_copy(parent->cr3, child->cr3);
+    }
+    return r;
 }
 
 static long sys_dup(trap_frame_t* frame, long oldfd, long a2, long a3, long a4, long a5, long a6) {

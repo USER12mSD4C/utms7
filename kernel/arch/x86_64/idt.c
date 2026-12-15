@@ -154,6 +154,8 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
         process_t* cp = sched_current();
         if (cp && cp->cr3) {
             if (paging_zram_fault((u64*)cp->cr3, cr2) == 0) return;
+            extern int mmap_demand_fault(u64* pml4, u64 fault_addr, int error_code);
+            if (mmap_demand_fault((u64*)cp->cr3, cr2, error_code) == 0) return;
         }
     }
 
