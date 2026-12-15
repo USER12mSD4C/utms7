@@ -22,8 +22,8 @@ format change for >100 TB).
 | AMD (RX570/Vega/APU) modeset | probe-only | ✗ | DCE11 swap config-gated, unvalidated |
 | NVIDIA (5070/1080 Ti) | identify-only | ✗ | never touches MMIO on unsupported |
 | UFS journal + quotas | ✓ probes PASS | n/a (no hw rootfs yet) | crash-remount tested in QEMU |
-| ext4 RW | partial (init probe logs land on ext4, fsck-clean) | ✗ (init no longer auto-mounts sda*) | dedicated probe still lacks verdict (flake-blocked) |
-| Threads/futex/epoll/eventfd | ✓ TFTEST/combined | n/a | — |
+| ext4 RW | partial+ (mount rc=0 via mount(2) + init mounts; probe logs land fsck-clean) | ✗ | dedicated write->sync->host-readback verdict probe in flight |
+| Threads/futex/epoll/eventfd/DRM-events/PRIME | ✓ combined PASS v1.7.30 (THR 80000, INO, DRMEV prime roundtrip) | n/a | — |
 | inotify | ✓ minimal | n/a | — |
 | Credentials/DAC/kill perms | ✓ | shell-level ✓ user | — |
 | SMP | ✗ BSP only | ✗ | cpuinfo reports hw topology; 1 CPU runs |
@@ -31,4 +31,4 @@ format change for >100 TB).
 | Network daily use | basic | ✗ | unvalidated |
 | Realtek RTW89 WiFi (PCIe) | ✗ todo | ✗ | not implemented; driver target added 2026-12-15 (RTW89 = Realtek WiFi 6/6E/7 PCIe family) |
 | RAM usage | kernel span ~3.3 MiB | ✓ <4 MiB class | modules/rootfs extra by design |
-| Long soak stability | spawn fault root-caused | shell launch pending retest | identity-map off-by-one fixed v1.7.17; residual repeating-byte spew (fork-child corruption family) still occurs under load |
+| Long soak stability | ✓ interactive shell (prompt/uname/ls/echo cycles) | pending retest on 1.7.30 dual | '{KKK' spew root-caused+fixed v1.7.30 (recursive fault via VGA write + zram/copy_from_user demand-load + PMM kcr3 memsets); comrun7 m4-35 clean on 1.7.30 |
