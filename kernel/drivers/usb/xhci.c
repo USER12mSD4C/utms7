@@ -626,9 +626,18 @@ static void arm_intr(xhci_ctrl_t *c, int dev_idx) {
 
 int xhci_poll(void) {
     int got = 0;
-    for (int ci=0; ci<g_xhci_count; ci++) {
+    /* State may be garbage if boot-time init never ran (or BSS was
+     * stomped): clamp and validate before dereferencing rings, or a
+     * wild evt_ring/evt_idx loads from a non-canonical address and
+     * #GPs in tick context, misattributed to the interrupted task. */
+    int nctrl = g_xhci_count;
+    if (nctrl < 0) nctrl = 0;
+    if (nctrl > USB_MAX_CTRL) nctrl = USB_MAX_CTRL;
+    for (int ci=0; ci<nctrl; ci++) {
         xhci_ctrl_t *c = &g_ctrls[ci];
-        if (!c->used) continue;
+        if (!c->used || !c->evt_ring) continue;
+        if (c->evt_idx >= 256) { c->evt_idx = 0; c->evt_cycle ^= 1; }
+        if (!c->rt) continue;
         for (int n=0; n<32; n++) {
             trb_t *evp = &c->evt_ring[c->evt_idx];
             if (((evp->control&1)?1:0) != (c->evt_cycle?1:0)) break;

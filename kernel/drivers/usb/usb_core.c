@@ -17,6 +17,7 @@ static u32 usb_pci_read(u8 bus, u8 slot, u8 func, u8 offset) {
     return inl(PCI_CONFIG_DATA);
 }
 
+static void usb_idle_poll(void);
 int usb_init(void) {
 #ifdef CONFIG_USB
     print("[usb] probe: scanning PCI class 0x0C03\n");
@@ -57,10 +58,19 @@ int usb_init(void) {
     }
     if (!found) print("[usb] no USB controllers found\n");
     else { print("[usb] found "); printnum(found); print(" controllers\n"); }
+    {
+        extern void (*kernel_idle_hook)(void);
+        kernel_idle_hook = usb_idle_poll;
+    }
 #else
     (void)0;
 #endif
     return 0;
+}
+
+static void usb_idle_poll(void) {
+    static int uctr = 0;
+    if ((++uctr % 8) == 0) usb_poll();
 }
 
 int usb_poll(void) {

@@ -430,10 +430,9 @@ static void pit_handler(void) {
     sched_tick();
     extern void drm_flush_if_dirty(void);
     if ((pit_ticks % 16) == 0) drm_flush_if_dirty();
-#ifdef CONFIG_USB_XHCI
-    extern int usb_poll(void);
-    if ((pit_ticks % 8) == 0) usb_poll();
-#endif
+    /* usb_poll used to run here every 8 ticks; in IRQ context a fault
+     * inside it is misattributed to the interrupted process. It now
+     * runs from the idle hook (see usb_core.c usb_init). */
     if (sched_deferred_irq_cb) sched_deferred_irq_cb();
 }
 
