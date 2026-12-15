@@ -29,5 +29,6 @@ format change for >100 TB).
 | SMP | ✗ BSP only | ✗ | cpuinfo reports hw topology; 1 CPU runs |
 | Suspend/resume | ✗ | ✗ | 2.0 gate |
 | Network daily use | basic | ✗ | unvalidated |
+| Realtek RTW89 WiFi (PCIe) | ✗ todo | ✗ | not implemented; driver target added 2026-12-15 (RTW89 = Realtek WiFi 6/6E/7 PCIe family) |
 | RAM usage | kernel span ~3.3 MiB | ✓ <4 MiB class | modules/rootfs extra by design |
 | Long soak stability | spawn fault root-caused | shell launch pending retest | identity-map off-by-one fixed v1.7.17; residual repeating-byte spew (fork-child corruption family) still occurs under load |
