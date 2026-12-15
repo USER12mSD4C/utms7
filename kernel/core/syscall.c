@@ -1420,10 +1420,11 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
         return (long)virt;
     }
 
-    if ((flags & MAP_ANONYMOUS) && prot == 0 && vma_find_free() >= 0) {
+    if ((flags & MAP_ANONYMOUS) && !(flags & MAP_SHARED) && vma_find_free() >= 0 &&
+        (prot == 0 || pages >= 256)) {
         paging_unmap_range((u64*)p->cr3, virt, pages);
         vma_remove_range((u64)p->cr3, virt, virt + pages * 4096);
-        vma_add((u64)p->cr3, virt, virt + pages * 4096, 0);
+        vma_add((u64)p->cr3, virt, virt + pages * 4096, (u32)prot);
         if (!(flags & MAP_FIXED) && virt + pages * 4096 > p->mmap_end) p->mmap_end = virt + pages * 4096;
         return (long)virt;
     }

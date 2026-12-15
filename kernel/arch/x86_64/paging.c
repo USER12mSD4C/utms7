@@ -70,12 +70,29 @@ extern void* pmm_alloc_page(void);
 extern void pmm_free_page(void* ptr);
 extern void pmm_reserve_range(u64 base, u64 size);
 
+static u64 table_free_list[1024];
+static int table_free_count = 0;
 static void* alloc_page_table(void) {
-    if (next_free_table >= pool_end) return NULL;
-    void* addr = (void*)next_free_table;
-    next_free_table += 4096;
+    void* addr = NULL;
+    if (table_free_count > 0) {
+        addr = (void*)table_free_list[--table_free_count];
+    } else if (next_free_table < pool_end) {
+        addr = (void*)next_free_table;
+        next_free_table += 4096;
+    } else {
+        addr = pmm_alloc_page();
+    }
+    if (!addr) return NULL;
     memset(addr, 0, 4096);
     return addr;
+}
+static void table_free(void* addr) {
+    u64 a = (u64)addr;
+    if (a >= PAGE_TABLE_POOL_ADDR && a < pool_end) {
+        if (table_free_count < 1024) table_free_list[table_free_count++] = a;
+        return;
+    }
+    pmm_free_page(addr);
 }
 
 static inline void paging_enable_nxe(void) {
@@ -399,12 +416,13 @@ static u64* copy_address_space_locked(u64* src_pml4) {
                      * Re-read the PTE after allocating; on any change free
                      * the new page and retry this slot. */
                     u64 virt = ((u64)i << 39) | ((u64)j << 30) | ((u64)k << 21) | ((u64)l << 12);
+                    int tries = 0;
                     for (;;) {
                         u64 spte = pt[l];
                         if ((spte & PAGE_ZRAM) && (spte & PAGE_USER)) {
                             u64 new_phys = (u64)pmm_alloc_page();
                             if (!new_phys) { free_address_space(dst_pml4); return NULL; }
-                            if (pt[l] != spte) { pmm_free_page((void*)new_phys); continue; }
+                            if (pt[l] != spte) { pmm_free_page((void*)new_phys); if (++tries > 10000) { free_address_space(dst_pml4); return NULL; } continue; }
                             if (zram_decompress_page(ZRAM_PTE_SLOT(spte), new_phys) != 0) { pmm_free_page((void*)new_phys); continue; }
                             u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE | nx_bit();
                             if (spte & PAGE_WRITABLE) flags |= PAGE_WRITABLE;
@@ -420,7 +438,7 @@ static u64* copy_address_space_locked(u64* src_pml4) {
                             free_address_space(dst_pml4);
                             return NULL;
                         }
-                        if (pt[l] != spte) { pmm_free_page((void*)new_phys); continue; }
+                        if (pt[l] != spte) { pmm_free_page((void*)new_phys); if (++tries > 10000) { free_address_space(dst_pml4); return NULL; } continue; }
                         memcpy((void*)new_phys, (void*)old_phys, 4096);
                         if (paging_map_for_process(dst_pml4, new_phys, virt, flags) != 0) {
                             pmm_free_page((void*)new_phys);
@@ -487,12 +505,12 @@ static void free_address_space_locked(u64* pml4_ptr) {
                             pt[l] = 0;
                         }
                     }
-                    pmm_free_page(pt);
+                    table_free(pt);
                 }
             }
-            pmm_free_page(pd);
+            table_free(pd);
         }
-        pmm_free_page(pdpt);
+        table_free(pdpt);
     }
     pmm_free_page(pml4_ptr);
 }
