@@ -337,6 +337,7 @@ u64 sched_do_switch(struct interrupt_frame *frame) {
     current->kstack_top = (u64)frame;
     sync_to(prev_slot);
     { extern void kcr3_reset(void); kcr3_reset(); }
+    { extern volatile int fault_printing; fault_printing = 0; }
 
     u32 next_slot = ws_prepare_switch(sched_state, get_ticks_internal(),
                                       policy_keys, policy_slots,

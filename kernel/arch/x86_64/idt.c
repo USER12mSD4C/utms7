@@ -132,6 +132,20 @@ static void last_fault_num(long v) {
     for(int j=i-1;j>=0;j--){ char c[2]={tmp[j],0}; last_fault_append(c); }
 }
 
+volatile int fault_printing = 0;
+extern void serial_putc_raw(char c);
+static void fprint(const char* s) { while (*s) serial_putc_raw(*s++); }
+static void fprintnum(long v) {
+    char tmp[24]; int i = 0; int neg = v < 0; unsigned long uv = neg ? (unsigned long)-v : (unsigned long)v;
+    if (uv == 0) tmp[i++] = '0'; else while (uv) { tmp[i++] = '0' + uv % 10; uv /= 10; }
+    if (neg) tmp[i++] = '-';
+    while (i--) serial_putc_raw(tmp[i]);
+}
+static void fprinthex(u64 v) {
+    serial_putc_raw('0'); serial_putc_raw('x');
+    for (int i = 15; i >= 0; i--) { u8 d = (u8)((v >> (i * 4)) & 0xF); serial_putc_raw(d < 10 ? (char)('0' + d) : (char)('a' + d - 10)); }
+}
+
 void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 rsp) {
     __asm__ volatile ("cli");
 
@@ -143,6 +157,12 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
         }
     }
 
+    /* Re-entry guard: a fault inside fault printing must never
+     * recurse through the console again (that was the infinite
+     * 'K' flood: fault -> handler print -> VGA write fault -> ...).
+     * Halt instead; sched_do_switch clears the flag on every switch. */
+    if (fault_printing) { for (;;) { __asm__ volatile("hlt"); } }
+    fault_printing = 1;
     last_fault_len = 0; last_fault_buf[0] = 0;
     process_t* _cp = sched_current();
     last_fault_append("FAULT pid="); last_fault_num(_cp?_cp->pid:-1);
@@ -162,23 +182,23 @@ void exception_handler_c(int error_code, int num, u64 cr2, u64 rip, u64 cs, u64 
             u64 cr2v = cr2;
             int user_cr2 = (num == 14) ? (cr2v < 0x0000800000000000ULL) : 1;
             if (!(num == 14 && !user_cr2)) {
-            print("KUSER FAULT pid="); printnum(kcp->pid); print(" name="); print(kcp->name);
-            print(" v="); printnum(num); print(" err="); printhex((u64)error_code);
-            print(" cr2="); printhex(cr2); print(" rip="); printhex(rip); print(" rsp="); printhex(rsp);
-            print(" cr3="); u64 _cr3; __asm__ volatile("mov %%cr3,%0":"=r"(_cr3)); printhex(_cr3);
-            print("\n");
+            fprint("KUSER FAULT pid="); fprintnum(kcp->pid); fprint(" name="); fprint(kcp->name);
+            fprint(" v="); fprintnum(num); fprint(" err="); fprinthex((u64)error_code);
+            fprint(" cr2="); fprinthex(cr2); fprint(" rip="); fprinthex(rip); fprint(" rsp="); fprinthex(rsp);
+            fprint(" cr3="); u64 _cr3; __asm__ volatile("mov %%cr3,%0":"=r"(_cr3)); fprinthex(_cr3);
+            fprint("\n");
             last_fault_append("KUSER\n");
             sched_exit(128 + (num==14?11: (num==13?11:4)));
             return;
             }
         }
-        print("FAULT v="); printnum(num);
-        print(" err="); printhex((u64)error_code);
-        print(" cr2="); printhex(cr2);
-        print(" rip="); printhex(rip);
-        print(" rsp="); printhex(rsp);
-        print(" cs="); printhex(cs);
-        print("\n");
+        fprint("FAULT v="); fprintnum(num);
+        fprint(" err="); fprinthex((u64)error_code);
+        fprint(" cr2="); fprinthex(cr2);
+        fprint(" rip="); fprinthex(rip);
+        fprint(" rsp="); fprinthex(rsp);
+        fprint(" cs="); fprinthex(cs);
+        fprint("\n");
         panic_exception(num, (u64)error_code, cr2, rip, cs, rsp);
         return;
     }

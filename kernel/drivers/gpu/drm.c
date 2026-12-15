@@ -809,6 +809,13 @@ static inline void serial_putchar(char c) {
     outb(0x3F8, (u8)c);
 }
 
+/* Raw COM1 output for fault paths: port IO cannot fault, unlike the
+ * console_emit path (VGA/FB writes under a process CR3 can). */
+void serial_putc_raw(char c) {
+    if (c == '\n') outb(0x3F8, '\r');
+    outb(0x3F8, (u8)c);
+}
+
 #define CONS_NORMAL 0
 #define CONS_ESC    1
 #define CONS_CSI    2

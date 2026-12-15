@@ -116,6 +116,19 @@ const char* fs_get_current_dir(void) {
     return fs_current_dir;
 }
 
+/* Demand-load zram-evicted user pages in [va, va+size) so a kernel-mode
+ * copy never faults on a swapped-out page (that fault recursed through
+ * the KUSER print path and flooded the console with 'K's). */
+static void user_range_demand(u64* pml4, u64 va, u64 size) {
+    if (!pml4 || !size) return;
+    u64 first = va & ~0xFFFULL;
+    u64 last = (va + size - 1) & ~0xFFFULL;
+    for (u64 pg = first;; pg += 4096) {
+        if (paging_virt_to_phys_for(pml4, pg) == 0) paging_zram_fault(pml4, pg);
+        if (pg >= last) break;
+    }
+}
+
 int copy_from_user(void* dest, const void* src, u64 size) {
     process_t *p = sched_current();
     if (!p) return -1;
@@ -128,6 +141,7 @@ int copy_from_user(void* dest, const void* src, u64 size) {
     if (src_addr >= USER_ADDR_MAX) return -1;
     if (end_addr > USER_ADDR_MAX) return -1;
 
+    user_range_demand((u64*)p->cr3, src_addr, size);
     u64 old_cr3;
     __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
     if (old_cr3 != p->cr3) {
@@ -151,6 +165,7 @@ static int copy_string_from_user(char* dest, const char* src, u64 max_size) {
     if (src_addr < USER_ADDR_MIN) return -1;
     if (src_addr >= 0x0000004000000000ULL) return -1;
 
+    user_range_demand((u64*)p->cr3, src_addr, max_size);
     u64 old_cr3;
     __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
     if (old_cr3 != p->cr3) {
@@ -195,6 +210,7 @@ int copy_to_user(void* dest, const void* src, u64 size) {
     if (dest_addr >= USER_ADDR_MAX) return -1;
     if (end_addr > USER_ADDR_MAX) return -1;
 
+    user_range_demand((u64*)p->cr3, dest_addr, size);
     u64 old_cr3;
     __asm__ volatile("mov %%cr3, %0" : "=r"(old_cr3));
     if (old_cr3 != p->cr3) {

@@ -324,6 +324,14 @@ static u64* create_address_space_locked(void) {
         memcpy(dst_pt, src_pt, 4096);
         low_pd[k] = (u64)dst_pt | (low_pd[k] & 0xFFFULL);
     }
+    /* VGA text window must be present in every AS: console_emit
+     * writes it from syscall context under the current process CR3,
+     * and a missing PTE faults inside the fault handler's print
+     * path (the '{KKK...' recursive-fault spew). */
+    if ((low_pd[0] & PAGE_PRESENT) && !(low_pd[0] & PAGE_HUGE)) {
+        u64* vga_pt = (u64*)(low_pd[0] & ~0xFFFULL);
+        for (int pg = 0; pg < 8; pg++) vga_pt[0xB8 + pg] = (0xB8000ULL + (u64)pg * 4096ULL) | PAGE_PRESENT | PAGE_WRITABLE;
+    }
     pdpt[0] = (u64)low_pd | (kernel_pdpt[0] & 0xFFFULL) | PAGE_USER;
     u64 fb_phys = drm_fb_phys();
     u64 fb_size = drm_fb_size();
