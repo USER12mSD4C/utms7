@@ -509,7 +509,7 @@ static void* pmm_alloc_page_locked(void) {
             }
         }
         mem_unlock(flags);
-        if (p) { memset(p, 0, PMM_PAGE_SIZE); return p; }
+        if (p) { extern u64 kcr3_enter(void); extern void kcr3_exit(u64); u64 ko = kcr3_enter(); memset(p, 0, PMM_PAGE_SIZE); kcr3_exit(ko); return p; }
         if (pmm_reclaiming) break;
         int reclaimed = 0;
         pmm_reclaiming = 1;
@@ -562,7 +562,7 @@ static void* pmm_alloc_pages_locked(u32 n, u64 phys_limit) {
             break;
         }
         mem_unlock(flags);
-        if (p) { memset(p, 0, (u64)n * PMM_PAGE_SIZE); return p; }
+        if (p) { extern u64 kcr3_enter(void); extern void kcr3_exit(u64); u64 ko = kcr3_enter(); memset(p, 0, (u64)n * PMM_PAGE_SIZE); kcr3_exit(ko); return p; }
         if (pmm_reclaiming) break;
         pmm_reclaiming = 1;
         extern int sched_oom_kill(void);
