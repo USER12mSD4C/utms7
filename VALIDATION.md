@@ -22,7 +22,7 @@ format change for >100 TB).
 | AMD (RX570/Vega/APU) modeset | probe-only | ✗ | DCE11 swap config-gated, unvalidated |
 | NVIDIA (5070/1080 Ti) | identify-only | ✗ | never touches MMIO on unsupported |
 | UFS journal + quotas + umount-commit | ✓ probes + interactive umount/remount cycle PASS v1.7.30 | n/a (no hw rootfs yet) | P0 root cause was umount applets ignoring argv (unmounted "/"), fixed v1.7.30 |
-| ext4 RW | partial+ (mount rc=0 via mount(2) + init mounts; probe logs land fsck-clean) | ✗ | dedicated write->sync->host-readback verdict probe in flight |
+| ext4 RW | partial (mount/write/readback verified; abrupt-death leaves 1-block bitmap tear, no journal replay in ext4.w) | ✗ | deprioritized per comrun7 user 2026-12-15; UFS is the contract |
 | Threads/futex/epoll/eventfd/DRM-events/PRIME | ✓ combined PASS v1.7.30 (THR 80000, INO, DRMEV prime roundtrip) | n/a | — |
 | inotify | ✓ minimal | n/a | — |
 | Credentials/DAC/kill perms | ✓ | shell-level ✓ user | — |
