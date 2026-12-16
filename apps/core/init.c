@@ -78,7 +78,7 @@ int main(void) {
     /* Extra libs for real dynamically-linked Linux binaries (bash etc.):
      * symlink any present in /modules into /lib64 like libc above. */
     {
-        const char* libs[]={"libreadline.so.8","libtinfo.so.6","libtinfow.so.6","libncursesw.so.6","libncurses.so.6",0};
+        const char* libs[]={"libreadline.so.8","libtinfo.so.6","libtinfow.so.6","libncursesw.so.6","libncurses.so.6","libpython3.14.so.1.0","libpython3.13.so.1.0","libpython3.12.so.1.0","libpython3.11.so.1.0","libm.so.6","libsqlite3.so.0",0};
         for(int li=0;libs[li];li++){
             char dst[64]; dst[0]='/';dst[1]='l';dst[2]='i';dst[3]='b';dst[4]='6';dst[5]='4';dst[6]='/'; int j=0; while(libs[li][j] && j<50){dst[7+j]=libs[li][j]; j++;} dst[7+j]=0;
             struct stat st; if(stat(dst,&st)==0) continue;
