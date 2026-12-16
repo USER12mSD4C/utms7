@@ -271,7 +271,7 @@ void set_color(int fg, int bg) { syscall(uSYS_setcolor, fg, bg, 0, 0, 0, 0); }
 
 int disk_list(void* disks, int max) { return syscall(uSYS_disk_list, (long)disks, max, 0, 0, 0, 0); }
 int partition_mount(const char* dev, const char* point) { return syscall(uSYS_part_mount, (long)dev, (long)point, 0, 0, 0, 0); }
-int partition_umount(void) { return syscall(uSYS_part_umount, 0, 0, 0, 0, 0, 0); }
+int partition_umount(const char* point) { return syscall(uSYS_part_umount, (long)point, 0, 0, 0, 0, 0); }
 int partition_format(const char* dev, const char* fstype) { return syscall(uSYS_part_format, (long)dev, (long)fstype, 0, 0, 0, 0); }
 int disk_create_table(const char *dev, int gpt) { return syscall(uSYS_disk_table, (long)dev, gpt, 0, 0, 0, 0); }
 int partition_create(const char *dev, unsigned long size_mb, int type) { return syscall(uSYS_part_create, (long)dev, (long)size_mb, type, 0, 0, 0); }

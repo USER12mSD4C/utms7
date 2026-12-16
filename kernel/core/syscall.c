@@ -2452,7 +2452,7 @@ static long sys_partition_umount(trap_frame_t* frame, long a1, long a2, long a3,
     if (a1 && is_user_pointer((void*)a1) && copy_string_from_user(path_buf, (const char*)a1, 255) == 0 && path_buf[0]) {
         return vfs_unmount(path_buf);
     }
-    return vfs_unmount("/");
+    return -22; /* EINVAL: no-arg umount used to silently unmount "/" */
 }
 
 /* Standard mount(2)/umount2(2) (Linux syscall 165/166) over the

@@ -220,7 +220,7 @@ unsigned int getticks(void);
 
 int disk_list(void* disks, int max);
 int partition_mount(const char* dev, const char* point);
-int partition_umount(void);
+int partition_umount(const char* point);
 int partition_format(const char* dev, const char* fstype);
 int disk_create_table(const char *dev, int gpt);
 int partition_create(const char *dev, unsigned long size_mb, int type);

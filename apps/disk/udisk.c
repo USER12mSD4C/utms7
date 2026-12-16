@@ -198,7 +198,8 @@ int main(int argc, char** argv) {
     }
 
     if (strcmp(argv[1], "umount") == 0) {
-        if (partition_umount() == 0) out("OK\n"); else out("FAILED\n");
+        const char* point = (argc >= 3) ? argv[2] : "/";
+        if (partition_umount(point) == 0) out("OK\n"); else out("FAILED\n");
         return 0;
     }
 

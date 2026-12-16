@@ -87,7 +87,7 @@ int main(void) {
     ok("persist write");
     syscall(SYS_sync,0,0,0,0,0,0);
 
-    if (partition_umount() != 0) return fail("umount");
+    if (partition_umount("/mnt") != 0) return fail("umount");
     ok("umount");
     if (partition_mount("/dev/sda1", "/mnt") != 0) return fail("remount");
     ok("remount");
