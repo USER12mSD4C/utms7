@@ -4100,7 +4100,7 @@ static long sys_readlink(trap_frame_t* frame, long path, long buf, long size, lo
         }
     }
     int res = vfs_readlink(p_buf, k_buf, 256);
-    if (res < 0) return -2;
+    if (res < 0) return res;
     if ((u64)res > (u64)size) res = (int)size;
     if (copy_to_user((void*)buf, k_buf, (u64)res) != 0) return -14;
     return res;
@@ -4133,7 +4133,7 @@ static long sys_readlinkat(trap_frame_t* frame, long dirfd, long path, long buf,
     }
     char k_buf[256];
     int res = vfs_readlink(use, k_buf, 256);
-    if (res < 0) return -2;
+    if (res < 0) return res;
     if ((u64)res > (u64)bufsiz) res = (int)bufsiz;
     if (copy_to_user((void*)buf, k_buf, (u64)res) != 0) return -14;
     return res;

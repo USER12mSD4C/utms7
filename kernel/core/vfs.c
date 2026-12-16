@@ -1030,7 +1030,8 @@ int vfs_readlink(const char* path, char* buf, u32 size) {
     const char* resolved = make_absolute_path(path, abs_path, sizeof(abs_path));
     if (!resolved) return -1;
     vfs_node_t* node = vfs_resolve_path_nofollow(resolved);
-    if (!node || node->type != VFS_SYMLINK || !node->fs || !node->fs->readlink) return -1;
+    if (!node) return -2; /* ENOENT: path does not exist */
+    if (node->type != VFS_SYMLINK || !node->fs || !node->fs->readlink) return -22; /* EINVAL: not a symlink (glibc realpath relies on this) */
     return node->fs->readlink(node, buf, size);
 }
 
