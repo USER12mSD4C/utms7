@@ -1318,6 +1318,12 @@ static mmap_vma_t* vma_lookup(u64 cr3, u64 va) {
     for (int i = 0; i < 1024; i++) { mmap_vma_t* v = &mmap_vmas[i]; if (v->used && v->cr3 == cr3 && va >= v->start && va < v->end) return v; }
     return 0;
 }
+static int vma_range_conflict(u64 cr3, u64 start, u64 end, u64* jump_end) {
+    for (int i = 0; i < 1024; i++) { mmap_vma_t* v = &mmap_vmas[i];
+        if (v->used && v->cr3 == cr3 && start < v->end && end > v->start) { *jump_end = v->end; return 1; }
+    }
+    return 0;
+}
 static void vma_add(u64 cr3, u64 start, u64 end, u32 prot) {
     int i = vma_find_free(); if (i < 0) return;
     mmap_vmas[i].cr3 = cr3; mmap_vmas[i].start = start; mmap_vmas[i].end = end; mmap_vmas[i].prot = prot; mmap_vmas[i].used = 1;
@@ -1351,6 +1357,9 @@ static void vma_remove_range(u64 cr3, u64 start, u64 end) {
     }
 }
 int mmap_demand_fault(u64* pml4, u64 fault_addr, int error_code) {
+    /* Already-present pages faulting here are protection faults, not
+     * absence: never remap over a live page. */
+    if (paging_virt_to_phys_for(pml4, fault_addr) != 0) return -1;
     mmap_vma_t* v = vma_lookup((u64)pml4, fault_addr);
     if (!v) return -1;
     int need = (error_code & 0x10) ? 4 : ((error_code & 0x2) ? 2 : 1);
@@ -1381,11 +1390,20 @@ static long sys_mmap(trap_frame_t* frame, long addr, long size, long prot, long 
             u64 hint = (u64)addr & ~0xFFFULL;
             /* A hint is advisory: only take it when it lies in the mmap
              * region and the range is free, like Linux. */
-            if (hint >= MMAP_BASE && hint + pages*4096 < 0x0000800000000000ULL &&
-                paging_range_free((u64*)p->cr3, hint, pages)) virt = hint;
+            { u64 je = 0;
+              if (hint >= MMAP_BASE && hint + pages*4096 < 0x0000800000000000ULL &&
+                  paging_range_free((u64*)p->cr3, hint, pages) &&
+                  !vma_range_conflict((u64)p->cr3, hint, hint + pages * 4096, &je)) virt = hint; }
         }
-        /* Never hand out an address range that is already mapped. */
-        while (!paging_range_free((u64*)p->cr3, virt, pages)) virt += 0x1000;
+        /* Never hand out an address range that is mapped or reserved
+         * by a demand VMA (not-present reservations are invisible to
+         * paging_range_free and would alias on later faults). */
+        for (;;) {
+            u64 je = 0;
+            if (vma_range_conflict((u64)p->cr3, virt, virt + pages * 4096, &je)) { virt = je; continue; }
+            if (paging_range_free((u64*)p->cr3, virt, pages)) break;
+            virt += 0x1000;
+        }
     }
 
     if (fd >= 0 && fd < MAX_FDS && p->fds[fd].used && p->fds[fd].type == FD_TYPE_DMABUF) {
