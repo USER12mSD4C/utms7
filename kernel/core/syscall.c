@@ -4089,7 +4089,7 @@ static long sys_readlink(trap_frame_t* frame, long path, long buf, long size, lo
     if (p) {
         char selfexe[32]; snprintf(selfexe,sizeof(selfexe),"/proc/%d/exe",(int)p->pid);
         if (strcmp(p_buf, "/proc/self/exe") == 0 || strcmp(p_buf, selfexe) == 0) {
-            const char* name = p->name[0] ? p->name : "/init";
+            const char* name = p->exe_path[0] ? p->exe_path : (p->name[0] ? p->name : "/init");
             char abs[256];
             if (name[0] == '/') { strncpy(abs, name, 255); abs[255]=0; }
             else { abs[0]='/'; strncpy(abs+1, name, 254); abs[255]=0; }
@@ -4126,7 +4126,7 @@ static long sys_readlinkat(trap_frame_t* frame, long dirfd, long path, long buf,
     if (p) {
         char selfexe[32]; snprintf(selfexe,sizeof(selfexe),"/proc/%d/exe",(int)p->pid);
         if (strcmp(use, "/proc/self/exe") == 0 || strcmp(use, selfexe) == 0) {
-            const char* name = p->name[0] ? p->name : "/init";
+            const char* name = p->exe_path[0] ? p->exe_path : (p->name[0] ? p->name : "/init");
             char abs[256]; if (name[0]=='/') { strncpy(abs,name,255); abs[255]=0; } else { abs[0]='/'; strncpy(abs+1,name,254); abs[255]=0; }
             u64 n=strlen(abs); if(n>(u64)bufsiz) n=(u64)bufsiz; if(copy_to_user((void*)buf,abs,n)!=0) return -14; return (long)n;
         }
