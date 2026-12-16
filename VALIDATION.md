@@ -29,6 +29,7 @@ format change for >100 TB).
 | SMP | ✗ BSP only | ✗ | cpuinfo reports hw topology; 1 CPU runs |
 | Suspend/resume | ✗ | ✗ | 2.0 gate |
 | Network daily use | basic | ✗ | unvalidated |
+| python3 (real binary) | partial (starts; imports stdlib zip; late-init crash under investigation) | ✗ | getpath/exe_path/readlink/fstat compat fixes landed v1.7.30 |
 | Realtek RTW89 WiFi (PCIe) | ✗ todo | ✗ | not implemented; driver target added 2026-12-15 (RTW89 = Realtek WiFi 6/6E/7 PCIe family) |
 | RAM usage | kernel span ~3.3 MiB | ✓ <4 MiB class | modules/rootfs extra by design |
 | Long soak stability | ✓ interactive shell (prompt/uname/ls/echo cycles) | pending retest on 1.7.30 dual | '{KKK' spew root-caused+fixed v1.7.30 (recursive fault via VGA write + zram/copy_from_user demand-load + PMM kcr3 memsets); comrun7 m4-35 clean on 1.7.30 |
