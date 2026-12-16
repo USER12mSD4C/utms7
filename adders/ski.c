@@ -52,7 +52,7 @@ u64 g_mod_lo = 0, g_mod_hi = 0;
  * clamped to sub-1GiB: heap pointers are dereferenced while running
  * on user CR3s whose identity map ends at 1 GiB. PMM frames above
  * 4 GiB are only ever touched under the kernel CR3 (kcr3_enter),
- * whose identity map paging_identity_extend() raises to 64 GiB. */
+ * whose identity map paging_identity_extend() raises to 512 GiB. */
 static u64 heap_excl_lo = 0, heap_excl_hi = 0;
 static void add_avail_region(u64 s, u64 e) {
     if (e <= s) return;
@@ -99,9 +99,9 @@ static void init_memory_from_multiboot(u64 mb_info_addr) {
         tag = (multiboot2_tag_t*)((u8*)tag + ((tag->size + 7) & ~7));
     }
 
-    /* Collect available ranges (clamped to 64 GiB, split around the
+    /* Collect available ranges (clamped to 512 GiB, split around the
      * loaded modules); the PMM spans all of them. */
-    const u64 phys_cap = 64ULL << 30;
+    const u64 phys_cap = 512ULL << 30;
     mem_found = 0;
     pmm_done = 0;
     g_mod_lo = mod_lo; g_mod_hi = mod_hi;

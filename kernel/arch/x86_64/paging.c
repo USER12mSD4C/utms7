@@ -117,7 +117,7 @@ static inline void paging_enable_nxe(void) {
 }
 
 /* Extend the kernel-CR3 identity map with 2 MiB huge pages up to
- * `limit` (<= 64 GiB) so PMM frames above 1 GiB are reachable
+ * `limit` (<= 512 GiB, the PML4[0] PDPT span) so PMM frames above 1 GiB are reachable
  * phys-as-VA under kcr3_enter. User spaces rebuild PML4[0] privately
  * (create_address_space) and never see PDPT[1..], so their <1 GiB VA
  * design is unchanged. Must run on the kernel CR3 (early boot). */
@@ -130,7 +130,7 @@ void paging_identity_extend(u64 limit) {
      * (memset dest 0x40001000, cr3=kernel) - deterministic on
      * >=2 GiB machines, invisible at 768 MiB. */
     u64 gb_count = (limit + ((1ULL << 30) - 1)) >> 30;
-    if (gb_count > 64) gb_count = 64;
+    if (gb_count > 512) gb_count = 512;
     print("[paging] identity extend limit="); printhex(limit);
     print(" gb="); printnum(gb_count); print("\n");
     for (u64 gb = 1; gb < gb_count; gb++) {
