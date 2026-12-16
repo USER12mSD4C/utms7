@@ -1969,9 +1969,34 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     memcpy((void*)auxv_base, auxv, (u64)ai*8);
 
     p->cr3 = (u64)new_pml4;
-    if (path_buf[0] == '/') { strncpy(p->exe_path, path_buf, 255); }
-    else { const char* cd = fs_get_current_dir(); snprintf(p->exe_path, sizeof(p->exe_path), "%s/%s", cd, path_buf); }
-    p->exe_path[255] = 0;
+    {
+        char joined[512];
+        if (path_buf[0] == '/') { strncpy(joined, path_buf, sizeof(joined) - 1); joined[sizeof(joined) - 1] = 0; }
+        else { const char* cd = fs_get_current_dir(); snprintf(joined, sizeof(joined), "%s/%s", cd, path_buf); }
+        /* canonicalize: collapse "//", "/./", "/x/../" */
+        char norm[512]; int ni = 0;
+        norm[ni++] = '/';
+        int i = 0;
+        while (joined[i]) {
+            while (joined[i] == '/') i++;
+            if (!joined[i]) break;
+            int start = i;
+            while (joined[i] && joined[i] != '/') i++;
+            int clen = i - start;
+            if (clen == 1 && joined[start] == '.') continue;
+            if (clen == 2 && joined[start] == '.' && joined[start + 1] == '.') {
+                while (ni > 1 && norm[ni - 1] != '/') ni--;
+                if (ni > 1) ni--;
+                continue;
+            }
+            for (int k = start; k < i; k++) norm[ni++] = joined[k];
+            if (joined[i] == '/') norm[ni++] = '/';
+        }
+        if (ni > 1 && norm[ni - 1] == '/') ni--;
+        norm[ni] = 0;
+        strncpy(p->exe_path, norm, 255);
+        p->exe_path[255] = 0;
+    }
     vma_clear_cr3(old_cr3);
     sched_cr3_hold((u64)new_pml4);
     sched_vfork_done(old_cr3);
