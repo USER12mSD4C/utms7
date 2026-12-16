@@ -5034,7 +5034,7 @@ int syscall_init(void) {
 }
 
 /* Targeted syscall trace for fault diagnosis; disabled in normal builds. */
-#define SC_TRACE_DEBUG 1
+#define SC_TRACE_DEBUG 0
 #define SC_RING 256
 typedef struct { u32 pid; u32 num; u64 a1,a2,a3,a4,a5,ret,rip; } sc_ring_ent_t;
 static sc_ring_ent_t sc_ring[SC_RING];
@@ -5064,7 +5064,7 @@ void syscall_dump_ring(void) {
 
 static int sc_trace_target(process_t* p) {
     if (!p) return 0;
-    return strcmp(p->name,"ls")==0 || strcmp(p->name,"sfsh")==0 || strcmp(p->name,"sleep")==0 || strcmp(p->name,"python3.14")==0;
+    return strcmp(p->name,"ls")==0 || strcmp(p->name,"sfsh")==0 || strcmp(p->name,"sleep")==0;
 }
 
 static long sys_rt_sigreturn(trap_frame_t* frame, long a1, long a2, long a3, long a4, long a5, long a6) {
@@ -5125,7 +5125,7 @@ long syscall_handler_c(trap_frame_t* frame, long num) {
     int do_trace = SC_TRACE_DEBUG && sc_trace_target(tcp);
     /* Focus on syscalls relevant to stack/control-flow corruption and TLS/signal/exec */
     /* Trace syscalls relevant to control-flow/memory/TLS/signal corruption; avoid flooding ring with statx/getdents spam */
-    int interesting = 1;
+    int interesting = (num==9||num==10||num==11||num==12||num==13||num==25||num==158||num==218||num==273||num==274||num==231||num==60||num==59||num==322||num==56||num==57||num==58||num==61||num==62||num==202||num==203||num==204||num==200||num==234||num==15||num==131||num==302||num==334||num==262||num==257||num==332||num==217||num==3);
     int quiet_noisy = (num==0||num==1||num==4||num==5||num==8||num==16||num==17||num==20||num==72||num==79||num==96);
     if (do_trace && interesting) {
         extern void print(const char*); extern void printhex(u64); extern void printnum(u64);
