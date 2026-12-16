@@ -424,7 +424,7 @@ static u64* copy_address_space_locked(u64* src_pml4) {
                             if (!new_phys) { free_address_space(dst_pml4); return NULL; }
                             if (pt[l] != spte) { pmm_free_page((void*)new_phys); if (++tries > 10000) { free_address_space(dst_pml4); return NULL; } continue; }
                             if (zram_decompress_page(ZRAM_PTE_SLOT(spte), new_phys) != 0) { pmm_free_page((void*)new_phys); continue; }
-                            u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE | nx_bit();
+                            u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE | (spte & PAGE_NX);
                             if (spte & PAGE_WRITABLE) flags |= PAGE_WRITABLE;
                             if (paging_map_for_process(dst_pml4, new_phys, virt, flags) != 0) { pmm_free_page((void*)new_phys); free_address_space(dst_pml4); return NULL; }
                             break;
@@ -544,7 +544,7 @@ static int paging_zram_fault_locked(u64* pml4_ptr, u64 fault_addr) {
     u64 pte = pt[pt_idx];
     if ((pte & PAGE_PRESENT) || !(pte & PAGE_ZRAM)) return -1;
     u64 slot = ZRAM_PTE_SLOT(pte);
-    u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE | nx_bit();
+    u64 flags = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE | (pte & PAGE_NX);
     if (pte & PAGE_WRITABLE) flags |= PAGE_WRITABLE;
     void* page = pmm_alloc_page();
     if (!page) return -1;
@@ -595,7 +595,7 @@ static int paging_zram_reclaim_process_locked(u64* pml4_ptr, u64 max_pages) {
                     zram_free_slot(slot);
                     continue;
                 }
-                u64 flags = (pte & PAGE_WRITABLE) | PAGE_USER | PAGE_ZRAM;
+                u64 flags = (pte & PAGE_WRITABLE) | (pte & PAGE_NX) | PAGE_USER | PAGE_ZRAM;
                 pt[pti] = (slot << 12) | flags;
                 u64 va = (pdpti << 30) | (pdi << 21) | (pti << 12);
                 __asm__ volatile("invlpg (%0)"::"r"(va):"memory");
