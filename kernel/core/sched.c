@@ -1096,7 +1096,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
     memcpy(child->fpu_context, parent->fpu_context, FPU_STATE_SIZE);
     child->fs_base = parent->fs_base;
     child->uid = parent->uid; child->gid = parent->gid;
-    child->euid = parent->euid; child->egid = parent->egid;
+    child->euid = parent->euid; child->egid = parent->egid; strncpy(child->exe_path, parent->exe_path, 255); child->exe_path[255] = 0;
     child->suid = parent->suid; child->sgid = parent->sgid;
     child->no_new_privs = parent->no_new_privs;
     child->rlim_nofile_cur = parent->rlim_nofile_cur;
@@ -1113,7 +1113,7 @@ int sched_clone(u64 user_rip, u64 user_rsp) {
 
     child->fs_base = parent->fs_base;
     child->uid = parent->uid; child->gid = parent->gid;
-    child->euid = parent->euid; child->egid = parent->egid;
+    child->euid = parent->euid; child->egid = parent->egid; strncpy(child->exe_path, parent->exe_path, 255); child->exe_path[255] = 0;
     child->suid = parent->suid; child->sgid = parent->sgid;
     child->no_new_privs = parent->no_new_privs;
     child->rlim_nofile_cur = parent->rlim_nofile_cur;
@@ -1572,7 +1572,7 @@ int sched_fork(void *frame_ptr) {
     memcpy(child->fpu_context, parent->fpu_context, FPU_STATE_SIZE);
     child->fs_base = parent->fs_base;
     child->uid = parent->uid; child->gid = parent->gid;
-    child->euid = parent->euid; child->egid = parent->egid;
+    child->euid = parent->euid; child->egid = parent->egid; strncpy(child->exe_path, parent->exe_path, 255); child->exe_path[255] = 0;
     child->suid = parent->suid; child->sgid = parent->sgid;
     child->no_new_privs = parent->no_new_privs;
     child->rlim_nofile_cur = parent->rlim_nofile_cur;
@@ -1753,7 +1753,7 @@ int sched_create_thread(u64 flags, u64 child_stack, u64 parent_tidptr, u64 child
 
     child->fs_base = parent->fs_base;
     child->uid = parent->uid; child->gid = parent->gid;
-    child->euid = parent->euid; child->egid = parent->egid;
+    child->euid = parent->euid; child->egid = parent->egid; strncpy(child->exe_path, parent->exe_path, 255); child->exe_path[255] = 0;
     child->suid = parent->suid; child->sgid = parent->sgid;
     child->no_new_privs = parent->no_new_privs;
     child->rlim_nofile_cur = parent->rlim_nofile_cur;

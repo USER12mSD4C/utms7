@@ -105,6 +105,9 @@ typedef struct process {
     u32 no_new_privs;
     u64 rlim_nofile_cur;
     u32 suid; u32 sgid;
+    /* Full exec path for /proc/<pid>/exe (CPython getpath needs a
+     * real resolvable path). C-side only, like the creds above. */
+    char exe_path[256];
 } process_t;
 
 struct interrupt_frame {

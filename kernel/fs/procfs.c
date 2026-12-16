@@ -876,7 +876,7 @@ static int procfs_readlink(vfs_node_t* node, char* buf, u32 size) {
                 extern const char* fs_get_current_dir(void);
                 if (ptype == 106) name = (procs[i] == sched_current()) ? fs_get_current_dir() : "/";
                 else if (ptype == 107) name = procs[i]->chroot_path[0] ? procs[i]->chroot_path : "/";
-                else name = procs[i]->name[0] ? procs[i]->name : "/init";
+                else name = procs[i]->exe_path[0] ? procs[i]->exe_path : (procs[i]->name[0] ? procs[i]->name : "/init");
                 int n = 0;
                 if (name[0] != '/') { if (n < (int)size-1) buf[n++]='/'; }
                 for (int j=0; name[j] && n < (int)size-1; j++) buf[n++]=name[j];

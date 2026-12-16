@@ -1969,6 +1969,9 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     memcpy((void*)auxv_base, auxv, (u64)ai*8);
 
     p->cr3 = (u64)new_pml4;
+    if (path_buf[0] == '/') { strncpy(p->exe_path, path_buf, 255); }
+    else { const char* cd = fs_get_current_dir(); snprintf(p->exe_path, sizeof(p->exe_path), "%s/%s", cd, path_buf); }
+    p->exe_path[255] = 0;
     vma_clear_cr3(old_cr3);
     sched_cr3_hold((u64)new_pml4);
     sched_vfork_done(old_cr3);
