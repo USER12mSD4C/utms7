@@ -1728,6 +1728,7 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
         }
     }
 
+    char exe_resolved[256]; exe_resolved[0] = 0;
     if (vfs_read_entire(resolved_path, &elf_data, &elf_size) != 0) {
         extern int get_module_data(const char* name, u8** buf, u32* size);
         const char* mod_name = strrchr(resolved_path, '/');
@@ -1739,6 +1740,10 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
             kfree(argv_buf);
             return -2;
         }
+        snprintf(exe_resolved, sizeof(exe_resolved), "/bin/%s", mod_name);
+    } else {
+        strncpy(exe_resolved, resolved_path, sizeof(exe_resolved) - 1);
+        exe_resolved[sizeof(exe_resolved) - 1] = 0;
     }
     {
         const char* bname = strrchr(resolved_path, '/'); bname = bname ? bname + 1 : resolved_path;
@@ -1971,7 +1976,8 @@ static long sys_exec(trap_frame_t* frame, long path, long argv_ptr, long envp_pt
     p->cr3 = (u64)new_pml4;
     {
         char joined[512];
-        if (path_buf[0] == '/') { strncpy(joined, path_buf, sizeof(joined) - 1); joined[sizeof(joined) - 1] = 0; }
+        if (exe_resolved[0]) { strncpy(joined, exe_resolved, sizeof(joined) - 1); joined[sizeof(joined) - 1] = 0; }
+        else if (path_buf[0] == '/') { strncpy(joined, path_buf, sizeof(joined) - 1); joined[sizeof(joined) - 1] = 0; }
         else { const char* cd = fs_get_current_dir(); snprintf(joined, sizeof(joined), "%s/%s", cd, path_buf); }
         /* canonicalize: collapse "//", "/./", "/x/../" */
         char norm[512]; int ni = 0;
