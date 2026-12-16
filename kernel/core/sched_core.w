@@ -308,6 +308,50 @@ fn ws_find_pid(u64* S, u32 pid, u32 zombie_only) -> u32 {
     return(WS_NONE);
 }
 
+// waitpid selector matching (shared by the two finders below):
+// pid > 0: that child; pid == 0: children in caller's pgid;
+// pid < -1: children in pgid -pid; pid == -1: any child of caller.
+fn ws_wait_sel_pgid(u64* S, i64 pid) -> u32 {
+    u32 cur = (u32)ws_hdr_get(S, WS_H_CURRENT);
+    if (pid < -1) { return((u32)(0 - pid)); }
+    return((u32)ws_get(S, cur, WS_PGID));
+}
+
+// Find a zombie child of the current process matching a waitpid selector.
+// Only the caller's own children (PPID == caller's pid) are eligible,
+// as on Linux; the old exact-pid global search made waitpid(-1) --
+// the any-child wait every init/supervisor uses -- never reap.
+fn ws_find_child_zombie(u64* S, i64 pid) -> u32 {
+    u32 cur = (u32)ws_hdr_get(S, WS_H_CURRENT);
+    u32 my_pid = (u32)ws_get(S, cur, WS_PID);
+    u32 want_pgid = ws_wait_sel_pgid(S, pid);
+    for (u32 i = 0; i < WS_SLOTS; i++) {
+        if ((u32)ws_get(S, i, WS_STATE) != WS_PROC_ZOMBIE) { continue; }
+        if ((u32)ws_get(S, i, WS_PPID) != my_pid) { continue; }
+        if (pid > 0 && (u32)ws_get(S, i, WS_PID) != (u32)pid) { continue; }
+        if (pid <= 0 && pid != -1 && (u32)ws_get(S, i, WS_PGID) != want_pgid) { continue; }
+        return(i);
+    }
+    return(WS_NONE);
+}
+
+// Does any process matching the selector exist as a child of the caller
+// (alive or zombie)?  Lets the C shim distinguish ECHILD (no such child,
+// return -1 immediately) from WNOHANG-no-exit-yet/blocking-wait (0/wait).
+fn ws_has_child(u64* S, i64 pid) -> u32 {
+    u32 cur = (u32)ws_hdr_get(S, WS_H_CURRENT);
+    u32 my_pid = (u32)ws_get(S, cur, WS_PID);
+    u32 want_pgid = ws_wait_sel_pgid(S, pid);
+    for (u32 i = 0; i < WS_SLOTS; i++) {
+        if ((u32)ws_get(S, i, WS_STATE) == WS_PROC_UNUSED) { continue; }
+        if ((u32)ws_get(S, i, WS_PPID) != my_pid) { continue; }
+        if (pid > 0 && (u32)ws_get(S, i, WS_PID) != (u32)pid) { continue; }
+        if (pid <= 0 && pid != -1 && (u32)ws_get(S, i, WS_PGID) != want_pgid) { continue; }
+        return(1);
+    }
+    return(0);
+}
+
 fn ws_exit(u64* S, u32 slot, u32 code) -> u64 {
     ws_put(S, slot, WS_STATE, WS_PROC_ZOMBIE);
     ws_put(S, slot, WS_EXIT_CODE, code);

@@ -872,10 +872,17 @@ int sched_waitpid(int pid, int *status, int options) {
     while (1) {
         __asm__ volatile ("cli");
         sync_all_to();
-        u32 slot = ws_find_pid(sched_state, (u32)pid, 1);
+        /* Selector semantics + own-children only, decided in Wand
+         * (ws_find_child_zombie/ws_has_child).  pid is a signed waitpid
+         * selector here: >0 exact child, 0 caller's pgid, <-1 pgid -pid,
+         * -1 any child.  Returns the ACTUAL reaped pid (the old code
+         * returned the argument, so waitpid(-1) reaped nothing and
+         * reported pid -1 even when it did). */
+        u32 slot = ws_find_child_zombie(sched_state, (i64)pid);
         if (slot != WS_NONE_C) {
             u64 kstack = 0;
             u64 cr3 = 0;
+            int child_pid = (int)sf(slot, WS_PID_C);
             if (status) *status = (int)sf(slot, WS_EXIT_CODE_C);
             ws_reap(sched_state, slot, &kstack, &cr3);
             sync_from(slot);
@@ -883,9 +890,11 @@ int sched_waitpid(int pid, int *status, int options) {
 
             if (kstack) sched_kstack_free(kstack);
             sched_cr3_drop(cr3);
-            return (int)pid;
+            return child_pid;
         }
+        u32 has = ws_has_child(sched_state, (i64)pid);
         __asm__ volatile ("sti");
+        if (!has) return -10; /* ECHILD: no matching child exists */
         if (options & 1) return 0; /* WNOHANG */
         sched_yield();
     }

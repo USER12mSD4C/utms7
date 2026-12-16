@@ -76,6 +76,8 @@ u32 ws_tick(u64* s, u32 slice);
 u32 ws_prepare_switch(u64* s, u32 now, u64* keys, u32* slots,
                       u64* tmp_keys, u32* tmp_slots);
 u32 ws_find_pid(u64* s, u32 pid, u32 zombie_only);
+u32 ws_find_child_zombie(u64* s, i64 pid);
+u32 ws_has_child(u64* s, i64 pid);
 u64 ws_exit(u64* s, u32 slot, u32 code);
 u64 ws_reap(u64* s, u32 slot, u64* kstack, u64* cr3);
 u32 ws_kill(u64* s, u32 pid);
