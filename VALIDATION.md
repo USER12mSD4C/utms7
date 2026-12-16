@@ -21,7 +21,7 @@ format change for >100 TB).
 | Mesa / GLES2 | ✗ no GEM execbuffer | ✗ | llvmpipe/softpipe via dumb buffers untested |
 | AMD (RX570/Vega/APU) modeset | probe-only | ✗ | DCE11 swap config-gated, unvalidated |
 | NVIDIA (5070/1080 Ti) | identify-only | ✗ | never touches MMIO on unsupported |
-| UFS journal + quotas | ✓ probes PASS | n/a (no hw rootfs yet) | crash-remount tested in QEMU |
+| UFS journal + quotas + umount-commit | ✓ probes + interactive umount/remount cycle PASS v1.7.30 | n/a (no hw rootfs yet) | P0 root cause was umount applets ignoring argv (unmounted "/"), fixed v1.7.30 |
 | ext4 RW | partial+ (mount rc=0 via mount(2) + init mounts; probe logs land fsck-clean) | ✗ | dedicated write->sync->host-readback verdict probe in flight |
 | Threads/futex/epoll/eventfd/DRM-events/PRIME | ✓ combined PASS v1.7.30 (THR 80000, INO, DRMEV prime roundtrip) | n/a | — |
 | inotify | ✓ minimal | n/a | — |
