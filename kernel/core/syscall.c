@@ -1554,42 +1554,151 @@ static long sys_munmap(trap_frame_t* frame, long addr, long size, long a3, long 
 }
 
 #define MREMAP_MAYMOVE 1
+#define MREMAP_FIXED 2
+
+/* Raw PTE of a user VA in an arbitrary address space (0 if not present).
+ * Tables are reached phys-as-VA, so the walk runs under kernel CR3. */
+static u64 mremap_pte_of(u64* pml4, u64 va) {
+    u64 pe = 0;
+    if (!pml4) return 0;
+    u64 kold = kcr3_enter();
+    if (pml4[(va >> 39) & 0x1FF] & 1) {
+        u64* q = (u64*)(pml4[(va >> 39) & 0x1FF] & ~0xFFFULL);
+        if (q[(va >> 30) & 0x1FF] & 1) {
+            u64 rv = q[(va >> 30) & 0x1FF] & ~0xFFFULL;
+            u64* r = (u64*)rv;
+            if (r[(va >> 21) & 0x1FF] & 1) {
+                u64 pdv = r[(va >> 21) & 0x1FF];
+                if (pdv & 0x80) pe = pdv; /* 2 MiB huge page: flags live in the PD entry */
+                else {
+                    u64* t = (u64*)(pdv & ~0xFFFULL);
+                    if (t[(va >> 12) & 0x1FF] & 1) pe = t[(va >> 12) & 0x1FF];
+                }
+            }
+        }
+    }
+    kcr3_exit(kold);
+    return pe;
+}
+
 static long sys_mremap(trap_frame_t* frame, long old_addr, long old_size, long new_size, long flags, long new_addr, long a6) {
-    (void)frame; (void)new_addr; (void)a6;
+    (void)frame; (void)a6;
     process_t* p = sched_current();
     if (!p) return -22;
     if (old_size <= 0 || new_size <= 0) return -22;
-    u64 ov = (u64)old_addr & ~0xFFFULL;
+    if ((u64)old_addr & 0xFFFULL) return -22; /* EINVAL: old_address must be page-aligned */
+    if (flags & ~(long)(MREMAP_MAYMOVE | MREMAP_FIXED)) return -22;
+    if ((flags & MREMAP_FIXED) && !(flags & MREMAP_MAYMOVE)) return -22;
+    u64 ov = (u64)old_addr;
+    if (ov < USER_ADDR_MIN) return -22;
     u64 opg = ((u64)old_size + 4095) / 4096;
     u64 npg = ((u64)new_size + 4095) / 4096;
-    if (ov < 0x40000000ULL) return -22;
-    if (npg <= opg) {
-        if (npg < opg) paging_free_user_range((u64*)p->cr3, ov + npg*4096, opg - npg);
+    u64* pml4 = (u64*)p->cr3;
+
+    if (npg < opg) { /* shrink in place */
+        paging_free_user_range(pml4, ov + npg * 4096, opg - npg);
+        vma_remove_range((u64)p->cr3, ov + npg * 4096, ov + opg * 4096);
         return (long)ov;
     }
-    if (!(flags & MREMAP_MAYMOVE)) return -12;
-    u64 nv = p->heap_end;
-    if (nv < 0x40000000ULL) nv = 0x40000000ULL;
-    u64 old_cr3; __asm__ volatile("mov %%cr3,%0":"=r"(old_cr3));
-    int switched = (old_cr3 != (u64)p->cr3);
-    if (switched) __asm__ volatile("mov %0, %%cr3" : : "r"(p->cr3) : "memory");
-    for (u64 i = 0; i < npg; i++) {
-        u64 phys = (u64)pmm_alloc_page();
-        if (!phys) { if (switched) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory"); return -12; }
-        { u64 kold = kcr3_enter(); memset((void*)phys, 0, 4096); kcr3_exit(kold); }
-        if (paging_map_for_process((u64*)p->cr3, phys, nv + i*4096, PAGE_PRESENT|PAGE_USER|PAGE_WRITABLE|PAGE_NX|PAGE_ZRAMABLE) != 0) {
-            pmm_free_page((void*)phys);
-            if (switched) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
-            return -12;
-        }
-        if (i < opg) {
-            /* CR3 already switched to process space */
-            memcpy((void*)(nv + i*4096), (void*)(ov + i*4096), 4096);
+    if (npg == opg) return (long)ov;
+    if (!(flags & MREMAP_MAYMOVE)) return -12; /* ENOMEM: cannot grow in place */
+
+    /* Destination VA.  This MUST come from the mmap allocator space --
+     * the old code mapped the copy at p->heap_end and advanced heap_end
+     * past it, after which sys_brk(0) reported the copied range as heap
+     * and glibc malloc allocated chunks inside it, corrupting live
+     * pointers (deterministic CPython arena crash: DECREF on a malloc
+     * chunk header).  heap_end/mmap_end bookkeeping now follows the
+     * same rules as sys_mmap. */
+    u64 nv = 0;
+    if (flags & MREMAP_FIXED) {
+        nv = (u64)new_addr & ~0xFFFULL;
+        if (nv < USER_ADDR_MIN || nv + npg * 4096 > 0x0000800000000000ULL) return -22;
+        if (nv < ov + opg * 4096 && ov < nv + npg * 4096) return -22; /* overlap: unsupported */
+        paging_free_user_range(pml4, nv, npg); /* Linux unmaps the destination first */
+        vma_remove_range((u64)p->cr3, nv, nv + npg * 4096);
+    } else {
+        nv = p->mmap_end;
+        for (;;) {
+            u64 je = 0;
+            if (nv + npg * 4096 > 0x0000800000000000ULL) return -12;
+            if (vma_range_conflict((u64)p->cr3, nv, nv + npg * 4096, &je)) { nv = je; continue; }
+            if (paging_range_free(pml4, nv, npg)) break;
+            nv += 0x1000;
         }
     }
-    if (switched) __asm__ volatile("mov %0, %%cr3" : : "r"(old_cr3) : "memory");
-    paging_free_user_range((u64*)p->cr3, ov, opg);
-    p->heap_end = nv + npg*4096;
+
+    /* Protections for the new pages: preserve the old first page's flags
+     * when present; else fall back to the demand VMA prot; else RW/NX.
+     * (The old code forced NX on every grown page.) */
+    u64 fl = PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NX | PAGE_ZRAMABLE;
+    u32 prot = 3; /* PROT_READ|PROT_WRITE */
+    u64 opte = mremap_pte_of(pml4, ov);
+    if (opte & 1) {
+        fl = PAGE_PRESENT | PAGE_ZRAMABLE;
+        prot = 1;
+        if (opte & PAGE_WRITABLE) { fl |= PAGE_WRITABLE; prot |= 2; }
+        if (opte & PAGE_USER) fl |= PAGE_USER;
+        if (opte & PAGE_NX) fl |= PAGE_NX; else prot |= 4;
+    } else {
+        mmap_vma_t* ovma = vma_lookup((u64)p->cr3, ov);
+        if (ovma) {
+            fl = PAGE_PRESENT | PAGE_USER | PAGE_ZRAMABLE;
+            prot = ovma->prot;
+            if (prot & 2) fl |= PAGE_WRITABLE;
+            if (!(prot & 4)) fl |= PAGE_NX;
+        }
+    }
+
+    u8* kbuf = kmalloc(4096);
+    if (!kbuf) return -12;
+    for (u64 i = 0; i < npg; i++) {
+        u64 phys = (u64)pmm_alloc_page();
+        if (!phys || paging_map_for_process(pml4, phys, nv + i * 4096, fl) != 0) {
+            if (phys) pmm_free_page((void*)phys);
+            paging_free_user_range(pml4, nv, npg);
+            kfree(kbuf);
+            return -12;
+        }
+    }
+    memset(kbuf, 0, 4096);
+    for (u64 i = 0; i < npg; i++) {
+        if (copy_to_user((void*)(nv + i * 4096), kbuf, 4096) != 0) {
+            paging_free_user_range(pml4, nv, npg);
+            kfree(kbuf);
+            return -14;
+        }
+    }
+    /* Copy old contents, demand-loading each source page first (zram
+     * slot, then demand VMA).  The old code memcpy'ed directly, which
+     * faults on evicted/demand pages in syscall context. */
+    u64 total = (u64)old_size < (u64)new_size ? (u64)old_size : (u64)new_size;
+    for (u64 done = 0; done < total; ) {
+        u64 pg = ov + done;
+        if (paging_virt_to_phys_for(pml4, pg) == 0) {
+            if (paging_zram_fault(pml4, pg) != 0 && mmap_demand_fault(pml4, pg, 0) != 0) {
+                paging_free_user_range(pml4, nv, npg);
+                kfree(kbuf);
+                return -14;
+            }
+        }
+        u64 chunk = 4096 - (done & 0xFFFULL);
+        if (chunk > total - done) chunk = total - done;
+        if (copy_from_user(kbuf, (void*)pg, chunk) != 0 ||
+            copy_to_user((void*)(nv + done), kbuf, chunk) != 0) {
+            paging_free_user_range(pml4, nv, npg);
+            kfree(kbuf);
+            return -14;
+        }
+        done += chunk;
+    }
+    kfree(kbuf);
+
+    paging_free_user_range(pml4, ov, opg);
+    vma_remove_range((u64)p->cr3, ov, ov + opg * 4096);
+    vma_remove_range((u64)p->cr3, nv, nv + npg * 4096);
+    vma_add((u64)p->cr3, nv, nv + npg * 4096, prot);
+    if (!(flags & MREMAP_FIXED) && nv + npg * 4096 > p->mmap_end) p->mmap_end = nv + npg * 4096;
     return (long)nv;
 }
 
