@@ -88,6 +88,8 @@ static u64 elf_load_at_locked(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr,
     if (min_vaddr == 0xFFFFFFFFFFFFFFFFULL) min_vaddr = 0;
     u64 base = (hdr->type == ET_EXEC) ? 0 : (load_bias - (min_vaddr & ~0xFFFULL));
     u64 max_vaddr = 0;
+    u64 span_lo = 0xFFFFFFFFFFFFFFFFULL;
+    u64 span_hi = 0;
 
     for (int i = 0; i < hdr->phnum; i++) {
         elf64_phdr_t *ph = (elf64_phdr_t*)(data + hdr->phoff + i * hdr->phentsize);
@@ -109,57 +111,98 @@ static u64 elf_load_at_locked(u8 *data, u32 size, u64* pml4, u64* out_max_vaddr,
             out_tls->align = ph->align ? ph->align : 1;
             continue;
         }
-        if (ph->type != PT_LOAD) continue;
-        if (ph->memsz == 0) continue;
-
+        if (ph->type != PT_LOAD || !ph->memsz) continue;
         u64 vaddr = ph->vaddr + base;
-        u64 memsz = ph->memsz;
-        u64 filesz = ph->filesz;
-
         if (vaddr < 0x10000) {
             print("[elf] vaddr too low\n");
             return 0;
         }
+        u64 lo = vaddr & ~0xFFFULL;
+        u64 hi = (vaddr + ph->memsz + 4095) & ~0xFFFULL;
+        if (lo < span_lo) span_lo = lo;
+        if (hi > span_hi) span_hi = hi;
+        if (vaddr + ph->memsz > max_vaddr) max_vaddr = vaddr + ph->memsz;
+    }
+    if (span_hi <= span_lo) return hdr->entry + base;
+    u64 span_pages = (span_hi - span_lo) / 4096;
+    if (!span_pages || span_pages > (64ULL << 20)) { print("[elf] segment span invalid\n"); return 0; }
+    u64* seg_frames = kmalloc(span_pages * sizeof(u64));
+    if (!seg_frames) { print("[elf] frame table alloc fail\n"); return 0; }
+    for (u64 i = 0; i < span_pages; i++) seg_frames[i] = 0;
 
-        u64 end_vaddr = vaddr + memsz;
-        if (end_vaddr > max_vaddr) {
-            max_vaddr = end_vaddr;
-        }
-
+    /* Map the UNION of all PT_LOAD pages exactly once.  Do not probe the
+     * destination address space for "existing" pages: a fresh AS inherits
+     * deep-copied kernel identity entries, so low/high VAs can resolve to
+     * kernel frames before this loader has installed anything.  Straddle
+     * pages shared by two segments get one private frame, merged flags
+     * (writable if any covering segment is PF_W; executable if any is
+     * PF_X), and are zeroed once before any segment bytes are copied. */
+    for (int i = 0; i < hdr->phnum; i++) {
+        elf64_phdr_t *ph = (elf64_phdr_t*)(data + hdr->phoff + i * hdr->phentsize);
+        if (ph->type != PT_LOAD || !ph->memsz) continue;
+        u64 vaddr = ph->vaddr + base;
         u64 start_page = vaddr & ~0xFFFULL;
-        u64 end_page = (vaddr + memsz + 4095) & ~0xFFFULL;
-        u64 num_pages = (end_page - start_page) / 4096;
-
-        for (u64 j = 0; j < num_pages; j++) {
-            u64 virt = start_page + j * 4096;
-            u64 phys = (u64)pmm_alloc_page();
-            if (!phys) { print("[elf] pmm alloc fail\n"); return 0; }
-            paging_map(phys, phys, PAGE_PRESENT | PAGE_WRITABLE);
-            memset((void*)phys, 0, 4096);
-
-            u64 seg_start = vaddr;
-            u64 seg_end = vaddr + filesz;
-            u64 pg_start = virt;
-            u64 pg_end = virt + 4096;
-            if (pg_start < seg_start) pg_start = seg_start;
-            if (pg_end > seg_end) pg_end = seg_end;
-            if (pg_start < pg_end) {
-                u64 copy_size = pg_end - pg_start;
-                u64 file_off = ph->offset + (pg_start - vaddr);
-                u64 dest_off = pg_start - virt;
-                memcpy((void*)(phys + dest_off), data + file_off, copy_size);
+        u64 end_page = (vaddr + ph->memsz + 4095) & ~0xFFFULL;
+        for (u64 virt = start_page; virt < end_page; virt += 4096) {
+            u64 idx = (virt - span_lo) / 4096;
+            u64 phys = seg_frames[idx];
+            int fresh = 0;
+            if (!phys) {
+                phys = (u64)pmm_alloc_page();
+                if (!phys) { print("[elf] pmm alloc fail\n"); kfree(seg_frames); return 0; }
+                fresh = 1;
+                paging_map(phys, phys, PAGE_PRESENT | PAGE_WRITABLE);
+                memset((void*)phys, 0, 4096);
+                seg_frames[idx] = phys;
             }
-
+            u64 want_w = (ph->flags & PF_W) ? 1 : 0;
+            u64 want_x = (ph->flags & PF_X) ? 1 : 0;
+            for (int k = 0; k < hdr->phnum; k++) {
+                elf64_phdr_t* q = (elf64_phdr_t*)(data + hdr->phoff + k * hdr->phentsize);
+                if (q->type != PT_LOAD || !q->memsz) continue;
+                u64 qs = q->vaddr + base;
+                u64 qe = qs + q->memsz;
+                if (virt < qe && virt + 4096 > qs) {
+                    if (q->flags & PF_W) want_w = 1;
+                    if (q->flags & PF_X) want_x = 1;
+                }
+            }
             u64 flags = PAGE_PRESENT | PAGE_USER;
-            if (ph->flags & PF_W) flags |= PAGE_WRITABLE;
-            if (!(ph->flags & PF_X)) flags |= PAGE_NX;
+            if (want_w) flags |= PAGE_WRITABLE;
+            if (!want_x) flags |= PAGE_NX;
             if (paging_map_for_process(pml4, phys, virt, flags) != 0) {
-                pmm_free_page((void*)phys);
+                if (fresh) pmm_free_page((void*)phys);
                 print("[elf] map fail\n");
+                kfree(seg_frames);
                 return 0;
             }
         }
     }
+
+    /* Copy each segment's file bytes into the already-mapped private
+     * frames.  Bytes outside every segment's filesz (including BSS and
+     * tails of straddle pages) remain zero from the single memset. */
+    for (int i = 0; i < hdr->phnum; i++) {
+        elf64_phdr_t *ph = (elf64_phdr_t*)(data + hdr->phoff + i * hdr->phentsize);
+        if (ph->type != PT_LOAD || !ph->filesz) continue;
+        u64 vaddr = ph->vaddr + base;
+        u64 file_lo = vaddr;
+        u64 file_hi = vaddr + ph->filesz;
+        u64 start_page = vaddr & ~0xFFFULL;
+        u64 end_page = (file_hi + 4095) & ~0xFFFULL;
+        for (u64 virt = start_page; virt < end_page; virt += 4096) {
+            u64 idx = (virt - span_lo) / 4096;
+            u64 phys = seg_frames[idx];
+            if (!phys) continue;
+            u64 c_lo = virt > file_lo ? virt : file_lo;
+            u64 c_hi = virt + 4096 < file_hi ? virt + 4096 : file_hi;
+            if (c_lo >= c_hi) continue;
+            u64 file_off = ph->offset + (c_lo - vaddr);
+            u64 copy_size = c_hi - c_lo;
+            if (file_off + copy_size <= size) memcpy((void*)(phys + (c_lo - virt)), data + file_off, copy_size);
+        }
+    }
+    kfree(seg_frames);
 
     if (out_max_vaddr) *out_max_vaddr = (max_vaddr + 4095) & ~4095ULL;
     return hdr->entry + base;

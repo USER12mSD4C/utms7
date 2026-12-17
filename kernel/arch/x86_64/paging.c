@@ -226,6 +226,27 @@ int paging_map(u64 phys_addr, u64 virt_addr, u64 flags) {
     return r;
 }
 
+/* If this AS's PT for (pml4_idx,pdpt_idx,pd_idx) is the kernel identity
+ *map's PT (shared via the deep-copied low PD), copy it to a private page
+ * first. Returns 0 ok, -1 on allocation failure. Caller holds kcr3. */
+static int pt_privatize_if_shared(u64* pml4_ptr, u64 pml4_idx, u64 pdpt_idx, u64* pd, u64 pd_idx) {
+    if (pml4_ptr == (u64*)PML4_ADDR) return 0;
+    u64 k_e = ((u64*)PML4_ADDR)[pml4_idx];
+    if (!(k_e & PAGE_PRESENT)) return 0;
+    u64* k_pdpt = (u64*)(k_e & ~0xFFFULL);
+    u64 k_pd_e = k_pdpt[pdpt_idx];
+    if (!(k_pd_e & PAGE_PRESENT) || (k_pd_e & PAGE_HUGE)) return 0;
+    u64* k_pd = (u64*)(k_pd_e & ~0xFFFULL);
+    u64 k_pt_e = k_pd[pd_idx];
+    u64 cur_pt = pd[pd_idx] & ~0xFFFULL;
+    if (!(k_pt_e & PAGE_PRESENT) || (k_pt_e & PAGE_HUGE) || (k_pt_e & ~0xFFFULL) != cur_pt) return 0;
+    u64* npt = (u64*)pmm_alloc_page();
+    if (!npt) return -1;
+    memcpy(npt, (void*)cur_pt, 4096);
+    pd[pd_idx] = (u64)npt | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+    return 0;
+}
+
 static int paging_map_for_process_locked(u64* pml4_ptr, u64 phys, u64 virt, u64 flags) {
     if (!g_nxe_enabled) flags &= ~PAGE_NX;
     u64 pml4_idx = (virt >> 39) & 0x1FF;
@@ -274,6 +295,9 @@ static int paging_map_for_process_locked(u64* pml4_ptr, u64 phys, u64 virt, u64 
         memset(new_pt, 0, 4096);
         pd[pd_idx] = (u64)new_pt | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
     }
+    /* Privatize a page table shared with the kernel identity map before
+     * writing a user PTE into it (see pt_privatize_if_shared). */
+    if ((flags & PAGE_USER) && pt_privatize_if_shared(pml4_ptr, pml4_idx, pdpt_idx, pd, pd_idx) != 0) return -1;
     if (flags & PAGE_USER) {
         pml4_ptr[pml4_idx] |= PAGE_USER;
         pdpt[pdpt_idx] |= PAGE_USER;
@@ -698,6 +722,9 @@ static int paging_unmap_for_process_locked(u64* pml4_ptr, u64 virt_addr) {
     if (pd[pd_idx] & PAGE_HUGE) {
         pd[pd_idx] = 0;
     } else {
+        /* Never clear/release a PTE in a PT shared with the kernel
+         * identity map: privatize first (see pt_privatize_if_shared). */
+        if (pt_privatize_if_shared(pml4_ptr, pml4_idx, pdpt_idx, pd, pd_idx) != 0) return -1;
         u64* pt = (u64*)(pd[pd_idx] & ~0xFFFULL);
         paging_release_pte(pt[pt_idx]);
         pt[pt_idx] = 0;

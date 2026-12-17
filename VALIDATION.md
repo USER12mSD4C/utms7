@@ -30,6 +30,7 @@ format change for >100 TB).
 | Suspend/resume | ✗ | ✗ | 2.0 gate |
 | Network daily use | basic | ✗ | unvalidated |
 | python3 (real binary) | ✓ script + sqlite3 in-memory create/insert/select ([(42,)]), clean exit 0 (QEMU guest, host python3.14 staged) | ✗ hw | late-init crash root-caused: sys_mremap mapped copies at heap_end -> glibc allocated inside them; rewritten + probe-verified |
+| PAM (real libpam + pam_unix.so) | ✓ pam_authenticate rc=0 correct pw / rc=7 wrong pw, acct_mgmt rc=0 (QEMU guest, host pam_unix + /sbin/unix_chkpwd helper staged) | ✗ hw | found+fixed en route: cred_target_ok root inversion (root setuid always EPERM), close_range rejected CLOSE_RANGE_UNSHARE, TCGETS succeeded on pipes (isatty(0)=1 broke unix_chkpwd guard), /dev/dri/card0 typed FILE (DRM ioctls ENOTTY), static-binary VA overlay aliasing kernel BSS under user CR3 (i915_present/gem wrapped in kcr3) |
 | Realtek RTW89 WiFi (PCIe) | ✗ todo | ✗ | not implemented; driver target added 2026-12-15 (RTW89 = Realtek WiFi 6/6E/7 PCIe family) |
 | RAM usage | kernel span ~3.3 MiB | ✓ <4 MiB class | modules/rootfs extra by design |
 | Long soak stability | ✓ interactive shell (prompt/uname/ls/echo cycles) | pending retest on 1.7.30 dual | '{KKK' spew root-caused+fixed v1.7.30 (recursive fault via VGA write + zram/copy_from_user demand-load + PMM kcr3 memsets); comrun7 m4-35 clean on 1.7.30 |

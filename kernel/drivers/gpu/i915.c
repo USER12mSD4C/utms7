@@ -133,6 +133,12 @@ typedef struct {
 #define MAX_GEM_OBJECTS 64
 static i915_gem_obj_t gem_objects[MAX_GEM_OBJECTS];
 static i915_softc_t sc;
+
+/* sc/gem_objects live in BSS VA >= 0x400000, which a static ET_EXEC
+ * binary overlays in its AS; kernel entry points below must read them
+ * under kernel CR3, never the caller's user CR3. */
+extern u64 kcr3_enter(void);
+extern void kcr3_exit(u64 old);
 static u64 next_handle = 1;
 
 static inline u32 i915_read32(u32 reg) {
@@ -218,7 +224,7 @@ static u32 i915_gtt_bind(u64 phys, u64 size, u32 gtt_offset) {
     return gtt_offset;
 }
 
-u64 i915_gem_create(u32 size) {
+static u64 i915_gem_create_impl(u32 size) {
     size = (size + 4095) & ~4095;
     int slot = -1;
     for (int i = 0; i < MAX_GEM_OBJECTS; i++) {
@@ -254,7 +260,14 @@ u64 i915_gem_create(u32 size) {
     return gem_objects[slot].handle;
 }
 
-void i915_gem_destroy(u64 handle) {
+u64 i915_gem_create(u32 size) {
+    u64 old = kcr3_enter();
+    u64 r = i915_gem_create_impl(size);
+    kcr3_exit(old);
+    return r;
+}
+
+static void i915_gem_destroy_impl(u64 handle) {
     for (int i = 0; i < MAX_GEM_OBJECTS; i++) {
         if (gem_objects[i].used && gem_objects[i].handle == handle) {
             if (gem_objects[i].phys_addr < sc.stolen_base ||
@@ -267,19 +280,36 @@ void i915_gem_destroy(u64 handle) {
     }
 }
 
+void i915_gem_destroy(u64 handle) {
+    u64 old = kcr3_enter();
+    i915_gem_destroy_impl(handle);
+    kcr3_exit(old);
+}
+
 void* i915_gem_map(u64 handle) {
+    u64 old = kcr3_enter();
+    void* r = NULL;
     for (int i = 0; i < MAX_GEM_OBJECTS; i++) {
         if (gem_objects[i].used && gem_objects[i].handle == handle) {
-            return gem_objects[i].virt_addr;
+            r = gem_objects[i].virt_addr;
+            break;
         }
     }
-    return NULL;
+    kcr3_exit(old);
+    return r;
 }
 
 int i915_present(void) {
-    /* "present" means programming-capable/initialized. Stage 0/1 never programs. */
-    return sc.initialized;
+    /* "present" means programming-capable/initialized. Stage 0/1 never programs.
+     * Require the detected-device record too: initialized alone must never
+     * route GEM allocation to the stolen/GTT path on a non-i915 machine.
+     * Read sc under kernel CR3 (BSS-overlay hazard, see kcr3_enter decl). */
+    u64 old = kcr3_enter();
+    int r = (sc.initialized && sc.detected && sc.pci) ? 1 : 0;
+    kcr3_exit(old);
+    return r;
 }
+
 
 static u64 i915_bar_size_readonly(u32 bar_raw) {
     /* Read-only plausibility only: do not probe BAR size via PCI config writes.
@@ -906,7 +936,7 @@ const char* i915_modeset_fail_reason(void) {
     return (sc.modeset_rc == 0 && sc.initialized) ? "ok" : "unknown";
 }
 
-int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
+static int i915_modeset_impl(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
                  u32 bpp, u32 pitch) {
     (void)mode; (void)bpp;
     if (!sc.detected || !sc.mmio_mapped) return -1;
@@ -945,12 +975,26 @@ int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
     return 0;
 }
 
+int i915_modeset(u64 fb_phys, u64 fb_size, const drm_display_mode_t* mode,
+                 u32 bpp, u32 pitch) {
+    /* sc/GTT accesses must not alias a static binary's VA overlay. */
+    u64 old = kcr3_enter();
+    int r = i915_modeset_impl(fb_phys, fb_size, mode, bpp, pitch);
+    kcr3_exit(old);
+    return r;
+}
+
 u64 i915_gem_phys(u64 handle) {
+    u64 old = kcr3_enter();
+    u64 r = 0;
     for (int i = 0; i < MAX_GEM_OBJECTS; i++) {
-        if (gem_objects[i].used && gem_objects[i].handle == handle)
-            return gem_objects[i].phys_addr;
+        if (gem_objects[i].used && gem_objects[i].handle == handle) {
+            r = gem_objects[i].phys_addr;
+            break;
+        }
     }
-    return 0;
+    kcr3_exit(old);
+    return r;
 }
 
 int i915_get_diag(char *out, int max) {

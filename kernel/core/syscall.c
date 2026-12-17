@@ -2952,6 +2952,17 @@ static long sys_gettime(trap_frame_t* frame, long clk, long tp, long a3, long a4
     return (long)get_ticks();
 }
 
+/* A vnode is a terminal iff it is a devfs console/tty node. Termios
+ * ioctls must fail ENOTTY on pipes/files/sockets (isatty() depends on
+ * TCGETS failing; unix_chkpwd and many tools probe exactly this). */
+static int vnode_is_tty(vfs_node_t* vn){
+    if(!vn || !vn->fs || !vn->fs->name || !vn->name) return 0;
+    if(strcmp(vn->fs->name,"devfs")!=0) return 0;
+    if(strcmp(vn->name,"console")==0) return 1;
+    if(strncmp(vn->name,"tty",3)==0) return 1;
+    return 0;
+}
+
 static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long a4, long a5, long a6) {
     (void)frame; (void)a4; (void)a5; (void)a6;
     process_t *p = sched_current();
@@ -3014,6 +3025,20 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
     }
 
     if (fd == 0 || fd == 1 || fd == 2) {
+        /* Stdio fds may have been redirected (userland dup2): only treat
+         * them as the console when the fd really is a tty/file, never for
+         * pipes/sockets (isatty(pipe) must be false). */
+        {
+            int ft = p->fds[fd].type;
+            if (ft==6 || ft==7 || ft==FD_TYPE_UNIX || ft==FD_TYPE_TCP) {
+                if (request == 0x541B) { /* FIONREAD */
+                    int n = 0;
+                    if (ft==6) { int pi=(int)(unsigned long)p->fds[fd].data.vnode-1; if(pi>=0&&pi<MAX_PIPES) n = (int)((kpipes[pi].w + PIPE_BUF_SZ - kpipes[pi].r) % PIPE_BUF_SZ); }
+                    if(copy_to_user((void*)arg,&n,4)!=0) return -14; return 0;
+                }
+                return -25; /* ENOTTY */
+            }
+        }
         if (request == TCGETS) {
             if (!is_user_pointer((void*)arg)) return -1;
             if (copy_to_user((void*)arg, &global_termios, sizeof(global_termios)) != 0) return -1;
@@ -3095,35 +3120,36 @@ static long sys_ioctl(trap_frame_t* frame, long fd, long request, long arg, long
             return ret;
         }
         /* terminal ioctls on devfs tty/console nodes */
-        if (request == TCGETS || request == 0x802C542A) {
+        int istty = vnode_is_tty(vn);
+        if (istty && (request == TCGETS || request == 0x802C542A)) {
             if (!is_user_pointer((void*)arg)) return -14;
             if (request == TCGETS) { if (copy_to_user((void*)arg,&global_termios,sizeof(global_termios))!=0) return -14; return 0; }
             u8 t2[44]; memset(t2,0,44); u32 *u=(u32*)t2; u[0]=global_termios.c_iflag; u[1]=global_termios.c_oflag; u[2]=global_termios.c_cflag; u[3]=global_termios.c_lflag; t2[16]=0; memcpy(t2+17,global_termios.c_cc,19); u[9]=15; u[10]=15;
             if (copy_to_user((void*)arg,t2,44)!=0) return -14; return 0;
         }
-        if (request == TCSETS || request == TCSETSW || request == TCSETSF || request == 0x402C542B || request == 0x402C542C || request == 0x402C542D) {
+        if (istty && (request == TCSETS || request == TCSETSW || request == TCSETSF || request == 0x402C542B || request == 0x402C542C || request == 0x402C542D)) {
             if (!is_user_pointer((void*)arg)) return -14;
             if (request == TCSETS || request == TCSETSW || request == TCSETSF) { if(copy_from_user(&global_termios,(void*)arg,sizeof(global_termios))!=0) return -14; return 0; }
             u8 t2[44]; if(copy_from_user(t2,(void*)arg,44)!=0) return -14; u32 *u=(u32*)t2; global_termios.c_iflag=u[0]; global_termios.c_oflag=u[1]; global_termios.c_cflag=u[2]; global_termios.c_lflag=u[3]; memcpy(global_termios.c_cc,t2+17,19); return 0;
         }
-        if (request == TIOCGWINSZ) {
+        if (istty && request == TIOCGWINSZ) {
             if (!is_user_pointer((void*)arg)) return -14;
             struct winsize ws; ws.ws_row=drm_dev.text_rows; ws.ws_col=drm_dev.text_cols; ws.ws_xpixel=drm_dev.primary_fb.width; ws.ws_ypixel=drm_dev.primary_fb.height;
             if (copy_to_user((void*)arg,&ws,sizeof(ws))!=0) return -14; return 0;
         }
-        if (request == 0x540F) { /* TIOCGPGRP */
+        if (istty && request == 0x540F) { /* TIOCGPGRP */
             extern u32 sched_get_terminal_pgid(void);
             int pg = (int)sched_get_terminal_pgid();
             if (pg == 0) { process_t* cur = sched_current(); pg = cur ? (int)cur->pgid : 1; if (pg == 0) pg = 1; }
             if (copy_to_user((void*)arg,&pg,4)!=0) return -14; return 0; }
-        if (request == 0x5410) { /* TIOCSPGRP */
+        if (istty && request == 0x5410) { /* TIOCSPGRP */
             int pg = 0;
             if (!arg || !is_user_pointer((void*)arg) || copy_from_user(&pg, (void*)arg, 4) != 0) return -14;
             { extern void sched_set_terminal_pgid(u32); sched_set_terminal_pgid((u32)pg); }
             return 0;
         }
         if (request == 0x541B) { int n=keyboard_data_ready()?1:0; if(copy_to_user((void*)arg,&n,4)!=0) return -14; return 0; }
-        if (request == 0x5401 || request == 0x5413 || request == 0x5414) return 0; /* TCGETS/tty ioctls - ignore unknown tty */
+        if (istty && (request == 0x5401 || request == 0x5413 || request == 0x5414)) return 0; /* TCGETS/tty ioctls - ignore unknown tty */
         if (vn->fs && vn->fs->ioctl) return vfs_ioctl(vn, request, arg);
         return -25; /* ENOTTY */
     }
@@ -3748,10 +3774,18 @@ static int resolve_dirfd_path(long dirfd, const char* path, char* out, u32 outsz
 static long sys_close_range(trap_frame_t* f,long first,long last,long flags,long a4,long a5,long a6){
     (void)f;(void)a4;(void)a5;(void)a6;
     process_t* p=sched_current(); if(!p) return -1;
-    if (flags != 0) return -22;
-    if (first<0) return -22; if (last<first) return -22;
-    if (last>=MAX_FDS) last=MAX_FDS-1;
-    for(long fd=first; fd<=last; fd++) if(p->fds[fd].used) sys_close(f,fd,0,0,0,0,0);
+    /* Linux: flags may carry CLOSE_RANGE_UNSHARE(2)|CLOSE_RANGE_CLOEXEC(4);
+     * first/last are unsigned (callers pass ~0U for last). UNSHARE is a
+     * no-op here: fd tables are already per-process. */
+    if (flags & ~(long)6) return -22;
+    u32 uf=(u32)first, ul=(u32)last;
+    if (ul<uf) return -22;
+    u32 hi = ul >= (u32)MAX_FDS ? (u32)MAX_FDS-1 : ul;
+    if (flags & 4) {
+        for(u32 fd=uf; fd<=hi; fd++) if(p->fds[fd].used) p->fds[fd].flags |= O_CLOEXEC;
+        return 0;
+    }
+    for(u32 fd=uf; fd<=hi; fd++) if(p->fds[fd].used) sys_close(f,(long)fd,0,0,0,0,0);
     return 0;
 }
 static long sys_waitid(trap_frame_t* f,long which,long pid,long infop,long options,long rusage,long a6){
@@ -4501,11 +4535,12 @@ static long sys_getresgid(trap_frame_t* f,long p1,long p2,long p3,long a4,long a
 }
 /* Linux-style credential transition rules (single-privilege kernel:
  * root (euid 0) may set anything; others may only cycle among their
- * real/effective/saved ids). Returns 0 ok, -1 EPERM. */
+ * real/effective/saved ids). Callers map !ok to -EPERM. */
 static int cred_target_ok(process_t* p, int v, int is_uid, int which) {
-    /* which: 0=real 1=eff 2=saved. -1 (unchanged) always ok. */
-    if (v < 0) return 0;
-    if (p->euid == 0) return 0;
+    /* which: 0=real 1=eff 2=saved. -1 (unchanged) always ok.
+     * Returns 1 when the target is permitted, 0 otherwise. */
+    if (v < 0) return 1;
+    if (p->euid == 0) return 1;
     u32 real = is_uid ? p->uid : p->gid;
     u32 eff = is_uid ? p->euid : p->egid;
     u32 saved = is_uid ? p->suid : p->sgid;

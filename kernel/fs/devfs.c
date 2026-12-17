@@ -686,5 +686,8 @@ static vfs_fs_ops_t devfs_netdev_ops = {
     .format = NULL
 };
 
-int devfs_is_drm_node(const vfs_node_t* node){ return node && node == devfs_drm_card; }
-int devfs_is_fb0_node(const vfs_node_t* node){ return node && node == devfs_fb0_node; }
+/* Match by fs ops, not only registered-node pointer: a re-mounted devfs
+ * tree (or renderD128) must type as DRM too, otherwise DRM ioctls on
+ * /dev/dri/card0 fall into the file branch and return ENOTTY. */
+int devfs_is_drm_node(const vfs_node_t* node){ return node && (node == devfs_drm_card || (node->fs && node->fs->name && strcmp(node->fs->name, "devfs_drm") == 0)); }
+int devfs_is_fb0_node(const vfs_node_t* node){ return node && (node == devfs_fb0_node || (node->fs && node->fs->name && strcmp(node->fs->name, "devfs_fb0") == 0)); }

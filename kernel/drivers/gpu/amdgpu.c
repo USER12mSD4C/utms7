@@ -120,8 +120,22 @@ static const char *amdgpu_asic_name(u32 kind) {
     return "unknown";
 }
 
-int amdgpu_present(void) { return g_adev.attached != 0; }
-const amdgpu_device_t *amdgpu_get_device(void) { return g_adev.attached ? &g_adev : NULL; }
+/* g_adev BSS sits in the VA range a static ET_EXEC binary overlays in
+ * its AS; read it under kernel CR3 (see i915.c kcr3 note). */
+extern u64 kcr3_enter(void);
+extern void kcr3_exit(u64 old);
+int amdgpu_present(void) {
+    u64 old = kcr3_enter();
+    int r = g_adev.attached != 0;
+    kcr3_exit(old);
+    return r;
+}
+const amdgpu_device_t *amdgpu_get_device(void) {
+    u64 old = kcr3_enter();
+    const amdgpu_device_t *r = g_adev.attached ? &g_adev : NULL;
+    kcr3_exit(old);
+    return r;
+}
 
 static int amdgpu_experimental_enabled(void) {
 #ifdef CONFIG_AMDGPU_HW_BRINGUP
