@@ -3335,24 +3335,33 @@ static long sys_mprotect(trap_frame_t* frame, long addr, long len, long prot,
     if (!p || !p->cr3) return -1;
     u64* pml4 = (u64*)p->cr3;
     int any_demand = 0;
+    /* Tables are reached phys-as-VA: the walk must run under the kernel
+     * CR3 (kcr3_enter), like mremap_pte_of. Unwrapped, entries whose
+     * table frames sit above the user <1 GiB VA design fault (t282:
+     * gbmprobe mprotect over a PD frame at phys 0x4253b020). */
+    extern u64 kcr3_enter(void);
+    extern void kcr3_exit(u64);
+    u64 kold = kcr3_enter();
+    long result = 0;
     for (u64 va = start; va < end; va += 4096) {
         u64 pml4_idx=(va>>39)&0x1FF, pdpt_idx=(va>>30)&0x1FF, pd_idx=(va>>21)&0x1FF, pt_idx=(va>>12)&0x1FF;
-        if (!(pml4[pml4_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } return -12; }
+        if (!(pml4[pml4_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } result = -12; break; }
         u64* pdpt=(u64*)(pml4[pml4_idx]&~0xFFFULL);
-        if (!(pdpt[pdpt_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } return -12; }
+        if (!(pdpt[pdpt_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } result = -12; break; }
         u64* pd=(u64*)(pdpt[pdpt_idx]&~0xFFFULL);
-        if (!(pd[pd_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } return -12; }
-        if (pd[pd_idx] & PAGE_HUGE) return -22;
+        if (!(pd[pd_idx] & PAGE_PRESENT)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } result = -12; break; }
+        if (pd[pd_idx] & PAGE_HUGE) { result = -22; break; }
         u64* pt=(u64*)(pd[pd_idx]&~0xFFFULL);
         u64 pte = pt[pt_idx];
-        if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } return -12; }
+        if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER)) { if (vma_lookup((u64)p->cr3, va)) { any_demand = 1; continue; } result = -12; break; }
         extern int g_nxe_enabled;
         u64 flags = pte & ~PAGE_NX;
         if (prot & 2) flags |= PAGE_WRITABLE; else flags &= ~PAGE_WRITABLE;
         if (g_nxe_enabled && !(prot & 4)) flags |= PAGE_NX; /* no PROT_EXEC => NX */
         pt[pt_idx] = flags;
-        __asm__ volatile("invlpg (%0)"::"r"(va):"memory");
     }
+    kcr3_exit(kold);
+    if (result != 0) return result;
     if (any_demand) vma_set_prot((u64)p->cr3, start, end, (u32)prot);
     return 0;
 }

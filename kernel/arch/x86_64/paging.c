@@ -482,6 +482,8 @@ static u64* copy_address_space_locked(u64* src_pml4) {
  * pick the largest victim; the walk is read-only and allocates nothing. */
 u64 paging_count_user_pages(u64* pml4_ptr) {
     if (!pml4_ptr || pml4_ptr == (u64*)PML4_ADDR) return 0;
+    /* Phys-as-VA walk: same kcr3 rule as the other public walks. */
+    u64 old = kcr3_enter();
     u64 count = 0;
     for (int i = 0; i < 256; i++) {
         if (!(pml4_ptr[i] & PAGE_PRESENT)) continue;
@@ -503,6 +505,7 @@ u64 paging_count_user_pages(u64* pml4_ptr) {
             }
         }
     }
+    kcr3_exit(old);
     return count;
 }
 
@@ -735,6 +738,11 @@ static int paging_unmap_for_process_locked(u64* pml4_ptr, u64 virt_addr) {
 
 int paging_range_free(u64* pml4, u64 virt, u64 pages) {
     if (!pml4) return 0;
+    /* Phys-as-VA walk: must run under kernel CR3 like every sibling
+     * wrapper above. Unwrapped it faults when a table frame sits above
+     * the user <1 GiB VA design (t283: Mesa mmap via sys_mmap). */
+    u64 old = kcr3_enter();
+    int result = 1;
     for (u64 i = 0; i < pages; i++) {
         u64 v = virt + i * 4096;
         u64 pml4_idx = (v >> 39) & 0x1FF;
@@ -745,11 +753,12 @@ int paging_range_free(u64* pml4, u64 virt, u64 pages) {
         u64* pd = (u64*)(pdpt[pdpt_idx] & ~0xFFFULL);
         u64 pd_idx = (v >> 21) & 0x1FF;
         if (!(pd[pd_idx] & PAGE_PRESENT)) continue;
-        if (pd[pd_idx] & PAGE_HUGE) return 0;
+        if (pd[pd_idx] & PAGE_HUGE) { result = 0; break; }
         u64* pt = (u64*)(pd[pd_idx] & ~0xFFFULL);
-        if (pt[(v >> 12) & 0x1FF] & PAGE_PRESENT) return 0;
+        if (pt[(v >> 12) & 0x1FF] & PAGE_PRESENT) { result = 0; break; }
     }
-    return 1;
+    kcr3_exit(old);
+    return result;
 }
 
 void paging_unmap_range(u64* pml4, u64 virt, u64 pages) {

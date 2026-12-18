@@ -328,6 +328,9 @@ void perror(const char *s) {
 DIR *opendir(const char *name) {
     int fd = open(name, O_RDONLY, 0);
     if (fd < 0) return NULL;
+    /* Linux opendir fails ENOTDIR on regular files; without this check
+     * callers probing with opendir (cp.c) misreport files as dirs. */
+    { struct stat st; if (fstat(fd, &st) != 0 || (st.st_mode & 0170000) != 0040000) { close(fd); return NULL; } }
     DIR *d = (DIR*)malloc(sizeof(DIR));
     if (!d) {
         close(fd);

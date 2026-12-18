@@ -17,12 +17,12 @@ format change for >100 TB).
 | AHCI internal SATA disk | ✓ | ✓ TOSHIBA MQ01ABD050 identified (photo) | unconditional COMRESET + retries + diagnostics (1.7.14+) |
 | USB mass-storage stick | ✗ never tested | ✗ no xHCI on T420 (EHCI only, no driver) | Xorg tree now also ships as ESP tar module (1.7.20) bypassing USB storage |
 | Xorg + dwm session | ✓ | pending (tar unpack triggers; completion unconfirmed) | /xorg via stick mount OR ESP tar module (1.7.20) |
-| Wayland (wlcomp/wyoWM path) | ✓ client/compositor | ✗ | GLES2/Mesa absent — see below |
-| Mesa / GLES2 | ✗ no GEM execbuffer | ✗ | llvmpipe/softpipe via dumb buffers untested |
+| Wayland (wlcomp/wyoWM path) | ✓ client/compositor | ✗ | GLES2/Mesa now renders in guest (below); wlcomp-over-GBM next |
+| Mesa / GLES2 | ✓ EGL surfaceless + EGL/GBM llvmpipe render+swap+readpixels PASS (t286, v1.7.32) | ✗ | host Mesa 26.1.8 closure staged by SONAME (`~/experiment/utms7-harness/mkmesa.sh`); GBM bo_map EINVAL is host-identical Mesa behavior; found+fixed en route: sys_mprotect + paging_range_free + paging_count_user_pages raw phys-as-VA walks faulted above the user <1 GiB VA design — now under kcr3_enter like all sibling walks (Xorg autostart fault also cured) |
 | AMD (RX570/Vega/APU) modeset | probe-only | ✗ | DCE11 swap config-gated, unvalidated |
 | NVIDIA (5070/1080 Ti) | identify-only | ✗ | never touches MMIO on unsupported |
 | UFS journal + quotas + umount-commit | ✓ probes + interactive umount/remount cycle PASS v1.7.30 | n/a (no hw rootfs yet) | P0 root cause was umount applets ignoring argv (unmounted "/"), fixed v1.7.30 |
-| ext4 RW | partial (mount/write/readback verified; abrupt-death leaves 1-block bitmap tear, no journal replay in ext4.w) | ✗ | deprioritized per comrun7 user 2026-12-15; UFS is the contract |
+| ext4 RW | partial+ (2.3 MiB file create/write/readback-clean, fsck clean; abrupt-death leaves 1-block bitmap tear, no journal replay in ext4.w) | ✗ | deprioritized per comrun7 user 2026-12-15; UFS is the contract. v1.7.32: depth-1 extent-tree growth in ext4.w (writes previously died at 4 non-contiguous extents, ~1.09 MB into a new file) + guest cp fixed (libc opendir ENOTDIR check) |
 | Threads/futex/epoll/eventfd/DRM-events/PRIME | ✓ combined PASS v1.7.30 (THR 80000, INO, DRMEV prime roundtrip) | n/a | — |
 | inotify | ✓ minimal | n/a | — |
 | Credentials/DAC/kill perms | ✓ | shell-level ✓ user | — |
@@ -34,3 +34,5 @@ format change for >100 TB).
 | Realtek RTW89 WiFi (PCIe) | ✗ todo | ✗ | not implemented; driver target added 2026-12-15 (RTW89 = Realtek WiFi 6/6E/7 PCIe family) |
 | RAM usage | kernel span ~3.3 MiB | ✓ <4 MiB class | modules/rootfs extra by design |
 | Long soak stability | ✓ interactive shell (prompt/uname/ls/echo cycles) | pending retest on 1.7.30 dual | '{KKK' spew root-caused+fixed v1.7.30 (recursive fault via VGA write + zram/copy_from_user demand-load + PMM kcr3 memsets); comrun7 m4-35 clean on 1.7.30 |
+
+Open anomaly (v1.7.32, t286 only): one `[kfree bad magic ptr=0x34306220 owner_ra≈gem_backing_alloc_domain]` printed at the shell prompt after the GBM probe exited; kfree safely rejected it and the guest was unaffected. Not reproduced in t282–t285 boots; root cause TBD (suspect a stale token/ptr freed on GEM teardown).

@@ -540,24 +540,26 @@ fn free_block(u64 blk) -> i32 {
     return(bitmap_update(g, bit, 0));
 }
 
-// Add a data block to the inode's inline extent array (depth 0 only).
-fn extent_append(u64 in_ptr, u32 iblock, u64 pblock) -> i32 {
-    u64 hdr = in_ptr + (u64)IN_BLOCK;
-    if (rd_u16(hdr, 0) != (u16)EXT4_EXT_MAGIC) { return(-EIO); }
-    u16 entries = rd_u16(hdr, 2);
-    u16 max = rd_u16(hdr, 4);
-    u16 depth = rd_u16(hdr, 6);
-    if (depth != 0) { return(-EIO); }
+// Merge-or-add one extent in a depth-0 extent array at `arr` (an inode
+// root at IN_BLOCK, or a leaf block staged in a scratch buffer). The
+// caller owns persisting `arr` (write_inode for the root, write_block
+// for a leaf). Returns 0 added/merged, -1 array full, -EIO bad magic.
+// Appends assume sequential iblock order (file_write EOF growth), as
+// the original depth-0-only implementation did.
+fn extent_add_entry(u64 arr, u32 iblock, u64 pblock) -> i32 {
+    if (rd_u16(arr, 0) != (u16)EXT4_EXT_MAGIC) { return(-EIO); }
+    u16 entries = rd_u16(arr, 2);
+    u16 max = rd_u16(arr, 4);
     if (entries == 0) {
-        u64 e0 = hdr + 12;
+        u64 e0 = arr + 12;
         mem_store_u32(e0, iblock);
         mem_store_u16(e0 + 4, 1);
         mem_store_u16(e0 + 6, (u16)(pblock >> 32));
         mem_store_u32(e0 + 8, (u32)pblock);
-        mem_store_u16(hdr + 2, 1);
+        mem_store_u16(arr + 2, 1);
         return(0);
     }
-    u64 last = hdr + 12 + (u64)(entries - 1) * 12;
+    u64 last = arr + 12 + (u64)(entries - 1) * 12;
     u32 lb = rd_u32(last, 0);
     u16 len = rd_u16(last, 4);
     u32 rlen = (u32)len & 0x7FFF;
@@ -566,12 +568,79 @@ fn extent_append(u64 in_ptr, u32 iblock, u64 pblock) -> i32 {
         mem_store_u16(last + 4, (u16)(rlen + 1));
         return(0);
     }
-    if (entries >= max) { return(-EIO); }
-    u64 e = hdr + 12 + (u64)entries * 12;
+    if (entries >= max) { return(-1); }
+    u64 e = arr + 12 + (u64)entries * 12;
     mem_store_u32(e, iblock);
     mem_store_u16(e + 4, 1);
     mem_store_u16(e + 6, (u16)(pblock >> 32));
     mem_store_u32(e + 8, (u32)pblock);
+    mem_store_u16(arr + 2, entries + 1);
+    return(0);
+}
+
+// Add a data block at the file's append point, growing the extent
+// tree when the inode root fills: depth 0 -> 1 moves the inline
+// extents into a fresh leaf block and rewrites the root as a single
+// index entry; at depth 1 appends go to the rightmost leaf, with a
+// new leaf (and root index entry) when it fills. extent_map already
+// walks depth >= 1. Root-index-full (depth 2) still returns -EIO.
+fn extent_append(u64 in_ptr, u32 iblock, u64 pblock) -> i32 {
+    u64 hdr = in_ptr + (u64)IN_BLOCK;
+    if (rd_u16(hdr, 0) != (u16)EXT4_EXT_MAGIC) { return(-EIO); }
+    u16 entries = rd_u16(hdr, 2);
+    u16 max = rd_u16(hdr, 4);
+    u16 depth = rd_u16(hdr, 6);
+    if (depth == 0) {
+        i32 r = extent_add_entry(hdr, iblock, pblock);
+        if (r == 0) { return(0); }
+        if (r != -1) { return(-EIO); }
+        // Root full: grow to depth 1. Stage the leaf in dirbuf
+        // (alloc_block clobbers gdbuf/bbuf only; ibuf root intact).
+        u64 leaf = alloc_block();
+        if (leaf == 0) { return(-EIO); }
+        u16 lmax = (u16)(((u64)ext4:bsz - 12) / 12);
+        memset((u64)dirbuf, 0, (u64)ext4:bsz);
+        mem_store_u16((u64)dirbuf + 0, (u16)EXT4_EXT_MAGIC);
+        mem_store_u16((u64)dirbuf + 2, entries);
+        mem_store_u16((u64)dirbuf + 4, lmax);
+        mem_store_u16((u64)dirbuf + 6, 0);
+        memcpy((u64)dirbuf + 12, hdr + 12, (u64)entries * 12);
+        if (write_block(leaf, (u64)dirbuf) != 0) { free_block(leaf); return(-EIO); }
+        u32 first_block = rd_u32(hdr + 12, 0);
+        memset(hdr + 12, 0, (u64)max * 12);
+        mem_store_u32(hdr + 12, first_block);
+        mem_store_u32(hdr + 12 + 4, (u32)leaf);
+        mem_store_u16(hdr + 12 + 8, (u16)(leaf >> 32));
+        mem_store_u16(hdr + 2, 1);
+        mem_store_u16(hdr + 6, 1);
+        entries = 1;
+        depth = 1;
+    }
+    if (depth != 1) { return(-EIO); }
+    // Append into the rightmost leaf (block staged in mbuf).
+    u64 idx = hdr + 12 + (u64)(entries - 1) * 12;
+    u64 leaf_blk = (u64)rd_u32(idx, 4) | (((u64)rd_u16(idx, 8)) << 32);
+    if (read_block(leaf_blk, (u64)mbuf) != 0) { return(-EIO); }
+    i32 r = extent_add_entry((u64)mbuf, iblock, pblock);
+    if (r == 0) {
+        if (write_block(leaf_blk, (u64)mbuf) != 0) { return(-EIO); }
+        return(0);
+    }
+    if (r != -1) { return(-EIO); }
+    // Leaf full: allocate a new rightmost leaf + root index entry.
+    if (entries >= max) { return(-EIO); }
+    u64 nleaf = alloc_block();
+    if (nleaf == 0) { return(-EIO); }
+    memset((u64)dirbuf, 0, (u64)ext4:bsz);
+    mem_store_u16((u64)dirbuf + 0, (u16)EXT4_EXT_MAGIC);
+    mem_store_u16((u64)dirbuf + 4, (u16)(((u64)ext4:bsz - 12) / 12));
+    mem_store_u16((u64)dirbuf + 6, 0);
+    if (extent_add_entry((u64)dirbuf, iblock, pblock) != 0) { free_block(nleaf); return(-EIO); }
+    if (write_block(nleaf, (u64)dirbuf) != 0) { free_block(nleaf); return(-EIO); }
+    u64 ne = hdr + 12 + (u64)entries * 12;
+    mem_store_u32(ne, iblock);
+    mem_store_u32(ne + 4, (u32)nleaf);
+    mem_store_u16(ne + 8, (u16)(nleaf >> 32));
     mem_store_u16(hdr + 2, entries + 1);
     return(0);
 }
