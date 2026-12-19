@@ -17,6 +17,8 @@ extern fn ahci_write(u64 port, u32 lba, u32 count, u64 buf) -> i32;
 extern fn ahci_init() -> i32;
 extern fn usb_storage_read(u32 idx, u32 lba, u32 count, u64 buf) -> i32;
 extern fn usb_storage_write(u32 idx, u32 lba, u32 count, u64 buf) -> i32;
+extern fn ehci_storage_read(u32 idx, u32 lba, u32 count, u64 buf) -> i32;
+extern fn ehci_storage_write(u32 idx, u32 lba, u32 count, u64 buf) -> i32;
 extern fn print(u64 s) -> u64;
 extern fn print_char(u64 c) -> u64;
 extern fn printnum(u32 n) -> u64;
@@ -75,6 +77,22 @@ export fn usb_storage_register_disk(u64 idx, u64 sec, u64 model) -> i32 {
     return(-1);
 }
 
+// EHCI mass-storage backend: dtype 3 (usb_idx selects EHCI device).
+export fn ehci_register_disk(u64 idx, u64 sec, u64 model) -> i32 {
+    for (u64 i = 0; i < DISK_MAX; i++) {
+        if (present(i) == 0) {
+            set_present(i, 1);
+            set_port(i, 0);
+            set_sectors(i, sec);
+            set_dtype(i, 3);
+            set_usb_idx(i, (u32)idx);
+            store_str40(model_ptr(i), model);
+            return((i32)i);
+        }
+    }
+    return(-1);
+}
+
 export fn disk_get_sectors(u8 drive) -> u64 {
     i32 i = (i32)drive - 0x80;
     if (i < 0) { return(0); }
@@ -113,6 +131,7 @@ export fn disk_read(u32 lba, u32 count, u64 buffer) -> i32 {
     u64 cur = disk_get_current();
     if (present(cur) == 0) { return(-1); }
     if (dtype(cur) == 2) { return(usb_storage_read(usb_idx(cur), lba, count, buffer)); }
+    if (dtype(cur) == 3) { return(ehci_storage_read(usb_idx(cur), lba, count, buffer)); }
     return(ahci_read((u64)port(cur), lba, count, buffer));
 }
 
@@ -120,6 +139,7 @@ export fn disk_write(u32 lba, u32 count, u64 buffer) -> i32 {
     u64 cur = disk_get_current();
     if (present(cur) == 0) { return(-1); }
     if (dtype(cur) == 2) { return(usb_storage_write(usb_idx(cur), lba, count, buffer)); }
+    if (dtype(cur) == 3) { return(ehci_storage_write(usb_idx(cur), lba, count, buffer)); }
     return(ahci_write((u64)port(cur), lba, count, buffer));
 }
 

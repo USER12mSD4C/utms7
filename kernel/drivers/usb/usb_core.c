@@ -7,6 +7,9 @@
 #ifdef CONFIG_USB_XHCI
 #include "xhci.h"
 #endif
+#ifdef CONFIG_USB_EHCI
+extern int ehci_init_controller(unsigned char bus, unsigned char slot, unsigned char func, unsigned char progif);
+#endif
 
 #define PCI_CONFIG_ADDR 0xCF8
 #define PCI_CONFIG_DATA 0xCFC
@@ -47,6 +50,12 @@ int usb_init(void) {
                     if (progif == 0x30) {
                         if (xhci_init_controller((u8)bus,(u8)slot,(u8)func,progif) != 0)
                             print("[usb] xHCI init failed\n");
+                    }
+#endif
+#ifdef CONFIG_USB_EHCI
+                    if (progif == 0x20) {
+                        if (ehci_init_controller((u8)bus,(u8)slot,(u8)func,progif) != 0)
+                            print("[usb] EHCI init failed\n");
                     }
 #endif
                 }

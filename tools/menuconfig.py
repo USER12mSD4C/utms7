@@ -26,6 +26,7 @@ OPTIONS = [
     ("Drivers - USB", None, None, None),
     ("CONFIG_USB", "USB core", "tristate", "y"),
     ("CONFIG_USB_XHCI", "xHCI", "tristate", "y"),
+    ("CONFIG_USB_EHCI", "EHCI", "tristate", "y"),
     ("Drivers - Sound", None, None, None),
     ("CONFIG_SOUND", "Sound core", "tristate", "y"),
     ("Drivers - Net", None, None, None),

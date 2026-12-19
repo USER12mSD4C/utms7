@@ -54,6 +54,9 @@
 #define CONFIG_USB_XHCI 1
 #define CONFIG_USB_XHCI_MODULE 0
 #define CONFIG_USB_XHCI_WEXP 0
+#define CONFIG_USB_EHCI 1
+#define CONFIG_USB_EHCI_MODULE 0
+#define CONFIG_USB_EHCI_WEXP 0
 
 /* Drivers - Sound */
 #define CONFIG_SOUND 1
