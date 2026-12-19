@@ -521,8 +521,19 @@ static vfs_node_t* resolve_path_internal(const char* path, int depth) {
                 char tail[1024]; tail[0]='\0';
                 if (saved) { strncpy(tail, p+1, sizeof(tail)-1); tail[sizeof(tail)-1]='\0'; }
                 char merged[1024];
-                if (target[0]=='/') snprintf(merged,sizeof(merged),"%s/%s",target,tail);
-                else snprintf(merged,sizeof(merged),"/%s/%s", target, tail);
+                if (target[0]=='/') {
+                    if (tail[0]) snprintf(merged,sizeof(merged),"%s/%s",target,tail);
+                    else snprintf(merged,sizeof(merged),"%s",target);
+                } else {
+                    /* Relative target resolves against the link's
+                     * parent directory (was root-relative: broke
+                     * ../../ sysfs-style links). */
+                    char pbuf[1024]; pbuf[0]='\0';
+                    if (node->parent) vfs_node_path(node->parent, pbuf, sizeof(pbuf));
+                    const char* pp = (pbuf[0]=='/' && pbuf[1]=='\0') ? "" : pbuf;
+                    if (tail[0]) snprintf(merged,sizeof(merged),"%s/%s/%s",pp,target,tail);
+                    else snprintf(merged,sizeof(merged),"%s/%s",pp,target);
+                }
                 return resolve_path_internal(merged[0]=='/'?merged:target, depth+1);
             }
         }
@@ -569,12 +580,18 @@ static vfs_node_t* resolve_path_internal_nofollow(const char* path, int depth) {
                 char tail[1024]; tail[0]='\0';
                 if (saved) { strncpy(tail, p+1, sizeof(tail)-1); tail[sizeof(tail)-1]='\0'; }
                 char merged[1024];
-                if (target[0]=='/') snprintf(merged,sizeof(merged),"%s/%s",target,tail);
-                else {
-                    /* resolve relative symlink against parent path - rebuild prefix */
-                    char prefix[1024]; prefix[0]='/'; prefix[1]='\0';
-                    /* best effort: restart resolution with merged absolute */
-                    snprintf(merged,sizeof(merged),"/%s/%s", target, tail);
+                if (target[0]=='/') {
+                    if (tail[0]) snprintf(merged,sizeof(merged),"%s/%s",target,tail);
+                    else snprintf(merged,sizeof(merged),"%s",target);
+                } else {
+                    /* Relative target resolves against the link's
+                     * parent directory (was root-relative: broke
+                     * ../../ sysfs-style links). */
+                    char pbuf[1024]; pbuf[0]='\0';
+                    if (node->parent) vfs_node_path(node->parent, pbuf, sizeof(pbuf));
+                    const char* pp = (pbuf[0]=='/' && pbuf[1]=='\0') ? "" : pbuf;
+                    if (tail[0]) snprintf(merged,sizeof(merged),"%s/%s/%s",pp,target,tail);
+                    else snprintf(merged,sizeof(merged),"%s/%s",pp,target);
                 }
                 return resolve_path_internal_nofollow(merged[0]=='/'?merged:target, depth+1);
             }
@@ -1171,6 +1188,61 @@ int vfs_init(void) {
             char cpath[48];
             snprintf(cpath, sizeof(cpath), "/sys/devices/system/cpu/cpu%u", ci);
             vfs_mkdir(cpath, 0755);
+        }
+    }
+    /* Minimal DRM sysfs for libdrm/Mesa enumeration: drmGetDevices2
+     * needs /sys/class/drm/<node>/device/{vendor,device,...} (PCI
+     * bustype) and drmGetNodeTypeFromFd stats
+     * /sys/dev/char/226:<minor>/device/drm. IDs are the QEMU std-VGA
+     * Bochs ids (1234:1111) matching the validation environment;
+     * source from the detected PCI GPU once HW Mesa staging exists. */
+    {
+        vfs_mkdir("/sys/class", 0755);
+        vfs_mkdir("/sys/class/drm", 0755);
+        vfs_mkdir("/sys/devices", 0755);
+        vfs_mkdir("/sys/devices/pci0000:00", 0755);
+        vfs_mkdir("/sys/devices/pci0000:00/0000:00:02.0", 0755);
+        vfs_mkdir("/sys/devices/pci0000:00/0000:00:02.0/drm", 0755);
+        vfs_mkdir("/sys/devices/pci0000:00/0000:00:02.0/drm/card0", 0755);
+        vfs_mkdir("/sys/devices/pci0000:00/0000:00:02.0/drm/renderD128", 0755);
+        vfs_mkdir("/sys/bus", 0755);
+        vfs_mkdir("/sys/bus/pci", 0755);
+        vfs_mkdir("/sys/bus/pci/devices", 0755);
+        /* libdrm also probes /sys/bus/pci/devices/<addr>/drm/<node>
+         * (busid-derived path); host sysfs has this as a symlink. */
+        vfs_symlink("../../../devices/pci0000:00/0000:00:02.0", "/sys/bus/pci/devices/0000:00:02.0");
+        vfs_mkdir("/sys/dev", 0755);
+        vfs_mkdir("/sys/dev/char", 0755);
+        /* libdrm: readlink /sys/dev/char/226:N -> <pci>/drm/<node>
+         * (device dir), stat .../device/drm (node type), readlink
+         * .../device/subsystem must contain "pci" (bustype; lives
+         * in the PCI dir as <pci>/subsystem). */
+        vfs_symlink("../../devices/pci0000:00/0000:00:02.0/drm/card0", "/sys/dev/char/226:0");
+        vfs_symlink("../../devices/pci0000:00/0000:00:02.0/drm/renderD128", "/sys/dev/char/226:128");
+        vfs_symlink("../../../bus/pci", "/sys/devices/pci0000:00/0000:00:02.0/subsystem");
+        vfs_symlink("../../../0000:00:02.0", "/sys/devices/pci0000:00/0000:00:02.0/drm/card0/device");
+        vfs_symlink("../../../0000:00:02.0", "/sys/devices/pci0000:00/0000:00:02.0/drm/renderD128/device");
+        /* libdrm resolves /sys/class/drm/<node> and parses the PCI
+         * address from the basename of <node>/device's readlink
+         * target. Class entries are symlinks into the PCI dir tree
+         * (host sysfs shape); char dirs stay real (node-type stat). */
+        vfs_symlink("../../devices/pci0000:00/0000:00:02.0/drm/card0", "/sys/class/drm/card0");
+        vfs_symlink("../../devices/pci0000:00/0000:00:02.0/drm/renderD128", "/sys/class/drm/renderD128");
+        {
+            vfs_node_t* dir = vfs_resolve_path("/sys/devices/pci0000:00/0000:00:02.0");
+            if (dir) {
+                const char* contents[5] = { "0x1234\n", "0x1111\n", "0x1234\n", "0x1111\n",
+                    "DRIVER=utms7drm\nPCI_CLASS=30000\nPCI_ID=1234:1111\nPCI_SUBSYS_ID=1234:1111\nPCI_SLOT_NAME=0000:00:02.0\nMODALIAS=pci:v00001234d00001111sv00001234sd00001111bc03sc00i00\n" };
+                const char* names[5] = { "vendor", "device", "subsystem_vendor", "subsystem_device", "uevent" };
+                for (int fi = 0; fi < 5; fi++) {
+                    vfs_node_t* fn = vfs_create_node(names[fi], VFS_FILE);
+                    if (!fn) continue;
+                    fn->mode = 0444;
+                    fn->fs = dir->fs;
+                    ramfs_add_child(dir, fn);
+                    if (contents[fi][0]) ramfs_write(fn, contents[fi], strlen(contents[fi]), 0);
+                }
+            }
         }
     }
     return 0;

@@ -47,6 +47,9 @@ const IF_XDG_TOPLEVEL = 16;
 const IF_TOUCH = 17;
 const IF_XDG_POS = 18;
 const IF_XDG_POPUP = 19;
+const IF_DMABUF = 20;
+const IF_PARAMS = 21;
+const IF_FEEDBACK = 22;
 
 i32 sfd = -1;
 i32 cfd = -1;
@@ -86,6 +89,13 @@ u32[16] buf_w;
 u32[16] buf_h;
 u32[16] buf_stride;
 u32 buf_n = 0;
+// dmabuf params table (zwp_linux_dmabuf_params_v1 under construction)
+u32[8] par_id;
+u32[8] par_fd;
+u32[8] par_stride;
+u32[8] par_off;
+u32 par_n = 0;
+
 u32[16] surf_id;
 u32[16] surf_buf;   // attached buffer object id, 0 = none
 i32[16] surf_x;
@@ -267,6 +277,7 @@ fn send_globals(u32 reg) -> u32 {
         else if (g_if[i] == IF_SEAT) { off = put_string(txb, off, "wl_seat"); }
         else if (g_if[i] == IF_OUTPUT) { off = put_string(txb, off, "wl_output"); }
         else if (g_if[i] == IF_XDG_WM) { off = put_string(txb, off, "xdg_wm_base"); }
+        else if (g_if[i] == IF_DMABUF) { off = put_string(txb, off, "zwp_linux_dmabuf_v1"); }
         else { off = put_string(txb, off, "wl_unknown"); }
         off = put_u32(txb, off, g_ver[i]);
         send_event(reg, 0, off);
@@ -374,6 +385,97 @@ fn send_toplevel_configure(u32 top) -> u32 {
     off = put_u32(txb, off, 0);
     off = put_u32(txb, off, 0);
     return(send_event(top, 0, off));
+}
+
+fn send_dmabuf_formats(u32 dmabuf) -> u32 {
+    // zwp_linux_dmabuf_v1.format events: XR24 then AR24 (v3: no done)
+    u32 off = msg_start(txb, dmabuf);
+    off = put_u32(txb, off, 0x34325258);
+    send_event(dmabuf, 0, off);
+    off = msg_start(txb, dmabuf);
+    off = put_u32(txb, off, 0x34325241);
+    send_event(dmabuf, 0, off);
+    return(0);
+}
+
+// Send the current txb in txb[0..len] with one fd attached (SCM_RIGHTS),
+// mirroring the keymap send path. The caller keeps ownership of fd.
+fn send_event_fd(u32 obj, u32 op, u32 len, i32 fd) -> u32 {
+    obj = obj;
+    msg_finish(txb, len, op);
+    st64(iov, 0, (u64)txb);
+    st64(iov, 8, (u64)len);
+    st64(mh, 0, 0);
+    st64(mh, 8, 0);
+    st64(mh, 16, (u64)iov);
+    st64(mh, 24, 1);
+    st64(mh, 32, (u64)ctl);
+    st64(mh, 40, 64);
+    st64(mh, 48, 0);
+    st64(ctl, 0, 20);
+    put_u32(ctl, 8, 1);
+    put_u32(ctl, 12, 1);
+    put_u32(ctl, 16, (u32)fd);
+    i64 r = syscall(46, (u64)cfd, (u64)mh, 0, 0, 0, 0);
+    loghex("feedback sendmsg r=", (u32)r);
+    return(0);
+}
+
+// zwp_linux_dmabuf_feedback_v1 sequence (v4): format_table (2 entries:
+// XR24/AR24 at DRM_FORMAT_MOD_INVALID), main_device + one tranche for
+// our render node (dev_t 226:128, encoded like makedev), then done.
+// Mesa's wayland EGL opens its DRM fd from main_device; without this it
+// cannot create a dri2 screen.
+fn send_dmabuf_feedback(u32 fb) -> u32 {
+    u32 devt_lo = ((226 << 8) | 128) & 0xFFFFFFFF;
+    u8[32] tbl;
+    u32 o = 0;
+    // Table entry (16B): format u32, pad u32, modifier u64.
+    o = put_u32(tbl, o, 0x34325258);        // XR24
+    o = put_u32(tbl, o, 0);
+    o = put_u32(tbl, o, 0xFFFFFFFF);        // modifier lo
+    o = put_u32(tbl, o, 0x00FFFFFF);        // modifier hi (INVALID)
+    o = put_u32(tbl, o, 0x34325241);        // AR24
+    o = put_u32(tbl, o, 0);
+    o = put_u32(tbl, o, 0xFFFFFFFF);
+    o = put_u32(tbl, o, 0x00FFFFFF);
+    i32 mfd = (i32)syscall(319, (u64)"wlcomp-fmt", 0, 0, 0, 0, 0);
+    loghex("feedback memfd=", (u32)mfd);
+    if (mfd >= 0) {
+        write(mfd, tbl, 32);
+        u32 off = msg_start(txb, fb);
+        off = put_u32(txb, off, 32);        // format_table(fd, size)
+        send_event_fd(fb, 1, off, mfd);
+        close(mfd);
+    }
+    // main_device(op2, array dev_t)
+    u32 off = msg_start(txb, fb);
+    off = put_u32(txb, off, 8);
+    off = put_u32(txb, off, devt_lo);
+    off = put_u32(txb, off, 0);
+    send_event(fb, 2, off);
+    // tranche_target_device(op4, array dev_t)
+    off = msg_start(txb, fb);
+    off = put_u32(txb, off, 8);
+    off = put_u32(txb, off, devt_lo);
+    off = put_u32(txb, off, 0);
+    send_event(fb, 4, off);
+    // tranche_flags(op6, scanout|sampling)
+    off = msg_start(txb, fb);
+    off = put_u32(txb, off, 3);
+    send_event(fb, 6, off);
+    // tranche_formats(op5, array u16 indices 0,1)
+    off = msg_start(txb, fb);
+    off = put_u32(txb, off, 4);
+    off = put_u32(txb, off, 1);             // u16 0 | u16 1 << 16
+    send_event(fb, 5, off);
+    // tranche_done(op3), done(op0)
+    off = msg_start(txb, fb);
+    send_event(fb, 3, off);
+    off = msg_start(txb, fb);
+    send_event(fb, 0, off);
+    loghex("feedback sent=", fb);
+    return(0);
 }
 
 fn send_shm_formats(u32 shm) -> u32 {
@@ -501,6 +603,52 @@ fn remove_buf_at(u32 bi) -> u32 {
         s = s + 1;
     }
     return(0);
+}
+
+fn find_par(u32 id) -> u32 {
+    u32 i = 0;
+    while (i < par_n) {
+        if (par_id[i] == id) { return(i + 1); }
+        i = i + 1;
+    }
+    return(0);
+}
+
+// Turn a completed params object into a wl_buffer: mmap the dmabuf fd
+// as a dedicated pool slot (pool_id == buffer id marks it for cleanup
+// on wl_buffer.destroy), so blit_surface works unchanged via
+// pool_base + buf_off. Returns 1 on success.
+fn dmabuf_make_buffer(u32 nid, u32 par1, u32 w, u32 h) -> i32 {
+    if (par1 == 0 || w == 0 || h == 0) { return(0); }
+    u32 pi = par1 - 1;
+    u32 pfd = par_fd[pi];
+    u32 stride = par_stride[pi];
+    if (stride == 0) { stride = w * 4; }
+    if (pfd == 0 || pool_n >= RTN || buf_n >= RTN) { return(0); }
+    u64 size = (u64)stride * (u64)h;
+    // mmap at offset 0; plane offset applied via buf_off in blit.
+    u64 mr = (u64)syscall(9, 0, size + (u64)par_off[pi], 3, 1, (u64)pfd, 0);
+    if (mr == 0 || mr >= 140737488355328) {
+        loghex("dmabuf mmap fail=", (u32)mr);
+        return(0);
+    }
+    add_obj(nid, IF_BUFFER);
+    pool_id[pool_n] = nid;
+    pool_base[pool_n] = mr;
+    pool_fd[pool_n] = pfd;
+    pool_sz[pool_n] = (u32)size;
+    buf_id[buf_n] = nid;
+    buf_pool[buf_n] = pool_n;
+    buf_off[buf_n] = par_off[pi];
+    buf_w[buf_n] = w;
+    buf_h[buf_n] = h;
+    buf_stride[buf_n] = stride;
+    pool_n = pool_n + 1;
+    buf_n = buf_n + 1;
+    loghex("dmabuf buf w=", w);
+    loghex("dmabuf buf h=", h);
+    loghex("dmabuf stride=", stride);
+    return(1);
 }
 
 fn remove_surf_at(u32 si) -> u32 {
@@ -890,7 +1038,8 @@ fn dispatch(u8* m, u32 off, u32 size) -> u32 {
             u32 gi = global_iface(name);
             set_bound_ver(nid, ld32(m, vend));
             add_obj(nid, gi);
-            if (gi == IF_SHM) { send_shm_formats(nid); }
+            if (gi == IF_DMABUF && bound_ver_of(nid) < 4) { send_dmabuf_formats(nid); }
+            else if (gi == IF_SHM) { send_shm_formats(nid); }
             else if (gi == IF_SEAT) { send_seat_caps(nid); }
             else if (gi == IF_OUTPUT) { send_output_info(nid); }
         }
@@ -966,6 +1115,64 @@ fn dispatch(u8* m, u32 off, u32 size) -> u32 {
             del_obj(obj);
         }
         // op 2 resize is ignored: pool keeps its original mapping
+    } else if (ifc == IF_DMABUF) {
+        if (op == 0) { // destroy
+            del_obj(obj);
+        } else if (op == 1) { // create_params(new_id, fd, w, h, format, flags)
+            u32 nid = ld32(m, off + 8);
+            add_obj(nid, IF_PARAMS);
+            loghex("dmabuf create_params fd=", last_fd);
+            loghex("dmabuf params w=", ld32(m, off + 12));
+            if (par_n < 8) {
+                par_id[par_n] = nid;
+                par_fd[par_n] = last_fd;
+                par_stride[par_n] = 0;
+                par_off[par_n] = 0;
+                par_n = par_n + 1;
+            }
+        } else if (op == 2) { // get_default_feedback(new_id)
+            u32 nid = ld32(m, off + 8);
+            add_obj(nid, IF_FEEDBACK);
+            loghex("dmabuf get_default_feedback=", nid);
+            send_dmabuf_feedback(nid);
+        } else if (op == 3) { // get_surface_feedback(new_id, surface)
+            u32 nid = ld32(m, off + 8);
+            add_obj(nid, IF_FEEDBACK);
+            loghex("dmabuf get_surface_feedback=", nid);
+            send_dmabuf_feedback(nid);
+        }
+    } else if (ifc == IF_FEEDBACK) {
+        if (op == 0) { del_obj(obj); } // destroy
+    } else if (ifc == IF_PARAMS) {
+        if (op == 0) { // destroy
+            del_obj(obj);
+        } else if (op == 1) { // add(fd, plane, offset, stride, mod_hi, mod_lo)
+            u32 par1 = find_par(obj);
+            loghex("dmabuf add plane=", ld32(m, off + 8));
+            loghex("dmabuf add stride=", ld32(m, off + 16));
+            if (par1 != 0) {
+                if (last_fd != 0) { par_fd[par1 - 1] = last_fd; }
+                par_off[par1 - 1] = ld32(m, off + 12);
+                par_stride[par1 - 1] = ld32(m, off + 16);
+            }
+        } else if (op == 2) { // create(new_id, w,h,fmt,flags)
+            u32 nid = ld32(m, off + 8);
+            u32 par1 = find_par(obj);
+            i32 ok = dmabuf_make_buffer(nid, par1, ld32(m, off + 12), ld32(m, off + 16));
+            loghex("dmabuf create ok=", (u32)ok);
+            // params.created (op 0) on success
+            if (ok != 0) {
+                u32 eoff = msg_start(txb, obj);
+                send_event(obj, 0, eoff);
+            }
+            if (ok == 0) { add_obj(nid, IF_BUFFER); }
+        } else if (op == 3) { // create_immed(new_id, w,h,fmt,flags)
+            u32 nid = ld32(m, off + 8);
+            u32 par1 = find_par(obj);
+            i32 ok = dmabuf_make_buffer(nid, par1, ld32(m, off + 12), ld32(m, off + 16));
+            loghex("dmabuf create_immed ok=", (u32)ok);
+            if (ok == 0) { add_obj(nid, IF_BUFFER); }
+        }
     } else if (ifc == IF_SURFACE) {
         if (op == 0) { // destroy
             serve_frames(obj, 0);
@@ -1003,7 +1210,12 @@ fn dispatch(u8* m, u32 off, u32 size) -> u32 {
     } else if (ifc == IF_BUFFER) {
         if (op == 0) { // destroy: free the slot so the table cannot fill up
             u32 bi1 = find_buf(obj);
-            if (bi1 != 0) { remove_buf_at(bi1 - 1); }
+            if (bi1 != 0) {
+                // dmabuf buffers own a dedicated pool slot (pool_id == buf id)
+                u32 pi = buf_pool[bi1 - 1];
+                remove_buf_at(bi1 - 1);
+                if (pi < pool_n && pool_id[pi] == obj) { remove_pool_at(pi); }
+            }
             del_obj(obj);
         }
     } else if (ifc == IF_SEAT) {
@@ -1230,6 +1442,7 @@ export fn main(i32 argc, u64 argv) -> i32 {
     add_global(3, IF_SEAT, 7);
     add_global(4, IF_OUTPUT, 3);
     add_global(5, IF_XDG_WM, 2);
+    add_global(6, IF_DMABUF, 4);
     add_obj(1, IF_DISPLAY);
 
     syscall(UNLINK, (u64)"/tmp/wayland-0", 0, 0, 0, 0, 0);

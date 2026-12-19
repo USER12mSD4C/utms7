@@ -2242,6 +2242,17 @@ static long sys_access(trap_frame_t* frame, long path, long mode, long a3, long 
     return 0;
 }
 
+/* libdrm classifies DRM nodes by S_IFCHR + st_rdev (226:0 primary,
+ * 226:128 render); without this drmGetDevices2 finds no devices and
+ * Mesa's wayland dri2 screen creation fails (fd -1). */
+static void stat_fix_drm(vfs_node_t* node, struct linux_stat* st) {
+    extern int devfs_is_drm_node(const vfs_node_t*);
+    if (!node || !devfs_is_drm_node(node)) return;
+    u32 minor = (node->name[0] == 'r') ? 128 : 0;
+    st->st_mode = 0020666;
+    st->st_rdev = ((u64)226 << 8) | minor;
+}
+
 static long sys_stat(trap_frame_t* frame, long path, long statbuf, long a3, long a4, long a5, long a6) {
     (void)frame; (void)a3; (void)a4; (void)a5; (void)a6;
     if (!is_user_pointer((void*)path) || !is_user_pointer((void*)statbuf)) return -14;
@@ -2258,6 +2269,7 @@ static long sys_stat(trap_frame_t* frame, long path, long statbuf, long a3, long
     else st.st_mode = 0100000 | (mode ? mode : 0644);
     st.st_nlink = 1; st.st_blksize = 4096; st.st_blocks = (size + 511) / 512;
     st.st_ino = (u64)node;
+    stat_fix_drm(node, &st);
     if (copy_to_user((void*)statbuf, &st, sizeof(st)) != 0) return -14;
     return 0;
 }
@@ -2278,6 +2290,7 @@ static long sys_lstat(trap_frame_t* frame, long path, long statbuf, long a3, lon
     else st.st_mode = 0100000 | (mode ? mode : 0644);
     st.st_nlink = 1; st.st_blksize = 4096; st.st_blocks = (size + 511) / 512;
     st.st_ino = (u64)node;
+    stat_fix_drm(node, &st);
     if (copy_to_user((void*)statbuf, &st, sizeof(st)) != 0) return -14;
     return 0;
 }
@@ -2305,6 +2318,8 @@ static long sys_fstat(trap_frame_t* frame, long fd, long statbuf, long a3, long 
     } else {
         st.st_mode = 0020600; /* chrdev/pipe-ish, good enough for stdio */
         st.st_nlink = 1;
+        if (p->fds[fd].used && p->fds[fd].type == FD_TYPE_DRM && p->fds[fd].data.vnode)
+            stat_fix_drm(p->fds[fd].data.vnode, &st);
     }
     if (copy_to_user((void*)statbuf, &st, sizeof(st)) != 0) return -14;
     return 0;
@@ -3661,6 +3676,10 @@ static long sys_statx(trap_frame_t* frame, long dirfd, long path, long flags, lo
     if (node->type == VFS_DIR) mode = 0040000 | (mode ? mode : 0755);
     else if (node->type == VFS_SYMLINK) mode = 0120777;
     else mode = 0100000 | (mode ? mode : 0644);
+    { struct linux_stat tmpst; memset(&tmpst,0,sizeof(tmpst)); stat_fix_drm(node, &tmpst);
+      if (tmpst.st_mode) { mode = (u16)tmpst.st_mode;
+        u32 rmaj = 226, rmin = (u32)(tmpst.st_rdev & 0xFF);
+        memcpy(buf+128, &rmaj, 4); memcpy(buf+132, &rmin, 4); } }
     memcpy(buf+28,&mode,2);
     u32 nlink = 1; memcpy(buf+16,&nlink,4);
     u32 uid=0,gid=0; memcpy(buf+20,&uid,4); memcpy(buf+24,&gid,4);
@@ -3866,6 +3885,7 @@ static long sys_newfstatat(trap_frame_t* frame, long dirfd, long path, long stat
     st.st_blksize = 4096;
     st.st_blocks = (size + 511) / 512;
     st.st_ino = (u64)node;
+    stat_fix_drm(node, &st);
     if (copy_to_user((void*)statbuf, &st, sizeof(st)) != 0) return -14;
     return 0;
 }
