@@ -290,21 +290,18 @@ int main(void) {
             /* also accept /xorg/wayland-only on the Xorg data disk (mount it
              * the same proven way the X11 block does) */
             mkdir("/xorg", 0755);
-            const char* mdevs[] = { "/dev/sda2", "/dev/sda", "/dev/sdb2", "/dev/sdb" };
-            for (int mi = 0; mi < 4 && !wayland_only; mi++) {
-                if (stat(mdevs[mi], &mst) != 0) continue;
+            const char* wdev = "/dev/sda";
+            if (stat(wdev, &mst) != 0) { wdev = "/dev/sdb"; }
+            if (stat(wdev, &mst) == 0) {
                 int mp = fork();
                 if (mp == 0) {
-                    char* av[] = { "/bin/udisk", "mount", mdevs[mi], "/xorg", NULL };
+                    char* av[] = { "/bin/udisk", "mount", wdev, "/xorg", NULL };
                     char* ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
                     execve("/bin/udisk", av, ev);
                     _exit(127);
                 } else if (mp > 0) { wait_bounded(mp, 10000); }
                 if (stat("/xorg/wayland-only", &mst) == 0) { wayland_only = 1; }
-                else {
-                    /* not the wayland disk: unmount and try the next */
-                    syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0);
-                }
+                else { syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0); }
             }
         }
         if (wayland_only) {

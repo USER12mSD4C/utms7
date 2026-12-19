@@ -59,3 +59,26 @@ fn nouveau_fb_bar(u64 did) -> u64 {
 fn nouveau_mmio_map_size() -> u64 {
     return(0x1000000);
 }
+
+// Driver-path status: 0=identify-only stub, 1=GP107 (probed, full path),
+// 2=GP102 Pascal (identify-only; full path needs nvkm/falcon+gsp+engines),
+// 3/4=Blackwell (identify-only; same). Mirrors the Linux nvkm device/falcon
+// layout (nvkm/falcon/gp102.c, nvkm/engine/gr/ctxgp102.c, tu102.c) but the
+// UTMS kernel has no nvkm/GSP/display/PMU infra, so these are stubs.
+fn nouveau_driver_path(u64 did) -> u64 {
+    if (nouveau_is_gp107(did) == 1) { return(1); }
+    if (nouveau_is_gp102(did) == 1) { return(0); }
+    if (nouveau_is_blackwell(did) == 1) { return(0); }
+    return(0);
+}
+
+// MMIO register read stub (Wand). The Linux reference reads falcon/PMU and
+// gr registers via the mapped BAR (nvkm/falcon/gp102.c, nvkm/engine/gr/ctx*
+// .c); the UTMS kernel exposes no generic nvkm BAR map for NVIDIA yet, so
+// this returns 0 and is the hook a real implementation would fill in.
+fn nouveau_mmio_read(u64 bar_offset, u64 reg_offset) -> u64 {
+    if (bar_offset == 0 && reg_offset < nouveau_mmio_map_size()) {
+        return(0); // stub: no BAR mapping wired for NVIDIA in UTMS
+    }
+    return(0);
+}
