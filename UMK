@@ -484,7 +484,7 @@ $(B)/bin/ping.bin: $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/
 eoc
 
 # All binaries
-BINS = $(B)/bin/init.bin $(B)/bin/sfsh.bin $(B)/bin/ls.bin $(B)/bin/mkdir.bin $(B)/bin/touch.bin $(B)/bin/cat.bin $(B)/bin/cp.bin $(B)/bin/mk.bin $(B)/bin/hex.bin $(B)/bin/test_libc.bin $(B)/bin/chroot.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin $(B)/bin/busyboxsmoke.bin $(B)/bin/drmsmoke.bin $(B)/bin/wlmini.bin $(B)/bin/wlcomp.bin $(B)/bin/fdpass.bin $(B)/bin/oomtest.bin $(B)/bin/abitest.bin $(B)/bin/abisweep.bin $(B)/bin/xinputd.bin
+BINS = $(B)/bin/init.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin $(B)/bin/busyboxsmoke.bin $(B)/bin/drmsmoke.bin $(B)/bin/wlmini.bin $(B)/bin/wlcomp.bin $(B)/bin/fdpass.bin $(B)/bin/oomtest.bin $(B)/bin/abitest.bin $(B)/bin/abisweep.bin $(B)/bin/xinputd.bin
 
 # Modules
 kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(MOD_KO) $(MOD_WEXP)
@@ -526,21 +526,7 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	cp $(B)/kernel.bin iso/boot/kernel.bin
 	sh -c 'if [ -f $(B)/kernel.bin.sig ]; then cp $(B)/kernel.bin.sig iso/boot/; fi'
 	cp $(B)/bin/init.bin iso/modules/init.bin
-	cp $(B)/bin/sfsh.bin iso/modules/sfsh.bin
 	cp $(B)/bin/udisk.bin iso/modules/udisk.bin
-	cp $(B)/bin/lsblk.bin iso/modules/lsblk.bin
-	cp $(B)/bin/mount.bin iso/modules/mount.bin
-	cp $(B)/bin/umount.bin iso/modules/umount.bin
-	cp $(B)/bin/mkfs.bin iso/modules/mkfs.bin
-	cp $(B)/bin/ls.bin iso/modules/ls.bin
-	cp $(B)/bin/mkdir.bin iso/modules/mkdir.bin
-	cp $(B)/bin/touch.bin iso/modules/touch.bin
-	cp $(B)/bin/cat.bin iso/modules/cat.bin
-	cp $(B)/bin/cp.bin iso/modules/cp.bin
-	cp $(B)/bin/mk.bin iso/modules/mk.bin
-	cp $(B)/bin/test_libc.bin iso/modules/test_libc.bin
-	cp $(B)/bin/hex.bin iso/modules/hex.bin
-	cp $(B)/bin/chroot.bin iso/modules/chroot.bin
 	cp $(B)/bin/netd.bin iso/modules/netd.bin
 	cp $(B)/bin/ping.bin iso/modules/ping.bin
 	cp $(B)/bin/drmsmoke.bin iso/modules/drmsmoke.bin
@@ -554,6 +540,8 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	cp $(B)/bin/abisweep.bin iso/modules/abisweep.bin
 	sh -c 'for f in modules/*.ko; do if [ -f "$$f" ]; then cp "$$f" iso/modules/; fi; done'
 	sh -c 'if [ -f tests/linux/busybox ]; then cp tests/linux/busybox iso/modules/busybox; fi'
+	sh -c 'if [ -f tests/linux/hello_dyn.bin ]; then cp tests/linux/hello_dyn.bin iso/modules/hello_dyn.bin; fi'
+	sh -c 'if [ -f tests/linux/hello_static.bin ]; then cp tests/linux/hello_static.bin iso/modules/hello_static.bin; fi'
 	sh -c 'if [ -f /home/user12ms/CRinit/crinit ]; then cp /home/user12ms/CRinit/crinit iso/modules/crinit; fi'
 	sh -c 'if [ -f tests/linux/ld-linux.so.2 ]; then cp tests/linux/ld-linux.so.2 iso/modules/ld-linux-x86-64.so.2; fi'
 	sh -c 'if [ -f tests/linux/libc.so.6 ]; then cp tests/linux/libc.so.6 iso/modules/libc.so.6; fi'
@@ -565,21 +553,7 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	sh -c 'echo "menuentry \"UTMS\" {" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    multiboot2 /boot/kernel.bin" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/init.bin init" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/sfsh.bin sfsh" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/udisk.bin udisk" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/lsblk.bin lsblk" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/mount.bin mount" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/umount.bin umount" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/mkfs.bin mkfs" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/ls.bin ls" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/mkdir.bin mkdir" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/touch.bin touch" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/cat.bin cat" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/cp.bin cp" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/mk.bin mk" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/test_libc.bin test_libc" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/hex.bin hex" >> iso/boot/grub/grub.cfg'
-	sh -c 'echo "    module2 /modules/chroot.bin chroot" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/netd.bin netd" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/ping.bin ping" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/drmsmoke.bin drmsmoke" >> iso/boot/grub/grub.cfg'
@@ -592,11 +566,13 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	sh -c 'echo "    module2 /modules/abitest.bin abitest" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/abisweep.bin abisweep" >> iso/boot/grub/grub.cfg'
 	sh -c 'if [ -f iso/modules/busybox ]; then echo "    module2 /modules/busybox busybox" >> iso/boot/grub/grub.cfg; fi'
+	sh -c 'if [ -f iso/modules/hello_dyn.bin ]; then echo "    module2 /modules/hello_dyn.bin hello_dyn" >> iso/boot/grub/grub.cfg; fi'
+	sh -c 'if [ -f iso/modules/hello_static.bin ]; then echo "    module2 /modules/hello_static.bin hello_static" >> iso/boot/grub/grub.cfg; fi'
 	sh -c 'if [ -f iso/modules/crinit ]; then echo "    module2 /modules/crinit crinit" >> iso/boot/grub/grub.cfg; fi'
 	sh -c 'if [ -f iso/modules/ld-linux-x86-64.so.2 ]; then echo "    module2 /modules/ld-linux-x86-64.so.2 ld-linux-x86-64.so.2" >> iso/boot/grub/grub.cfg; fi'
 	sh -c 'if [ -f iso/modules/libc.so.6 ]; then echo "    module2 /modules/libc.so.6 libc.so.6" >> iso/boot/grub/grub.cfg; fi'
 	sh -c 'if [ -f iso/modules/libgcc_s.so.1 ]; then echo "    module2 /modules/libgcc_s.so.1 libgcc_s.so.1" >> iso/boot/grub/grub.cfg; fi'
-	sh -c 'for f in iso/modules/sfc/*; do [ -f "$$f" ] || continue; bn=$$(basename "$$f"); echo "    module2 /modules/sfc/$$bn sfc/$$bn" >> iso/boot/grub/grub.cfg; done'
+	sh -c 'for f in iso/modules/sfc/*; do [ -f "$$f" ] || continue; bn=$$(basename "$$f"); echo "    module2 /modules/sfc/$$bn /bin/$$bn" >> iso/boot/grub/grub.cfg; done'
 	sh -c 'for f in iso/modules/*.ko iso/modules/*.wexp; do [ -f "$$f" ] || continue; bn=$$(basename "$$f"); echo "    module2 /modules/$$bn $$bn" >> iso/boot/grub/grub.cfg; done'
 	sh -c 'echo "    boot" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "}" >> iso/boot/grub/grub.cfg'
@@ -612,19 +588,11 @@ build:
 	echo " BUILDING UTMS "
 	call $(B)/kernel.bin
 	call $(B)/bin/init.bin
-	call $(B)/bin/sfsh.bin
 	call $(B)/bin/udisk.bin
 	call $(B)/bin/lsblk.bin
 	call $(B)/bin/mount.bin
 	call $(B)/bin/umount.bin
 	call $(B)/bin/mkfs.bin
-	call $(B)/bin/ls.bin
-	call $(B)/bin/mkdir.bin
-	call $(B)/bin/touch.bin
-	call $(B)/bin/cat.bin
-	call $(B)/bin/cp.bin
-	call $(B)/bin/mk.bin
-	call $(B)/bin/chroot.bin
 	call kom
 	echo " BUILD COMPLETE "
 eoc

@@ -3695,11 +3695,20 @@ static long sys_sendfile(trap_frame_t* frame, long out_fd, long in_fd, long offs
     (void)frame; (void)a5; (void)a6;
     process_t* p = sched_current();
     if (!p || out_fd<0||out_fd>=MAX_FDS||in_fd<0||in_fd>=MAX_FDS) return -9;
-    if (!p->fds[out_fd].used || !p->fds[in_fd].used) return -9;
-    if (p->fds[in_fd].type != FD_TYPE_FILE || p->fds[out_fd].type != FD_TYPE_FILE) return -22;
+    if (!p->fds[in_fd].used || p->fds[in_fd].type != FD_TYPE_FILE) return -9;
     vfs_node_t* in = p->fds[in_fd].data.vnode;
-    vfs_node_t* out = p->fds[out_fd].data.vnode;
-    if (!in || !out) return -9;
+    if (!in) return -9;
+    /* stdout/stderr may be the console (no file vnode); sys_write has the
+     * same convention.  sendfile(1, fd, ...) is what real coreutils/sfc
+     * cat use, so it must work for the console too. */
+    int out_console = (out_fd == 1 || out_fd == 2) &&
+        (!p->fds[out_fd].used || p->fds[out_fd].data.vnode == NULL);
+    vfs_node_t* out = NULL;
+    if (!out_console) {
+        if (!p->fds[out_fd].used || p->fds[out_fd].type != FD_TYPE_FILE) return -22;
+        out = p->fds[out_fd].data.vnode;
+        if (!out) return -9;
+    }
     u64 off = p->fds[in_fd].pos;
     if (offsetp && is_user_pointer((void*)offsetp)) { copy_from_user(&off, (void*)offsetp, sizeof(off)); }
     u64 left = (u64)count; u64 total=0; u8 buf[512];
@@ -3707,7 +3716,13 @@ static long sys_sendfile(trap_frame_t* frame, long out_fd, long in_fd, long offs
         u64 chunk = left > sizeof(buf) ? sizeof(buf) : left;
         i64 r = vfs_read(in, buf, chunk, off);
         if (r <= 0) break;
-        i64 w = vfs_write(out, buf, (u64)r, p->fds[out_fd].pos);
+        i64 w;
+        if (out_console) {
+            for (i64 bi = 0; bi < r; bi++) print_char(buf[bi]);
+            w = r;
+        } else {
+            w = vfs_write(out, buf, (u64)r, p->fds[out_fd].pos);
+        }
         if (w <= 0) break;
         off += (u64)r; p->fds[out_fd].pos += (u64)w; total += (u64)w; left -= (u64)r;
         if ((u64)r < chunk) break;
