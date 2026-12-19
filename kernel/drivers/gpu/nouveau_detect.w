@@ -12,6 +12,7 @@ fn nouveau_is_gp102(u64 did) -> u64 {
     if (did == 0x1B01) { return(1); }
     if (did == 0x1B80) { return(1); }
     if (did == 0x1B02) { return(1); }
+    if (did == 0x1B82) { return(1); } // GTX 1080 Ti
     return(0);
 }
 

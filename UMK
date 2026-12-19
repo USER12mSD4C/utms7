@@ -13,6 +13,9 @@ LDFLAGS = -m elf_x86_64 -T linker.ld -nostdlib
 
 B = build
 
+# Fixed wand2c (handles unparenthesized return values).
+WAND2C = /home/user12ms/.local/bin/wand2c
+
 # Always out-of-date prerequisite. umk decides staleness before rebuilding
 # prerequisites, so a target whose prerequisite is rebuilt in the same
 # invocation can otherwise be skipped; depending on this target forces the
@@ -87,7 +90,7 @@ eoc
 
 $(B)/kernel/drivers/usb/%.o: kernel/drivers/usb/%.w
 	mkdir -p $(B)/kernel/drivers/usb
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/kernel/drivers/net/%.o: kernel/drivers/net/%.c
@@ -102,7 +105,7 @@ eoc
 
 $(B)/kernel/fs/ext4.o: kernel/fs/ext4.w
 	mkdir -p $(B)/kernel/fs
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 # Userspace object pattern rules
@@ -113,7 +116,7 @@ eoc
 
 $(B)/apps/core/drmsmoke.o: apps/core/drmsmoke.w
 	mkdir -p $(B)/apps/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/bin/drmsmoke.bin: $(B)/apps/core/drmsmoke.o $(B)/apps/core/drmsmoke_shim.o $(CRT) force
@@ -123,7 +126,7 @@ eoc
 
 $(B)/apps/wayland/wlmini.o: apps/wayland/wlmini.w
 	mkdir -p $(B)/apps/wayland
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/bin/wlmini.bin: $(B)/apps/wayland/wlmini.o $(CRT) force
@@ -131,9 +134,29 @@ $(B)/bin/wlmini.bin: $(B)/apps/wayland/wlmini.o $(CRT) force
 	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/wayland/wlmini.o
 eoc
 
+$(B)/apps/core/gpuinfo.o: apps/core/gpuinfo.w
+	mkdir -p $(B)/apps/core
+	$(WAND2C) $< -fo -o $@
+eoc
+
+$(B)/bin/utms-gpuinfo.bin: $(B)/apps/core/gpuinfo.o $(CRT) force
+	mkdir -p $(B)/bin
+	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/core/gpuinfo.o
+eoc
+
+$(B)/apps/core/colortest.o: apps/core/colortest.w
+	mkdir -p $(B)/apps/core
+	$(WAND2C) $< -fo -o $@
+eoc
+
+$(B)/bin/utms-palette-test.bin: $(B)/apps/core/colortest.o $(CRT) force
+	mkdir -p $(B)/bin
+	$(LD) -m elf_x86_64 -T user.ld -nostdlib -o $@ $(CRT) $(B)/apps/core/colortest.o
+eoc
+
 $(B)/apps/wayland/wlcomp.o: apps/wayland/wlcomp.w
 	mkdir -p $(B)/apps/wayland
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/bin/wlcomp.bin: $(B)/apps/wayland/wlcomp.o $(CRT) force
@@ -143,27 +166,27 @@ eoc
 
 $(B)/apps/core/fdpass.o: apps/core/fdpass.w
 	mkdir -p $(B)/apps/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/apps/core/xinputd.o: apps/core/xinputd.w
 	mkdir -p $(B)/apps/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/apps/core/oomtest.o: apps/core/oomtest.w
 	mkdir -p $(B)/apps/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/apps/core/abitest.o: apps/core/abitest.w
 	mkdir -p $(B)/apps/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/apps/core/abisweep.o: apps/core/abisweep.w
 	mkdir -p $(B)/apps/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/bin/fdpass.bin: $(B)/apps/core/fdpass.o $(CRT) force
@@ -224,12 +247,12 @@ eoc
 
 $(B)/apps/net/stack/netutil.o: apps/net/stack/netutil.w
 	mkdir -p $(B)/apps/net/stack
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/apps/net/stack/dhcp_parse.o: apps/net/stack/dhcp_parse.w
 	mkdir -p $(B)/apps/net/stack
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/apps/net/netd.o: apps/net/netd.c
@@ -245,31 +268,31 @@ eoc
 # Wand-native implementations (explicit rules take precedence over .c patterns)
 $(B)/kernel/core/math_ai.o: kernel/core/math_ai.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/lz4.o: kernel/core/lz4.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/zram.o: kernel/core/zram.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/zram_lock.o: kernel/core/zram_lock.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/wexp.o: kernel/core/wexp.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/kmod.o: kernel/core/kmod.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/sys_sendfile.o: kernel/core/sys_sendfile.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/kmod_shim.o: kernel/core/kmod_shim.c
 	mkdir -p $(B)/kernel/core
@@ -278,74 +301,74 @@ eoc
 
 $(B)/kernel/core/bootinfo.o: kernel/core/bootinfo.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/kernel/core/acpi.o: kernel/core/acpi.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/kernel/core/softf32.o: kernel/core/softf32.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/kernel/core/math_fast.o: kernel/core/math_fast.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/sched_core.o: kernel/core/sched_core.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/core/sched_policy.o: kernel/core/sched_policy.w
 	mkdir -p $(B)/kernel/core
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/input/evdev.o: kernel/drivers/input/evdev.w
 	mkdir -p $(B)/kernel/drivers/input
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/input/kbdmap.o: kernel/drivers/input/kbdmap.w
 	mkdir -p $(B)/kernel/drivers/input
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/input/keyboard.o: kernel/drivers/input/keyboard.w
 	mkdir -p $(B)/kernel/drivers/input
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/input/mouse.o: kernel/drivers/input/mouse.w
 	mkdir -p $(B)/kernel/drivers/input
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/input/mouse_packet.o: kernel/drivers/input/mouse_packet.w
 	mkdir -p $(B)/kernel/drivers/input
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/net/netdev.o: kernel/drivers/net/netdev.w
 	mkdir -p $(B)/kernel/drivers/net
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/net/netutil.o: kernel/drivers/net/netutil.w
 	mkdir -p $(B)/kernel/drivers/net
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/pci/pci.o: kernel/drivers/pci/pci.w
 	mkdir -p $(B)/kernel/drivers/pci
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/storage/disk.o: kernel/drivers/storage/disk.w
 	mkdir -p $(B)/kernel/drivers/storage
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/storage/gpt_wand.o: kernel/drivers/storage/gpt.w
 	mkdir -p $(B)/kernel/drivers/storage
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 $(B)/kernel/drivers/storage/mbr.o: kernel/drivers/storage/mbr.w
 	mkdir -p $(B)/kernel/drivers/storage
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 $(B)/kernel/drivers/sound/%.o: kernel/drivers/sound/%.c
@@ -355,7 +378,7 @@ eoc
 
 $(B)/kernel/drivers/sound/%.o: kernel/drivers/sound/%.w
 	mkdir -p $(B)/kernel/drivers/sound
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 # Object groups
@@ -382,7 +405,7 @@ USB = $(B)/kernel/drivers/usb/usb_core.o $(B)/kernel/drivers/usb/usb_hid.o $(B)/
 
 $(B)/kernel/fs/%.o: kernel/fs/%.w
 	mkdir -p $(B)/kernel/fs
-	/usr/bin/wand2c $< -fo -o $@
+	$(WAND2C) $< -fo -o $@
 eoc
 
 FS = $(B)/kernel/fs/ufs.o $(B)/kernel/fs/fat.o $(B)/kernel/fs/fat32.o $(B)/kernel/fs/ext4.o $(B)/kernel/fs/procfs.o $(B)/kernel/fs/devfs.o $(B)/kernel/fs/devfs_null.o $(B)/kernel/fs/devfs_tty.o
@@ -409,7 +432,7 @@ eoc
 
 $(MODDIR)/%.wexp: %.w
 	mkdir -p $(dir $@)
-	/usr/bin/wand2c $< -fw -o $@
+	$(WAND2C) $< -fw -o $@
 eoc
 
 # Config-driven module objects (y=builtin, m=.ko, w=.wexp)
@@ -488,7 +511,7 @@ $(B)/bin/ping.bin: $(B)/apps/net/ping.o $(B)/apps/net/stack/net.o $(B)/apps/net/
 eoc
 
 # All binaries
-BINS = $(B)/bin/init.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin $(B)/bin/busyboxsmoke.bin $(B)/bin/drmsmoke.bin $(B)/bin/wlmini.bin $(B)/bin/wlcomp.bin $(B)/bin/fdpass.bin $(B)/bin/oomtest.bin $(B)/bin/abitest.bin $(B)/bin/abisweep.bin $(B)/bin/xinputd.bin
+BINS = $(B)/bin/init.bin $(B)/bin/udisk.bin $(B)/bin/lsblk.bin $(B)/bin/mount.bin $(B)/bin/umount.bin $(B)/bin/mkfs.bin $(B)/bin/netd.bin $(B)/bin/ping.bin $(B)/bin/busyboxsmoke.bin $(B)/bin/drmsmoke.bin $(B)/bin/wlmini.bin $(B)/bin/wlcomp.bin $(B)/bin/fdpass.bin $(B)/bin/oomtest.bin $(B)/bin/abitest.bin $(B)/bin/abisweep.bin $(B)/bin/utms-gpuinfo.bin $(B)/bin/utms-palette-test.bin $(B)/bin/xinputd.bin
 
 # Modules
 kom: $(B)/kernel/drivers/storage/mbr.o $(B)/kernel/drivers/storage/gpt.o $(MOD_KO) $(MOD_WEXP)
@@ -502,7 +525,7 @@ eoc
 # Kconfig
 build/kconfig: tools/kconfig.w
 	mkdir -p build
-	/usr/bin/wand2c tools/kconfig.w -fo -o build/kconfig.o
+	$(WAND2C) tools/kconfig.w -fo -o build/kconfig.o
 	printf '%s\n' 'extern int main(int argc,char**argv); extern void exit(int); void _start(void){register long* rsp asm("rsp"); long argc=*rsp; char** argv=(char**)(rsp+1); exit(main((int)argc,argv));}' > build/kconfig_start.c
 	gcc -c -o build/kconfig_start.o build/kconfig_start.c
 	gcc -nostdlib -no-pie -o build/kconfig build/kconfig_start.o build/kconfig.o -lc
@@ -542,6 +565,8 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	cp assets/utms7-art.ans iso/modules/utms7-art.bin
 	cp $(B)/bin/abitest.bin iso/modules/abitest.bin
 	cp $(B)/bin/abisweep.bin iso/modules/abisweep.bin
+	cp $(B)/bin/utms-gpuinfo.bin iso/modules/utms-gpuinfo.bin
+	cp $(B)/bin/utms-palette-test.bin iso/modules/utms-palette-test.bin
 	sh -c 'for f in modules/*.ko; do if [ -f "$$f" ]; then cp "$$f" iso/modules/; fi; done'
 	sh -c 'if [ -f tests/linux/busybox ]; then cp tests/linux/busybox iso/modules/busybox; fi'
 	sh -c 'if [ -f tests/linux/hello_dyn.bin ]; then cp tests/linux/hello_dyn.bin iso/modules/hello_dyn.bin; fi'
@@ -568,6 +593,8 @@ iso: $(B)/kernel.bin $(BINS) kom sign
 	sh -c 'echo "    module2 /modules/xinputd.bin xinputd" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/utms7-art.bin utms7-art" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/abitest.bin abitest" >> iso/boot/grub/grub.cfg'
+	sh -c 'echo "    module2 /modules/utms-gpuinfo.bin utms-gpuinfo" >> iso/boot/grub/grub.cfg'
+	sh -c 'echo "    module2 /modules/utms-palette-test.bin utms-palette-test" >> iso/boot/grub/grub.cfg'
 	sh -c 'echo "    module2 /modules/abisweep.bin abisweep" >> iso/boot/grub/grub.cfg'
 	sh -c 'if [ -f iso/modules/busybox ]; then echo "    module2 /modules/busybox busybox" >> iso/boot/grub/grub.cfg; fi'
 	sh -c 'if [ -f iso/modules/hello_dyn.bin ]; then echo "    module2 /modules/hello_dyn.bin hello_dyn" >> iso/boot/grub/grub.cfg; fi'

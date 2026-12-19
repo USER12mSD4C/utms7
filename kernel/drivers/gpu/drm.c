@@ -171,12 +171,12 @@ static const u32 ansi_palette[16] = {
     0xFF00AAAA, /* 6 cyan    */
     0xFFAAAAAA, /* 7 light grey */
     0xFF555555, /* 8 dark grey */
-    0xFFFF5555, /* 9 bright red */
-    0xFF55FF55, /* 10 bright green */
-    0xFFFFFF55, /* 11 bright yellow */
-    0xFF5555FF, /* 12 bright blue */
-    0xFFFF55FF, /* 13 bright magenta */
-    0xFF55FFFF, /* 14 bright cyan */
+    0xFFFF0000, /* 9 bright red */
+    0xFF00FF00, /* 10 bright green */
+    0xFFFFFF00, /* 11 bright yellow */
+    0xFF0000FF, /* 12 bright blue */
+    0xFFFF00FF, /* 13 bright magenta */
+    0xFF00FFFF, /* 14 bright cyan */
     0xFFFFFFFF  /* 15 white */
 };
 
