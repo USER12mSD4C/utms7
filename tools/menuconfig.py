@@ -29,6 +29,7 @@ OPTIONS = [
     ("CONFIG_USB_EHCI", "EHCI", "tristate", "y"),
     ("Drivers - Sound", None, None, None),
     ("CONFIG_SOUND", "Sound core", "tristate", "y"),
+    ("CONFIG_HDA", "Intel HD Audio", "tristate", "y"),
     ("Drivers - Net", None, None, None),
     ("CONFIG_NET", "Network stack support", "tristate", "y"),
     ("CONFIG_E1000", "Intel e1000 NIC", "tristate", "y"),

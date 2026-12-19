@@ -62,6 +62,9 @@
 #define CONFIG_SOUND 1
 #define CONFIG_SOUND_MODULE 0
 #define CONFIG_SOUND_WEXP 0
+#define CONFIG_HDA 1
+#define CONFIG_HDA_MODULE 0
+#define CONFIG_HDA_WEXP 0
 
 /* Drivers - Net */
 #define CONFIG_NET 1

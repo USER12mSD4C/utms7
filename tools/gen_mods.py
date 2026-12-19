@@ -17,6 +17,7 @@ mods=[
  ('CONFIG_PS2_MOUSE','kernel/drivers/input/mouse.c','build/kernel/drivers/input/mouse.o','ps2mouse','c','INIT_SKIP_PS2_MOUSE'),
  ('CONFIG_EVDEV','kernel/drivers/input/evdev.w','build/kernel/drivers/input/evdev.o','evdev','w','INIT_SKIP_EVDEV'),
  ('CONFIG_SOUND','kernel/drivers/sound/sound.c','build/kernel/drivers/sound/sound.o','sound','c','INIT_SKIP_SOUND'),
+ ('CONFIG_HDA','kernel/drivers/sound/hda.w','build/kernel/drivers/sound/hda.o','hda','w','INIT_SKIP_HDA'),
  ('CONFIG_USB_XHCI','kernel/drivers/usb/xhci.c','build/kernel/drivers/usb/xhci.o','xhci','c','INIT_SKIP_USB_XHCI'),
  ('CONFIG_USB_EHCI','kernel/drivers/usb/ehci.w','build/kernel/drivers/usb/ehci.o','ehci','w','INIT_SKIP_USB_EHCI'),
 ]

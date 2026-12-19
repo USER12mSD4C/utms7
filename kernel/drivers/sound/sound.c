@@ -44,6 +44,7 @@ int sound_init(void) {
 
 #ifdef CONFIG_HDA
                 if (is_hda) {
+                    extern int hda_init_controller(u8 bus, u8 slot, u8 func);
                     print("[sound] HDA controller ");
                     printhex(vendor);
                     print(":");
@@ -56,7 +57,9 @@ int sound_init(void) {
                     printnum(slot);
                     print(".");
                     printnum(func);
-                    print(" (detection only; MMIO/DMA/IRQ disabled)\n");
+                    print("\n");
+                    if (hda_init_controller((u8)bus,(u8)slot,(u8)func) != 0)
+                        print("[sound] HDA init failed\n");
                     found++;
                 }
 #endif

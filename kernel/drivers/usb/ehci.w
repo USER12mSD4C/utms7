@@ -162,7 +162,7 @@ fn qh_run(u64 qh, u64 first, u64 last) -> i32 {
     // doorbell: rewrite async list address to trigger advance
     wr32(ehci_op + 0x18, (u32)ehci_head);
     u32 spins = 0;
-    while (spins < 2000000) {
+    while (spins < 20000000) {
         u32 tok = mem_load_u32(last + 8);               // qTD token (retirement writeback)
         if ((tok & (1 << 7)) == 0) {
             // Halted bit alone = normal end-of-chain retirement; real
@@ -525,6 +525,37 @@ fn enumerate_port(u32 port, u32 speed) -> i32 {
         }
         kfree(probe);
     }
+    // Write-path smoke on the last sector: save, write pattern, read
+    // back, verify, restore original contents.
+    u64 wb = kmalloc_aligned(512, 64);
+    u64 rb = kmalloc_aligned(512, 64);
+    if (wb != 0 && rb != 0 && cap_sectors > 2) {
+        u32 last = (u32)(cap_sectors - 1);
+        memset(wb, 0, 512);
+        memset(rb, 0, 512);
+        if (ehci_storage_read(0, last, 1, wb) == 0) {
+            u64 saved = kmalloc_aligned(512, 64);
+            memcpy(saved, wb, 512);
+            u32 wi = 0;
+            while (wi < 512) { mem_store_u8(wb + (u64)wi, (u8)0xA5); wi = wi + 1; }
+            mem_store_u8(wb, (u8)'E');
+            mem_store_u8(wb + 1, (u8)'H');
+            mem_store_u8(wb + 2, (u8)'W');
+            if (ehci_storage_write(0, last, 1, wb) == 0 &&
+                ehci_storage_read(0, last, 1, rb) == 0 &&
+                mem_load_u8(rb) == (u8)'E' && mem_load_u8(rb + 1) == (u8)'H' &&
+                mem_load_u8(rb + 2) == (u8)'W' && mem_load_u8(rb + 3) == (u8)0xA5 &&
+                mem_load_u8(rb + 511) == (u8)0xA5) {
+                print("EHCIWRITE PASS\n");
+            } else {
+                print("EHCIWRITE FAIL\n");
+            }
+            ehci_storage_write(0, last, 1, saved);
+            kfree(saved);
+        }
+    }
+    if (wb != 0) { kfree(wb); }
+    if (rb != 0) { kfree(rb); }
     return(0);
 }
 
