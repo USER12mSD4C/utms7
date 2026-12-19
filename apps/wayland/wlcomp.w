@@ -1110,6 +1110,119 @@ fn process_rx() -> u32 {
     return(0);
 }
 
+// --- KMS presentation (dumb bo scanout, kms_swrast-style) -----------------
+// Present the blit target as a real KMS dumb buffer: query connector
+// mode, CREATE_DUMB+MAP_DUMB+mmap it as fb_ptr, ADDFB2, SETCRTC.
+// Returns 1 on success (fb_ptr/fb_w/fb_h/fb_stride set), 0 otherwise
+// (caller falls back to /dev/fb0). Ioctl numbers are _IOWR('d',nr,size)
+// matching kernel/drivers/gpu/drm.h layouts (x86_64).
+u8[256] kms_io;
+u8[1024] kms_modes;
+u8[68] kms_mode;
+u32[8] kms_conns;
+u32[8] kms_crtcs;
+u32 kms_conn = 0;
+u32[1] kms_connarr;
+
+fn kms_zero(u32 n) -> u32 {
+    u32 i = 0;
+    while (i < n) { kms_io[i] = 0; i = i + 1; }
+    return(0);
+}
+
+fn kms_try_present() -> i32 {
+    i64 fd = syscall(2, (u64)"/dev/dri/card0", 2, 0, 0, 0, 0);
+    if (fd < 0) { write(1, "wlcomp: no card0, KMS skip\n", 27); return(0); }
+    // GETRESOURCES (0xa0, 64B): fill connector/crtc id arrays.
+    kms_zero(64);
+    st64(kms_io, 8, (u64)kms_crtcs);
+    st64(kms_io, 16, (u64)kms_conns);
+    put_u32(kms_io, 36, 8);
+    put_u32(kms_io, 40, 8);
+    if (syscall(16, (u64)fd, 0xC04064A0, (u64)kms_io, 0, 0, 0) < 0) {
+        write(1, "wlcomp: GETRESOURCES failed\n", 28); return(0);
+    }
+    if (ld32(kms_io, 40) == 0 || kms_conns[0] == 0) {
+        write(1, "wlcomp: no connector\n", 21); return(0);
+    }
+    kms_conn = kms_conns[0];
+    // GETCONNECTOR (0xa7, 80B): first counts, then modes into kms_modes.
+    kms_zero(80);
+    put_u32(kms_io, 48, kms_conn);
+    if (syscall(16, (u64)fd, 0xC05064A7, (u64)kms_io, 0, 0, 0) < 0) {
+        write(1, "wlcomp: GETCONNECTOR failed\n", 28); return(0);
+    }
+    kms_zero(80);
+    put_u32(kms_io, 48, kms_conn);
+    st64(kms_io, 8, (u64)kms_modes);
+    put_u32(kms_io, 32, 8);
+    if (syscall(16, (u64)fd, 0xC05064A7, (u64)kms_io, 0, 0, 0) < 0) {
+        write(1, "wlcomp: GETCONNECTOR modes failed\n", 34); return(0);
+    }
+    u32 mw = (u32)ld16(kms_modes, 4);
+    u32 mh = (u32)ld16(kms_modes, 14);
+    if (mw < 16 || mw > 4096 || mh < 16 || mh > 4096) {
+        write(1, "wlcomp: bad connector mode\n", 27); return(0);
+    }
+    u32 mi = 0;
+    while (mi < 68) { kms_mode[mi] = kms_modes[mi]; mi = mi + 1; }
+    // CREATE_DUMB (0xb2, 32B)
+    kms_zero(32);
+    put_u32(kms_io, 0, mh);
+    put_u32(kms_io, 4, mw);
+    put_u32(kms_io, 8, 32);
+    if (syscall(16, (u64)fd, 0xC02064B2, (u64)kms_io, 0, 0, 0) < 0) {
+        write(1, "wlcomp: CREATE_DUMB failed\n", 27); return(0);
+    }
+    u32 handle = ld32(kms_io, 16);
+    u32 pitch = ld32(kms_io, 20);
+    u64 size = (u64)ld32(kms_io, 24) | ((u64)ld32(kms_io, 28) << 32);
+    // MAP_DUMB (0xb3, 16B) + mmap the dumb bo as the blit target.
+    kms_zero(16);
+    put_u32(kms_io, 0, handle);
+    if (syscall(16, (u64)fd, 0xC01064B3, (u64)kms_io, 0, 0, 0) < 0) {
+        write(1, "wlcomp: MAP_DUMB failed\n", 24); return(0);
+    }
+    u64 off = (u64)ld32(kms_io, 8) | ((u64)ld32(kms_io, 12) << 32);
+    u64 mr = (u64)syscall(9, 0, size, 3, 1, (u64)fd, off);
+    if (mr == 0 || mr >= 140737488355328) {
+        write(1, "wlcomp: dumb mmap failed\n", 25); return(0);
+    }
+    fb_ptr = mr;
+    fb_w = mw;
+    fb_h = mh;
+    fb_stride = pitch;
+    loghex("wlcomp kms fb map=", (u32)mr);
+    loghex("wlcomp kms mode w=", mw);
+    loghex("wlcomp kms mode h=", mh);
+    // ADDFB2 (0xb8, 104B), XR24 = 0x34325258
+    kms_zero(104);
+    put_u32(kms_io, 4, mw);
+    put_u32(kms_io, 8, mh);
+    put_u32(kms_io, 12, 0x34325258);
+    put_u32(kms_io, 20, handle);
+    put_u32(kms_io, 36, pitch);
+    if (syscall(16, (u64)fd, 0xC06864B8, (u64)kms_io, 0, 0, 0) < 0) {
+        write(1, "wlcomp: ADDFB2 failed\n", 22); return(0);
+    }
+    u32 fb_id = ld32(kms_io, 0);
+    // SETCRTC (0xa2, 104B): crtc 1, one connector output, saved mode @36.
+    kms_zero(104);
+    kms_connarr[0] = kms_conn;
+    st64(kms_io, 0, (u64)kms_connarr);
+    put_u32(kms_io, 8, 1);
+    put_u32(kms_io, 12, 1);
+    put_u32(kms_io, 16, fb_id);
+    put_u32(kms_io, 32, 1);
+    mi = 0;
+    while (mi < 68) { kms_io[36 + mi] = kms_mode[mi]; mi = mi + 1; }
+    if (syscall(16, (u64)fd, 0xC06864A2, (u64)kms_io, 0, 0, 0) < 0) {
+        write(1, "wlcomp: SETCRTC failed\n", 23); return(0);
+    }
+    write(1, "WLCOMP KMS PRESENT\n", 19);
+    return(1);
+}
+
 export fn main(i32 argc, u64 argv) -> i32 {
     argc = argc; argv = argv;
     add_global(1, IF_COMPOSITOR, 4);
@@ -1137,6 +1250,9 @@ export fn main(i32 argc, u64 argv) -> i32 {
     syscall(LISTEN, (u64)sfd, 4, 0, 0, 0, 0);
     write(1, "WLCOMP READY\n", 13);
 
+    // presentation target: KMS dumb-bo scanout first (kms_try_present
+    // sets fb_ptr/fb_w/fb_h/fb_stride), /dev/fb0 mmap as fallback.
+    if (kms_try_present() == 0) {
     // framebuffer for blitting: open + mmap /dev/fb0 (best effort)
     i64 fbfd = syscall(2, (u64)"/dev/fb0", 2, 0, 0, 0, 0);
     if (fbfd >= 0) {
@@ -1146,12 +1262,13 @@ export fn main(i32 argc, u64 argv) -> i32 {
             fb_ptr = fmr;
             loghex("fb map=", (u32)fmr);
         } else {
-            write(1, "wlcomp: fb mmap failed, protocol only\n", 39);
+            write(1, "wlcomp: fb mmap failed, protocol only\n", 38);
         }
         close((i32)fbfd);
     } else {
         write(1, "wlcomp: no fb0, protocol only\n", 30);
     }
+    } // end fb0 fallback (KMS unavailable)
 
     ///evdev input source (best effort; protocol-only without it)
     evfd = (i32)syscall(2, (u64)"/dev/input/event0", 0, 0, 0, 0, 0);
