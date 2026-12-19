@@ -64,9 +64,9 @@ fn nouveau_mmio_map_size() -> u64 {
 // (nvkm/device/base.c + the gp102/blackwell chip tables). Returns 0 until a
 // real BAR map is wired; the reference offsets are from the Linux source.
 fn nouveau_bar_map(u64 did) -> u64 {
-    if (nouveau_is_gp107(did) == 1) { return(0); } /* GP107 BAR0 */
-    if (nouveau_is_gp102(did) == 1) { return(0); } /* GP102 BAR0 */
-    if (nouveau_is_blackwell(did) == 1) { return(0); } /* GB20x BAR0 */
+    if (nouveau_is_gp107(did) == 1) { return(0); } // GP107 BAR0
+    if (nouveau_is_gp102(did) == 1) { return(0); } // GP102 BAR0
+    if (nouveau_is_blackwell(did) == 1) { return(0); } // GB20x BAR0
     return(0);
 }
 
