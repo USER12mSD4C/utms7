@@ -1,7 +1,7 @@
 # UTMS7
 
 UTMS7 is a x86-64 kernel for x86-64 computers.
-It provides a userspace (comrun7) with a shell and user programs.
+It provides a userspace with a shell and user programs.
 The kernel runs in ring 0.
 User programs run in ring 3.
 The project uses Multiboot2 and GRUB for boot.
