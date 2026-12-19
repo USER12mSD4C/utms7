@@ -47,6 +47,7 @@ const OPS_CREATE = 32;
 const OPS_MKDIR = 40;
 const OPS_UNLINK = 48;
 const OPS_RMDIR = 56;
+const OPS_RENAME = 112;
 
 const EXT4_MAGIC = 0xEF53;
 const EXT4_EXT_MAGIC = 0xF30A;
@@ -104,6 +105,7 @@ const EISDIR = 21;
 const ENOSPC = 28;
 const EEXIST = 17;
 const ENOTEMPTY = 39;
+const EXDEV = 18;
 
 const EXT4_INDEX_FL = 0x1000;
 const FT_REG = 1;
@@ -165,6 +167,7 @@ fn node_type(u64 n) -> u32 { return(mem_load_u32(n + VN_TYPE)); }
 fn node_set_mode(u64 n, u32 v) -> u64 { return(mem_store_u32(n + VN_MODE, v)); }
 fn node_set_size(u64 n, u64 v) -> u64 { return(mem_store_u64(n + VN_SIZE, v)); }
 fn node_fs_data(u64 n) -> u64 { return(mem_load_u64(n + VN_FS_DATA)); }
+fn node_fs(u64 n) -> u64 { return(mem_load_u64(n + VN_FS)); }
 fn node_set_fs_data(u64 n, u64 v) -> u64 { return(mem_store_u64(n + VN_FS_DATA, v)); }
 fn node_set_fs(u64 n, u64 fs) -> u64 { return(mem_store_u64(n + VN_FS, fs)); }
 fn node_set_parent(u64 n, u64 p) -> u64 { return(mem_store_u64(n + VN_PARENT, p)); }
@@ -1279,6 +1282,63 @@ export fn ext4_w_rmdir(u64 dir, u64 name) -> i32 {
     return(0);
 }
 
+// Rename within the ext4 filesystem: move the directory entry, replacing an
+// existing destination file/empty directory when present.  Without this the
+// ops table had no rename slot, so every rename on ext4 returned EPERM.
+export fn ext4_w_rename(u64 old_dir, u64 old_name, u64 new_dir, u64 new_name) -> i32 {
+    if (ext4:mounted == 0) { return(-EINVAL); }
+    u32 o_ino = 0;
+    u32 n_ino = 0;
+    u32 o_dir = (u32)node_fs_data(old_dir);
+    u32 n_dir = (u32)node_fs_data(new_dir);
+    if (node_fs(old_dir) != node_fs(new_dir)) { return(-EXDEV); }
+    if (dir_find(o_dir, old_name, o_ino*adr) != 0) { return(-ENOENT); }
+    i32 dest_exists = 0;
+    if (dir_find(n_dir, new_name, n_ino*adr) == 0) { dest_exists = 1; }
+    if (dest_exists != 0) {
+        if (o_dir == n_dir && o_ino == n_ino) { return(0); }
+        if (read_inode(n_ino, (u64)ibuf) != 0) { return(-EIO); }
+        u32 dmode = (u32)rd_u16((u64)ibuf, 0);
+        i32 ddir = 0;
+        if ((dmode & (u32)S_IFMT) == (u32)S_IFDIR) { ddir = 1; }
+        if (ddir != 0) {
+            if (dir_is_empty(n_ino) != 0) { return(-ENOTEMPTY); }
+        }
+        if (dir_remove(n_dir, new_name, n_ino*adr) != 0) { return(-EIO); }
+        if (read_inode(n_ino, (u64)ibuf) != 0) { return(-EIO); }
+        if (ddir != 0) {
+            inode_free_blocks((u64)ibuf);
+            mem_store_u16((u64)ibuf + 26, 0);
+            mem_store_u32((u64)ibuf + 20, 1);
+            if (write_inode(n_ino, (u64)ibuf) != 0) { return(-EIO); }
+            if (free_inode(n_ino, 1) != 0) { return(-EIO); }
+        } else {
+            u16 links = rd_u16((u64)ibuf, 26);
+            if (links > 1) {
+                mem_store_u16((u64)ibuf + 26, (u16)(links - 1));
+                if (write_inode(n_ino, (u64)ibuf) != 0) { return(-EIO); }
+            } else {
+                inode_free_blocks((u64)ibuf);
+                mem_store_u16((u64)ibuf + 26, 0);
+                mem_store_u32((u64)ibuf + 20, 1);
+                if (write_inode(n_ino, (u64)ibuf) != 0) { return(-EIO); }
+                if (free_inode(n_ino, 0) != 0) { return(-EIO); }
+            }
+        }
+    }
+    if (read_inode(o_ino, (u64)ibuf) != 0) { return(-EIO); }
+    u32 mode = (u32)rd_u16((u64)ibuf, 0);
+    u8 typ = FT_REG;
+    if ((mode & (u32)S_IFMT) == (u32)S_IFDIR) { typ = FT_DIR; }
+    else if ((mode & (u32)S_IFMT) == (u32)S_IFLNK) { typ = FT_SYMLINK; }
+    if (dir_remove(o_dir, old_name, o_ino*adr) != 0) { return(-EIO); }
+    if (dir_insert(n_dir, new_name, o_ino, typ) != 0) {
+        dir_insert(o_dir, old_name, o_ino, typ);
+        return(-EIO);
+    }
+    return(0);
+}
+
 export fn ext4_w_readdir(u64 dir, u64 entries, u64 count_ptr) -> i32 {
     if (ext4:mounted == 0) { return(-EINVAL); }
     u32 max = mem_load_u32(count_ptr);
@@ -1369,6 +1429,7 @@ export fn ext4_register() -> i32 {
     mem_store_u64(o + OPS_MKDIR, (u64)ext4_w_mkdir);
     mem_store_u64(o + OPS_UNLINK, (u64)ext4_w_unlink);
     mem_store_u64(o + OPS_RMDIR, (u64)ext4_w_rmdir);
+    mem_store_u64(o + OPS_RENAME, (u64)ext4_w_rename);
     return(vfs_register_fs(o));
 }
 

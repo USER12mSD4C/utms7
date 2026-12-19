@@ -587,7 +587,7 @@ int main(void) {
                             int cl = open("/xorg/wlclient.log", 1|64|512, 0644);
                             if (cl >= 0) { dup2(cl, 1); dup2(cl, 2); close(cl); }
                             char* av[] = { "/xorg/bin/wlclient", NULL };
-                            char* ev[] = { "WAYLAND_DISPLAY=/tmp/wayland-0", "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib",
+                            char* ev[] = { "WAYLAND_DISPLAY=/tmp/wayland-0", "LD_LIBRARY_PATH=/lib:/lib64:/usr/lib64:/xorg/lib",
                                            "PATH=/xorg/bin:/bin", "HOME=/root", "WAYLAND_DEBUG=1",
                                            "LD_PRELOAD=/xorg/libwlspy.so", NULL };
                             execve(av[0], av, ev);

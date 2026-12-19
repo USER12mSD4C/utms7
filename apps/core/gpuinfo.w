@@ -140,6 +140,7 @@ fn list_pci() -> i64 {
     u64 dir = opendir((u64)"/sys/bus/pci/devices");
     if (dir == 0) { puts("PCI: <unavailable>\n"); return -1; }
     u64 gpus = 0;
+    u64 entries = 0;
     u64 ent = readdir(dir);
     while (ent != 0) {
         u8* p = (u8*)ent;
@@ -160,6 +161,21 @@ fn list_pci() -> i64 {
             pathbuf[slash + 3] = 'v'; pathbuf[slash + 4] = 'i'; pathbuf[slash + 5] = 'c';
             pathbuf[slash + 6] = 'e'; pathbuf[slash + 7] = 0;
             u64 dev = read_u32((u64)pathbuf);
+            entries = entries + 1;
+            if (ven == 0 && dev == 0) {
+                build_path("/sys/bus/pci/devices", name);
+                slash = 0;
+                while (pathbuf[slash] != 0) { slash = slash + 1; }
+                pathbuf[slash] = '/'; pathbuf[slash + 1] = 'c'; pathbuf[slash + 2] = 'o';
+                pathbuf[slash + 3] = 'n'; pathbuf[slash + 4] = 'f'; pathbuf[slash + 5] = 'i';
+                pathbuf[slash + 6] = 'g'; pathbuf[slash + 7] = 0;
+                i64 cn = read_file(pathbuf, 64);
+                if (cn >= 8) {
+                    ven = (u64)fbuf[2] | ((u64)fbuf[3] << 8);
+                    dev = (u64)fbuf[0] | ((u64)fbuf[1] << 8);
+                    puts(" (config)");
+                }
+            }
             puts("PCI ");
             puts(name);
             puts(" vendor=");
@@ -172,6 +188,9 @@ fn list_pci() -> i64 {
         ent = readdir(dir);
     }
     closedir(dir);
+    puts("PCI entries: ");
+    putnum(entries);
+    nl();
     if (gpus == 0) { puts("GPU: <none found>\n"); }
     return gpus;
 }
