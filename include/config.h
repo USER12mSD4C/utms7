@@ -84,7 +84,7 @@
 #define CONFIG_FAT 1
 #define CONFIG_FAT_MODULE 0
 #define CONFIG_FAT_WEXP 0
-#define CONFIG_EXT4 1
+/* #undef CONFIG_EXT4 */
 #define CONFIG_EXT4_MODULE 0
 #define CONFIG_EXT4_WEXP 0
 
