@@ -3691,16 +3691,19 @@ static long sys_statx(trap_frame_t* frame, long dirfd, long path, long flags, lo
 
 
 
+extern u64 utms_sendfile_copy(u64 in_vnode, u64 out_vnode, u8 out_console, u64 in_off, u64 out_off, u64 count);
+
 static long sys_sendfile(trap_frame_t* frame, long out_fd, long in_fd, long offsetp, long count, long a5, long a6) {
     (void)frame; (void)a5; (void)a6;
+    if (count < 0) return -22;
     process_t* p = sched_current();
     if (!p || out_fd<0||out_fd>=MAX_FDS||in_fd<0||in_fd>=MAX_FDS) return -9;
     if (!p->fds[in_fd].used || p->fds[in_fd].type != FD_TYPE_FILE) return -9;
     vfs_node_t* in = p->fds[in_fd].data.vnode;
     if (!in) return -9;
     /* stdout/stderr may be the console (no file vnode); sys_write has the
-     * same convention.  sendfile(1, fd, ...) is what real coreutils/sfc
-     * cat use, so it must work for the console too. */
+     * same convention.  The copy loop itself lives in Wand
+     * (utms_sendfile_copy in sys_sendfile.w). */
     int out_console = (out_fd == 1 || out_fd == 2) &&
         (!p->fds[out_fd].used || p->fds[out_fd].data.vnode == NULL);
     vfs_node_t* out = NULL;
@@ -3709,26 +3712,18 @@ static long sys_sendfile(trap_frame_t* frame, long out_fd, long in_fd, long offs
         out = p->fds[out_fd].data.vnode;
         if (!out) return -9;
     }
-    u64 off = p->fds[in_fd].pos;
-    if (offsetp && is_user_pointer((void*)offsetp)) { copy_from_user(&off, (void*)offsetp, sizeof(off)); }
-    u64 left = (u64)count; u64 total=0; u8 buf[512];
-    while (left > 0) {
-        u64 chunk = left > sizeof(buf) ? sizeof(buf) : left;
-        i64 r = vfs_read(in, buf, chunk, off);
-        if (r <= 0) break;
-        i64 w;
-        if (out_console) {
-            for (i64 bi = 0; bi < r; bi++) print_char(buf[bi]);
-            w = r;
-        } else {
-            w = vfs_write(out, buf, (u64)r, p->fds[out_fd].pos);
-        }
-        if (w <= 0) break;
-        off += (u64)r; p->fds[out_fd].pos += (u64)w; total += (u64)w; left -= (u64)r;
-        if ((u64)r < chunk) break;
+    u64 in_off = p->fds[in_fd].pos;
+    if (offsetp && is_user_pointer((void*)offsetp)) copy_from_user(&in_off, (void*)offsetp, sizeof(in_off));
+    u64 out_off = p->fds[out_fd].pos;
+    u64 total = utms_sendfile_copy((u64)in, out_console ? 0 : (u64)out,
+                                   out_console ? 1 : 0, in_off, out_off, (u64)count);
+    if (offsetp && is_user_pointer((void*)offsetp)) {
+        u64 noff = in_off + total;
+        copy_to_user((void*)offsetp, &noff, sizeof(noff));
+    } else {
+        p->fds[in_fd].pos = in_off + total;
     }
-    if (offsetp && is_user_pointer((void*)offsetp)) copy_to_user((void*)offsetp, &off, sizeof(off));
-    else p->fds[in_fd].pos = off;
+    if (!out_console) p->fds[out_fd].pos = out_off + total;
     return (long)total;
 }
 
