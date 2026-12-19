@@ -1,6 +1,7 @@
 # UTMS7
 
-UTMS7 is a hybrid operating system for x86-64 computers.
+UTMS7 is a x86-64 kernel for x86-64 computers.
+It provides a userspace (comrun7) with a shell and user programs.
 The kernel runs in ring 0.
 User programs run in ring 3.
 The project uses Multiboot2 and GRUB for boot.
@@ -15,7 +16,6 @@ See `LICENSE` for the full text.
 This repository contains kernel code, user programs, build scripts, and documentation.
 The project is under active development.
 Some features are incomplete or experimental.
-See `ROADMAP.md` for current work and known issues.
 
 ## Main Components
 
@@ -116,8 +116,7 @@ Run commands from the repository root.
 `UMK` also defines `disk1g.img` as a target.
 This target creates a 1 GB raw disk image with `dd`.
 
-Note: `ROADMAP.md` reports a known build issue.
-`umk` may not relink `build/kernel.bin` after object changes.
+Note: `umk` may not relink `build/kernel.bin` after object changes.
 Use `umk clean` before `umk iso` when you need a fresh kernel build.
 
 ## QEMU Run Configuration
@@ -174,7 +173,7 @@ Identify disks before you run disk commands.
 
 ## Known Limitations
 
-- The project is not a complete general-purpose OS.
+- UTMS7 is a kernel, not a general-purpose OS.
 - Some subsystems are stubs or partial implementations.
 - `ext4` support is limited.
 - Dynamic Linux binary support is incomplete.
