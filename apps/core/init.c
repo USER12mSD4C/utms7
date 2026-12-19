@@ -288,7 +288,7 @@ int main(void) {
         int wayland_only = (stat("/wayland-only", &mst) == 0);
         if (!wayland_only) {
             /* also accept /xorg/wayland-only on the Xorg data disk (mount it
-             * the same proven way the X11 block does) */
+             * the same proven way the X11 block does; try sda then sdb) */
             mkdir("/xorg", 0755);
             const char* wdev = "/dev/sda";
             if (stat(wdev, &mst) != 0) { wdev = "/dev/sdb"; }
@@ -301,7 +301,22 @@ int main(void) {
                     _exit(127);
                 } else if (mp > 0) { wait_bounded(mp, 10000); }
                 if (stat("/xorg/wayland-only", &mst) == 0) { wayland_only = 1; }
-                else { syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0); }
+                else {
+                    /* not the wayland disk on this device: try the other */
+                    syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0);
+                    const char* wdev2 = "/dev/sdb";
+                    if (stat(wdev2, &mst) == 0) {
+                        int mp2 = fork();
+                        if (mp2 == 0) {
+                            char* av2[] = { "/bin/udisk", "mount", wdev2, "/xorg", NULL };
+                            char* ev2[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
+                            execve("/bin/udisk", av2, ev2);
+                            _exit(127);
+                        } else if (mp2 > 0) { wait_bounded(mp2, 10000); }
+                        if (stat("/xorg/wayland-only", &mst) == 0) { wayland_only = 1; }
+                        else { syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0); }
+                    }
+                }
             }
         }
         if (wayland_only) {
