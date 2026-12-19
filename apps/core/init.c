@@ -280,6 +280,72 @@ int main(void) {
     }
 
     printf("[init] x11 block start\n"); fflush(stdout);
+    /* Wayland-only session: run wlcomp + a Wayland client with no Xorg, so
+     * they own the single DRM/KMS master instead of competing with Xorg.
+     * Enabled by a /wayland-only marker on the rootfs. */
+    {
+        struct stat mst;
+        int wayland_only = (stat("/wayland-only", &mst) == 0);
+        if (!wayland_only) {
+            /* also accept /xorg/wayland-only on the Xorg data disk (mount it
+             * the same proven way the X11 block does) */
+            mkdir("/xorg", 0755);
+            const char* mdevs[] = { "/dev/sda2", "/dev/sda", "/dev/sdb2", "/dev/sdb" };
+            for (int mi = 0; mi < 4 && !wayland_only; mi++) {
+                if (stat(mdevs[mi], &mst) != 0) continue;
+                int mp = fork();
+                if (mp == 0) {
+                    char* av[] = { "/bin/udisk", "mount", mdevs[mi], "/xorg", NULL };
+                    char* ev[] = { "PATH=/bin:/usr/bin:/sbin", NULL };
+                    execve("/bin/udisk", av, ev);
+                    _exit(127);
+                } else if (mp > 0) { wait_bounded(mp, 10000); }
+                if (stat("/xorg/wayland-only", &mst) == 0) { wayland_only = 1; }
+                else {
+                    /* not the wayland disk: unmount and try the next */
+                    syscall(1002, (long)"/xorg", 0, 0, 0, 0, 0);
+                }
+            }
+        }
+        if (wayland_only) {
+            printf("[init] wayland-only session (no Xorg)\n"); fflush(stdout);
+            int wcp2 = fork();
+            if (wcp2 == 0) {
+                int wl = open("/tmp/wlcomp.log", 1|64|512, 0644);
+                if (wl >= 0) { dup2(wl, 1); dup2(wl, 2); close(wl); }
+                char* av[] = { "/modules/wlcomp.bin", NULL };
+                char* ev[] = { "PATH=/bin:/usr/bin", NULL };
+                execve(av[0], av, ev);
+                _exit(127);
+            }
+            int wlp2 = -1;
+            if (stat("/bin/wlclient", &mst) == 0) {
+                wlp2 = fork();
+                if (wlp2 == 0) {
+                    int cl = open("/tmp/wlclient.log", 1|64|512, 0644);
+                    if (cl >= 0) { dup2(cl, 1); dup2(cl, 2); close(cl); }
+                    char* av2[] = { "/bin/wlclient", NULL };
+                    char* ev2[] = { "WAYLAND_DISPLAY=/tmp/wayland-0", "PATH=/bin:/usr/bin",
+                                    "HOME=/root", "LD_LIBRARY_PATH=/lib:/lib64:/usr/lib64", NULL };
+                    execve(av2[0], av2, ev2);
+                    _exit(127);
+                }
+            } else if (stat("/xorg/bin/wlclient", &mst) == 0) {
+                wlp2 = fork();
+                if (wlp2 == 0) {
+                    int cl = open("/tmp/wlclient.log", 1|64|512, 0644);
+                    if (cl >= 0) { dup2(cl, 1); dup2(cl, 2); close(cl); }
+                    char* av2[] = { "/xorg/bin/wlclient", NULL };
+                    char* ev2[] = { "WAYLAND_DISPLAY=/tmp/wayland-0", "LD_LIBRARY_PATH=/xorg/lib:/lib64:/lib",
+                                    "PATH=/xorg/bin:/bin", "HOME=/root", NULL };
+                    execve(av2[0], av2, ev2);
+                    _exit(127);
+                }
+            }
+            printf("[init] wayland-only: wlcomp pid=%d wlclient pid=%d\n", wcp2, wlp2); fflush(stdout);
+            goto x11_done;
+        }
+    }
     /* X11 session: start the X server, a window manager and a client
      * when an Xorg tree is available (already at /xorg or on a disk). */
     {
@@ -570,30 +636,10 @@ int main(void) {
                             _exit(127);
                         }
                     }
-                    /* DEBUG: Wayland compositor + libwayland client */
-                    int wcp = fork();
-                    if (wcp == 0) {
-                        int wl = open("/xorg/wlcomp.log", 1|64|512, 0644);
-                        if (wl >= 0) { dup2(wl, 1); dup2(wl, 2); close(wl); }
-                        char* av[] = { "/modules/wlcomp.bin", NULL };
-                        char* ev[] = { "PATH=/bin:/usr/bin", NULL };
-                        execve(av[0], av, ev);
-                        _exit(127);
-                    }
+                    /* Wayland session runs in the separate wayland-only mode (no concurrent
+                     * Xorg: single DRM/KMS master). */
+                    int wcp = -1;
                     int wlp = -1;
-                    if (stat("/xorg/bin/wlclient", &xst) == 0) {
-                        wlp = fork();
-                        if (wlp == 0) {
-                            int cl = open("/xorg/wlclient.log", 1|64|512, 0644);
-                            if (cl >= 0) { dup2(cl, 1); dup2(cl, 2); close(cl); }
-                            char* av[] = { "/xorg/bin/wlclient", NULL };
-                            char* ev[] = { "WAYLAND_DISPLAY=/tmp/wayland-0", "LD_LIBRARY_PATH=/lib:/lib64:/usr/lib64:/xorg/lib",
-                                           "PATH=/xorg/bin:/bin", "HOME=/root", "WAYLAND_DEBUG=1",
-                                           "LD_PRELOAD=/xorg/libwlspy.so", NULL };
-                            execve(av[0], av, ev);
-                            _exit(127);
-                        }
-                    }
                     /* One-shot protocol check, logged for diagnostics. */
                     int cf = fork();
                     if (cf == 0) {
@@ -677,7 +723,7 @@ int main(void) {
         }
         if (xlog >= 0) close(xlog);
     }
-
+x11_done:
 
     while (1) {
         int pid = fork();
